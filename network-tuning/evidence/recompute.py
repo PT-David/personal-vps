@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recompute the public R01–R06 evidence locally with the standard library."""
+"""Recompute the public R01–R07 evidence locally with the standard library."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 
 HERE = Path(__file__).resolve().parent
-ROUNDS = ('R01', 'R01-B', 'R02', 'R03', 'R04', 'R05', 'R06')
+ROUNDS = ('R01', 'R01-B', 'R02', 'R03', 'R04', 'R05', 'R06', 'R07')
 R06_RUNS = ('12-initial', '12-noon', '18-evening', '21-first', '21-retest')
 R06_TABLES = ('groups.csv', 'requests.csv', 'series.csv', 'routes.csv', 'witness.csv')
 
@@ -89,6 +89,19 @@ def round_six(folder):
     return reports
 
 
+def round_seven(folder):
+    result = run_tool('r07.py', folder / 'windows.zip', folder / 'target.jsonl', folder)
+    expected = json.loads((folder / 'reference.json').read_text(encoding='utf-8'))
+    if json.loads(result) != expected:
+        raise ValueError('R07 differs from its target-confirmed reference')
+    with ZipFile(folder / 'windows.zip') as archive:
+        for table in ('requests.csv', 'routes.csv', 'series.csv', 'stages.csv'):
+            source_rows = read_csv(io.StringIO(archive.read(table).decode('utf-8-sig')))
+            if path_csv(HERE / 'r07' / table) != source_rows:
+                raise ValueError(f'R07 {table} differs from the Windows archive')
+    return {'baseline.json': result}
+
+
 def recompute(label, folder):
     if label == 'R01':
         return {f'{alias}.txt': run_tool('r01-windows.py', folder / f'windows/{alias}.csv') for alias in ('CS', 'YT')}
@@ -124,7 +137,9 @@ def recompute(label, folder):
                 (evidence / f'vps-{alias}.jsonl').rename(evidence / f'.{alias}-events.jsonl')
             reports[f'{case}.json'] = run_tool('r05.py', evidence / 'windows.zip', '--evidence-root', evidence)
         return reports
-    return round_six(folder)
+    if label == 'R06':
+        return round_six(folder)
+    return round_seven(folder)
 
 
 def main():
@@ -143,7 +158,8 @@ def main():
             output.mkdir(parents=True, exist_ok=True)
             for name, contents in reports.items():
                 (output / name).write_text(contents, encoding='utf-8')
-        detail = 'five full reference matches and five combined-table matches' if label == 'R06' else f'{len(reports)} reports'
+        detail = {'R06': 'five full reference matches and five combined-table matches',
+                  'R07': 'target-confirmed reference and four CSV tables match'}.get(label, f'{len(reports)} reports')
         print(f'{label}: {detail}')
 
 
