@@ -1,0 +1,4 @@
+"run","arm","protocol","group","start_utc","end_utc","upload_trial","download_trial","upload_status","download_status","mixed_process_overlap_ms","short_attempts","short_ok"
+"R07B-LIMIT-20261201T163117719Z","VLESS-A1","VLESS","mixed","2026-12-01T16:31:30.5123423Z","2026-12-01T16:31:43.9917865Z","r07b-12d20e12-vless-a1-001","r07b-12d20e12-vless-a1-002","ok","ok","11864","6","6"
+"R07B-LIMIT-20261201T163117719Z","VLESS-B","VLESS","mixed","2026-12-01T16:31:44.1379167Z","2026-12-01T16:31:58.3999436Z","r07b-12d20e12-vless-b-009","r07b-12d20e12-vless-b-010","ok","ok","12213","6","6"
+"R07B-LIMIT-20261201T163117719Z","VLESS-A2","VLESS","mixed","2026-12-01T16:31:58.4077176Z","2026-12-01T16:32:13.5752027Z","r07b-12d20e12-vless-a2-017","r07b-12d20e12-vless-a2-018","ok","ok","12332","6","6"

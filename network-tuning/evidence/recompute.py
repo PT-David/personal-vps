@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Recompute the public R01–R07 evidence locally with the standard library."""
+"""Recompute the public R01–R07-B evidence locally with the standard library."""
 
 import argparse
 from collections import Counter, defaultdict
 import csv
+from importlib.util import module_from_spec, spec_from_file_location
 import io
 import json
 from pathlib import Path, PurePosixPath
@@ -15,7 +16,7 @@ from zipfile import ZipFile
 
 
 HERE = Path(__file__).resolve().parent
-ROUNDS = ('R01', 'R01-B', 'R02', 'R03', 'R04', 'R05', 'R06', 'R07')
+ROUNDS = ('R01', 'R01-B', 'R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R07-B')
 R06_RUNS = ('12-initial', '12-noon', '18-evening', '21-first', '21-retest')
 R06_TABLES = ('groups.csv', 'requests.csv', 'series.csv', 'routes.csv', 'witness.csv')
 
@@ -102,6 +103,37 @@ def round_seven(folder):
     return {'baseline.json': result}
 
 
+def round_seven_b(folder):
+    spec = spec_from_file_location('r07_vps', HERE / 'tools/r07.py')
+    vps = module_from_spec(spec)
+    spec.loader.exec_module(vps)
+    logs = {role: vps.series(folder / f'{role}.jsonl') for role in ('CS', 'TW')}
+    reports = {}
+    cases = ('screen', 'limit') if (folder / 'windows-limit.zip').is_file() else ('screen',)
+    for label in cases:
+        windows = folder / f'windows-{label}.zip'
+        result = run_tool('r07b.py', windows, folder / 'target.jsonl')
+        data = json.loads(result)
+        reference = json.loads((folder / f'{label}-reference.json').read_text(encoding='utf-8'))
+        if data != reference:
+            raise ValueError(f'R07-B {label} differs from its byte-confirmed reference')
+        with ZipFile(windows) as archive:
+            for table in ('requests.csv', 'groups.csv', 'series.csv', 'routes.csv', 'preflight.csv'):
+                if table not in archive.namelist():
+                    continue
+                rows = read_csv(io.StringIO(archive.read(table).decode('utf-8-sig')))
+                if path_csv(HERE / 'r07b' / label / table) != rows:
+                    raise ValueError(f'R07-B {label}/{table} differs from its Windows archive')
+        window_rates = {f"{group['arm']}/{group['group']}": {
+            role: vps.vps_interval(rows, group['start_utc'], group['end_utc']) for role, rows in logs.items()
+        } for group in data['groups']}
+        if window_rates != json.loads((folder / f'{label}-vps.json').read_text(encoding='utf-8')):
+            raise ValueError(f'R07-B {label} VPS windows differ from their reference')
+        reports[f'{label}.json'] = result
+        reports[f'{label}-vps.json'] = json.dumps(window_rates, ensure_ascii=False, indent=2) + '\n'
+    return reports
+
+
 def recompute(label, folder):
     if label == 'R01':
         return {f'{alias}.txt': run_tool('r01-windows.py', folder / f'windows/{alias}.csv') for alias in ('CS', 'YT')}
@@ -139,7 +171,9 @@ def recompute(label, folder):
         return reports
     if label == 'R06':
         return round_six(folder)
-    return round_seven(folder)
+    if label == 'R07':
+        return round_seven(folder)
+    return round_seven_b(folder)
 
 
 def main():
@@ -159,7 +193,9 @@ def main():
             for name, contents in reports.items():
                 (output / name).write_text(contents, encoding='utf-8')
         detail = {'R06': 'five full reference matches and five combined-table matches',
-                  'R07': 'target-confirmed reference and four CSV tables match'}.get(label, f'{len(reports)} reports')
+                  'R07': 'target-confirmed reference and four CSV tables match',
+                  'R07-B': f'{len(reports)} byte-confirmed and VPS reports match, with source CSV checks'
+                  }.get(label, f'{len(reports)} reports')
         print(f'{label}: {detail}')
 
 

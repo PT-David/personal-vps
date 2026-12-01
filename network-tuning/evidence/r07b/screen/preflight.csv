@@ -1,0 +1,2 @@
+"run","arm","start_utc","end_utc","known_core_count","xray_count","core_versions","socks_listener_status","active_xray","xray_config_status","observed_quic"
+"R07B-20261201T161919876Z","HY2","2026-12-01T16:19:30.1860582Z","2026-12-01T16:19:35.5671671Z","2","1","v2rayN unavailable|xray unavailable","xray_owner","True","command_line_unavailable",""
