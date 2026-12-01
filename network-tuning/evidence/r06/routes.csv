@@ -1,0 +1,17 @@
+window,group,protocol_requested,utc,loc,trace_colo,matches_first_exit,core_versions,observed_config,tcp_known_gateway,tcp_other_remote,udp_core_bound,exit_family,matches_first_protocol_exit
+12-initial,A1,VLESS,2026-12-01T03:59:40.1927751Z,TW,HKG,True,v2rayN 7.25.6|xray ,,30,0,0,,
+12-initial,B1,HY2,2026-12-01T04:00:29.5686704Z,TW,HKG,False,v2rayN 7.25.6|xray ,,0,0,1,,
+12-noon,A1,VLESS,2026-12-01T04:08:23.8770899Z,TW,HKG,True,v2rayN 7.25.6|xray 26.10.10,,15,0,0,IPv6,True
+12-noon,B1,HY2,2026-12-01T04:09:15.6787363Z,TW,HKG,True,v2rayN 7.25.6|xray 26.10.10,,0,0,1,IPv6,True
+12-noon,B2,HY2,2026-12-01T04:09:48.4959155Z,TW,HKG,False,v2rayN 7.25.6|xray 26.10.10,,0,0,1,IPv4,False
+12-noon,A2,VLESS,2026-12-01T04:10:17.4108006Z,TW,HKG,True,v2rayN 7.25.6|xray 26.10.10,,9,0,0,IPv6,True
+18-evening,A1,VLESS,2026-12-01T10:25:47.0753294Z,TW,HKG,True,v2rayN 7.25.6|xray 26.10.10,,19,0,0,IPv6,True
+18-evening,B1,HY2,2026-12-01T10:26:55.7034726Z,TW,HKG,False,v2rayN 7.25.6|xray 26.10.10,,0,0,1,IPv4,True
+18-evening,B2,HY2,2026-12-01T10:27:27.5911551Z,TW,HKG,True,v2rayN 7.25.6|xray 26.10.10,,0,0,1,IPv6,False
+18-evening,A2,VLESS,2026-12-01T10:28:14.1815677Z,TW,HKG,True,v2rayN 7.25.6|xray 26.10.10,,18,0,0,IPv6,True
+21-first,A1,VLESS,2026-12-01T13:00:57.9624720Z,TW,HKG,True,sing-box version unavailable|v2rayN version unavailable|xray version unavailable|xray version unavailable|xray version unavailable,,36,0,2,IPv6,True
+21-first,B1,HY2,2026-12-01T13:02:00.9079677Z,,,,sing-box version unavailable|v2rayN version unavailable|xray version unavailable,,0,0,3,,
+21-retest,A1,VLESS,2026-12-01T13:18:19.5697133Z,TW,HKG,True,sing-box version unavailable|v2rayN version unavailable|xray version unavailable|xray version unavailable,,10,0,0,IPv6,True
+21-retest,B1,HY2,2026-12-01T13:19:43.2908510Z,TW,HKG,False,v2rayN version unavailable|xray version unavailable|xray version unavailable|xray version unavailable|xray version unavailable,,1,1,2,IPv4,True
+21-retest,B2,HY2,2026-12-01T13:20:29.1239207Z,TW,HKG,False,v2rayN version unavailable|xray version unavailable,,0,0,1,IPv4,True
+21-retest,A2,VLESS,2026-12-01T13:21:03.2702120Z,TW,HKG,True,v2rayN version unavailable|xray version unavailable,,13,0,0,IPv6,True

@@ -1,6 +1,6 @@
 # 个人 VPS 网络调优交接
 
-截至 2026-12-01 台北时间，R06 午间、18 点和晚高峰重测已完成。给 Work 的入口是 [下一轮任务](NEXT_TASK.md)，历史任务、实测结论和回退记录见 [Page 公开脱敏副本](PAGE.md)。
+截至 2026-12-01 台北时间，R06 午间、18 点和晚高峰重测已完成。Work 从 [下一轮任务](NEXT_TASK.md) 进入。历史任务、结论和回退见 [Page 公开脱敏副本](PAGE.md)，R01–R06 观测记录和复算入口见 [实测证据索引](evidence/README.md)。
 
 | 台北时间 | VLESS 20 MB | HY2 20 MB | 负载下小请求首字节中位数 VLESS／HY2 |
 | --- | --- | --- | --- |
@@ -13,4 +13,4 @@
 
 ## 临时交接
 
-Work 在 [NEXT_TASK.md](NEXT_TASK.md) 写入最新任务并提交。Codex 在执行前读取最新提交，完成后同时更新 [PAGE.md](PAGE.md) 和原 Page，并分别回读。公开文件只使用线路简称和脱敏数据。需要私有附件时由用户从原 Page 提供。Work 恢复访问 Page 后，先核对最新 GitHub 任务和回报均已同步，再回到原 Page 发布任务和审阅结果。
+Work 在 [NEXT_TASK.md](NEXT_TASK.md) 写入最新任务并提交。Codex 在执行前读取最新提交及相关轮次证据，完成后同时更新 [PAGE.md](PAGE.md) 和原 Page，并分别回读。公开文件只使用线路简称和脱敏数据。需要私有附件时由用户从原 Page 提供。Work 恢复访问 Page 后，先核对最新 GitHub 任务和回报均已同步，再回到原 Page 发布任务和审阅结果。

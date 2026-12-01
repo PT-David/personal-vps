@@ -1,0 +1,28 @@
+# VPS 实测证据索引
+
+这里保存 R01–R06 的公开脱敏观测记录、当时的参考摘要和可离线复算的分析脚本。线路使用 CS、YT、TW 等简称。凭据、真实地址和端口、身份信息及私有附件引用不随包发布。端口列使用可在本批归档内关联的替代值。时间戳、应用字节数、时延、速率、状态和采样计数供复算使用。归档只含结构化记录及内层结果 ZIP。
+
+| 轮次 | 下载 | 可核对的数据与边界 |
+| --- | --- | --- |
+| R01 | [R01.zip](R01.zip) | CS、YT Windows 原始分组 CSV 和 VPS 被动采样记录。可复算客户端各组秒数、速率和失败。 |
+| R01-B | [R01-B.zip](R01-B.zip) | Windows A1/B/A2 分组、VPS 采样及 CS/YT 观察窗口。包含当时的相位对齐和 VPS 摘要。 |
+| R02 | [R02.zip](R02.zip) | Windows 主动 TCP、路径和 DNS 表，CS/YT 测量日志、TW 参考、VPS 资源与路径观测。CS 包头仅保留结构化摘要。 |
+| R03 | [R03.zip](R03.zip) | 11 月 25 日台北时间四个 Windows 窗口及对应 VPS 记录。名义 19 点窗口实际于 20:15 启动。ICMP 和 TCP 有各自的采样数，部分成功 TCP 行缺少连接用时。 |
+| R04 | [R04.zip](R04.zip) | 初次实测、抓包启动失败和抓包复查的 Windows 应用测量及配套 VPS 记录、VPS TCP 包头。前两次没有 Windows 包头文件，复查的 Windows 包头 CSV 只有列名。复算得到 0 条 Windows TCP 包头记录、0 对匹配流，无法做双端包级归因。 |
+| R05 | [R05.zip](R05.zip) | 主轮及定向复查的 Windows TCP/UDP CSV、CS/YT 试次日志、基线与摘要。缺失或不完整的试次保留原状态。 |
+| R06 | [R06.zip](R06.zip) | 12 月 1 日午间首测、午间重跑、18 点、21 点首测和 21:17 重跑共五次。每次目录保留 Windows ZIP、CS/TW VPS JSONL 和参考摘要。午间首测与晚高峰首测在 B1 中断，两个重跑分别是新一轮。 |
+
+## R06 合并表
+
+`window` 列保留来源。可直接查看 [分组](r06/groups.csv)、[请求](r06/requests.csv)、[逐秒](r06/series.csv)、[线路核验](r06/routes.csv) 和 [客户端路径证据](r06/witness.csv)。吞吐和首字节延迟的读法遵循各行状态及可用性。完整窗口的参考指标见 [调优交接](../README.md)。
+
+## 离线复算
+
+使用 Python 3.10 或更新版本，只用标准库。在仓库根目录运行以下命令。`--output` 可选，指定后会保存逐轮报告。
+
+```bash
+python3 network-tuning/evidence/recompute.py all
+python3 network-tuning/evidence/recompute.py R06 --output ./recomputed
+```
+
+R06 对五次原始记录各自重算，并逐项比较五份参考摘要。五张合并 CSV 也和各窗口源记录逐行核对。早期轮次重跑相应的现存分析器及 R03 路径概要，原有摘要随包保留便于对照。历史任务结论、现场判断和回退见 [公开 Page 副本](../PAGE.md)。
