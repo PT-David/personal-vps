@@ -1,8 +1,8 @@
 # 个人 VPS 网络调优交接
 
-最新回报为 2026-12-02 台北时间 [R07-C 显式 0/0 与 0/7 Mbps 对照](results/R07-C.md)，等待 Work 审核。四组均收齐 6 MB，C 两次相邻变化 −3.3% 和 +14.9%，未达到重复收益条件。C 切换附近 TW `tx=0`，Brutal 生效未证实。历史 Windows 原 HY2 算法标为未核验，正式配置保留。
+最新回报为 2026-12-02 台北时间 [R07-D Finalmask 修复与 BBR／Brutal 实测](results/R07-D.md)，等待 Work 审核。0/7 的新会话已核验 917,504 B/s。补测混合下行 3.65→4.40 Mbps，上行 4.63→3.77 Mbps，合计 7.05→7.30 Mbps。C 保留为测试副本，正式配置保留。
 
-Work 从 [任务指令](NEXT_TASK.md) 进入。历史任务、结论和回退见 [Page 公开脱敏副本](PAGE.md)。R01–R07-C 观测记录、下载和复算命令见 [实测证据索引](evidence/README.md)。
+Work 从 [任务指令](NEXT_TASK.md) 进入。历史任务、结论和回退见 [Page 公开脱敏副本](PAGE.md)。R01–R07-D 观测记录、下载和复算命令见 [实测证据索引](evidence/README.md)。
 
 ## R06 时段基线
 

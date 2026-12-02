@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 
 HERE = Path(__file__).resolve().parent
-ROUNDS = ('R01', 'R01-B', 'R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R07-B', 'R07-C')
+ROUNDS = ('R01', 'R01-B', 'R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R07-B', 'R07-C', 'R07-D')
 R06_RUNS = ('12-initial', '12-noon', '18-evening', '21-first', '21-retest')
 R06_TABLES = ('groups.csv', 'requests.csv', 'series.csv', 'routes.csv', 'witness.csv')
 
@@ -162,6 +162,34 @@ def round_seven_c(folder):
     return reports
 
 
+def round_seven_d(folder):
+    args = [folder / 'target.jsonl', folder / 'negotiation.json', folder,
+            '--gate-decisions', folder / 'gate-decisions.json',
+            '--r07c-analyzer', HERE / 'tools/r07c.py', '--r07b-analyzer', HERE / 'tools/r07b.py',
+            '--r07-analyzer', HERE / 'tools/r07.py']
+    witness = folder / 'cs-correlation.jsonl'
+    if witness.is_file():
+        args += ['--cs-correlation', witness]
+    reports = {}
+    for label, windows_name, reference, table_dir in (
+        ('screen', 'windows.zip', 'reference.json', HERE / 'r07d'),
+        ('load', 'windows-load.zip', 'load-reference.json', HERE / 'r07d' / 'load'),
+    ):
+        windows = folder / windows_name
+        result = run_tool('r07d.py', windows, *args)
+        expected = json.loads((folder / reference).read_text(encoding='utf-8'))
+        if json.loads(result) != expected:
+            raise ValueError(f'R07-D {label} differs from its session, receipt, and load reference')
+        with ZipFile(windows) as archive:
+            for table in ('requests.csv', 'groups.csv', 'series.csv', 'routes.csv', 'preflight.csv', 'candidate.csv'):
+                if table in archive.namelist():
+                    rows = read_csv(io.StringIO(archive.read(table).decode('utf-8-sig')))
+                    if path_csv(table_dir / table) != rows:
+                        raise ValueError(f'R07-D {label}/{table} differs from its Windows archive')
+        reports[f'{label}.json'] = result
+    return reports
+
+
 def recompute(label, folder):
     if label == 'R01':
         return {f'{alias}.txt': run_tool('r01-windows.py', folder / f'windows/{alias}.csv') for alias in ('CS', 'YT')}
@@ -203,7 +231,9 @@ def recompute(label, folder):
         return round_seven(folder)
     if label == 'R07-B':
         return round_seven_b(folder)
-    return round_seven_c(folder)
+    if label == 'R07-C':
+        return round_seven_c(folder)
+    return round_seven_d(folder)
 
 
 def main():
@@ -225,7 +255,8 @@ def main():
         detail = {'R06': 'five full reference matches and five combined-table matches',
                   'R07': 'target-confirmed reference and four CSV tables match',
                   'R07-B': f'{len(reports)} byte-confirmed and VPS reports match, with source CSV checks',
-                  'R07-C': 'candidate, byte, time-window, and authentication evidence matches'
+                  'R07-C': 'candidate, byte, time-window, and authentication evidence matches',
+                  'R07-D': 'session, byte, load, and VPS evidence matches'
                   }.get(label, f'{len(reports)} reports')
         print(f'{label}: {detail}')
 

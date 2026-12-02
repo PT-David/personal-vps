@@ -1,0 +1,3 @@
+"run","arm","protocol","group","observation_start_utc","observation_end_utc","route_status","country","trace_colo","exit_family","matches_first_exit","matches_protocol_exit","tcp_known_gateway","tcp_other_remote","udp_core_bound"
+"R07D-LOAD-20261202T115041779Z","A1","HY2","route","2026-12-02T11:52:08.0781716Z","2026-12-02T11:52:08.0801708Z","trace_tw","TW","HKG","IPv4","True","True","-1","-1","-1"
+"R07D-LOAD-20261202T115041779Z","B1","HY2","route","2026-12-02T11:52:55.7248652Z","2026-12-02T11:52:55.7248652Z","trace_tw","TW","HKG","IPv6","False","False","-1","-1","-1"

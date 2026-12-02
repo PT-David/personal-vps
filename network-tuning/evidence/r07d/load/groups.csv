@@ -1,0 +1,5 @@
+"run","arm","protocol","group","start_utc","end_utc","upload_trial","download_trial","upload_status","download_status","mixed_process_overlap_ms","short_attempts","short_ok"
+"R07D-LOAD-20261202T115041779Z","A-load","HY2","down_small","2026-12-02T11:52:08.1980834Z","2026-12-02T11:52:15.0696917Z","","r07b-789aba4f-a-load-012","","ok","","3","3"
+"R07D-LOAD-20261202T115041779Z","A-load","HY2","mixed","2026-12-02T11:52:15.0857202Z","2026-12-02T11:52:28.6934695Z","r07b-789aba4f-a-load-016","r07b-789aba4f-a-load-017","ok","ok","10471","5","5"
+"R07D-LOAD-20261202T115041779Z","C-load","HY2","down_small","2026-12-02T11:52:55.7543653Z","2026-12-02T11:53:03.2982520Z","","r07b-789aba4f-c-load-026","","ok","","4","4"
+"R07D-LOAD-20261202T115041779Z","C-load","HY2","mixed","2026-12-02T11:53:03.3108659Z","2026-12-02T11:53:16.4605839Z","r07b-789aba4f-c-load-031","r07b-789aba4f-c-load-032","ok","ok","11024","6","6"
