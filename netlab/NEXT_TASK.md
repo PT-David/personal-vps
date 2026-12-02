@@ -9,3 +9,14 @@ Python + Rich（可降级纯文本）+ SQLite 标准库；复用现有 curl、Po
 ## 验收与交付
 先实现最小闭环，Windows 一次启动→首次档案输入→快测→实时摘要→HTML→SQLite 历史→再次运行复用。至少测试：10/100Mbps 同样8Mbps不同套餐判断；无带宽/无历史；TUN on/off；SOCKS 不可用/错误节点；目标超时/部分收包；两条线路档案与停用/替换；断网仍看报告；重复运行/中断/数据库备份恢复；脱敏 ZIP 无真实地址、密钥、节点配置、用户名路径。模拟和自动测试与真实 Windows 验收分开，不声称云端 Linux 代替 Windows 实测。记录测试命令、结果、失败、未实现边界、运行开销和依赖；提供小型交付包/清晰安装说明、版本与校验值，用户只需一次操作反馈。提交源码、测试、README、设计说明及 results/V0.1.md；保留原 network-tuning 证据与脚本，不覆盖。公开仓库仅通用代码、模板、脱敏数据；不上传用户实际档案/凭据/数据库。不得安装 VPS agent、改生产配置或自动进入 V0.2。后续 agent 设计预留 SSH 别名/只读能力探测、无公网监听、独立滚动日志、按需限量测速、安装/升级/卸载与离线补取。
 参考 https://github.com/masonr/yet-another-bench-script 、https://software.es.net/iperf/ 、https://flent.org/ 、https://oss.oetiker.ch/smokeping/ 、https://github.com/louislam/uptime-kuma 、https://github.com/henrygd/beszel 、https://github.com/nks-hub/netwatch 、https://rich.readthedocs.io/ 、https://www.sqlite.org/ 。以实际可用性与许可证核对为准。
+
+## Work 接手审核与实施补充（2026-12-02）
+状态：设计审核通过，待 Codex 启动。原任务范围全部保留，以下仅细化 V0.1 实施与验收。
+- 快速启动：允许最小档案（未知协议/带宽），Quick.cmd 复用最近档案；立即显示进度，目标正常环境启动后 3 秒内显示、单线路 45 秒内完成（不计安装与用户输入，超限报告原因）。错误输入可重试，取消和超时保存已取得的部分数据并清理子进程。
+- 路径与隐私：声明、观测、核验状态分开。SOCKS 归属或相同台湾出口不能独立证明节点/协议；IPv4/IPv6 差异不单独判错。TUN 开启或未知时不称 --noproxy 为真实直连；外部直连探针默认关闭，明确启用时提示真实出口可能暴露。显式代理失败绝不自动改直连。独立安全探针继续，不修改系统代理、节点、路由或 TUN。未知/变更路径保留测量但默认不进入正常基线。
+- 指标：实际应用字节×8/墙钟秒/1e6 为十进制 Mbps；用单调时钟计间隔，UTC 计事件。记录预期/实际字节、HTTP/curl 状态、TTFB、总耗时、目标、地址族、方法；长度及已知哈希（如适用）符合才算完整成功。部分速率单列，未知/缺测不填零。4 MB HTTPS 快测不叫最大容量；8 Mbps 对 10/100 Mbps 分别为 80%/8% 标称参考比，不等于真实端口利用率或健康等级。网卡按稳定接口标识分别计算 RX/TX，识别计数重置与物理/虚拟重叠，不盲目相加。配置变更产生新快照；历史按可比条件隔离，少样本列原值。
+- 流量：默认每线路主动应用载荷≤10 MB，统一预算，失败/重试/重定向均占用，默认无隐式重试，重负载串行。探测 curl.exe 版本；不能只依赖 Content-Length 或旧版本 --max-filesize 限制未知长度响应，须验证有界读取/终止方案，否则跳过无法安全限制的下载。报告额外封装、后台流量不在应用预算内；不把错误页当测速成功。
+- 数据：运行目录与源码隔离，忽略私有数据。脱敏 ZIP 从允许字段生成，测试真实形态的合成 IPv4/IPv6、URL query、路径、用户名、密钥哨兵（含文件名、日志、HTML/CSV/JSON）；HTML 转义，资源全部本地。SQLite 一致性备份（backup API 或等效），恢复到独立目录验证，不覆盖运行中库。
+- 开发：内部两检查点，先最小闭环（档案→探针→SQLite→终端/HTML），再补诊断、失败处理、历史、备份与交付。只修改 netlab/；仓库级 CI/ignore 若必要说明最小改动。先查 R07B Quick ZIP 源码与实际行为；原任务开源参考做简短许可证/用途表，不要求全部安装。使用 localhost HTTP/SOCKS、合成异常和历史脱敏样本；Linux 模拟、Windows CI、用户实际 Windows 分开报告。
+- 验收门槛：A 快速启动/档案复用/不改系统；B 路径未知与代理失败不直连；C 完整/部分/超时/取消与预算；D 套餐/历史/应用指标区分；E 历史隔离/配置替换/备份恢复；F 网卡重置/不重复计数；G 离线报告与样本一致/脱敏哨兵；H Windows 非管理员双击、中文含空格路径、纯文本降级。每项给命令、预期、实际、证据及通过/失败/未测。results/V0.1.md 提供 commit/PR、版本、交付包 SHA-256、安装说明、限制；建议独立分支/PR，由 Work 审核后合并，不进入 V0.2。
+依据：R07-B/R07-C 报告、证据索引及 r07b/screen/requests.csv、r06/routes.csv、r07c/candidate.csv 字段样例。部分收包与成功重测分别保留，声明配置不等于实际算法；20 MB、自有目标混合负载与 4 MB 外部快测不可混合基线。技术参考：https://curl.se/docs/manpage.html 、https://sqlite.org/backup.html 、https://learn.microsoft.com/en-us/powershell/module/netadapter/get-netadapterstatistics 。
