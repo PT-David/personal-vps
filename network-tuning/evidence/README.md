@@ -1,6 +1,6 @@
 # VPS 实测证据索引
 
-这里保存 R01–R07-B 的公开脱敏观测记录、当时的参考摘要和可离线复算的分析脚本。线路使用 CS、YT、TW 等简称。凭据、真实地址和端口、身份信息及私有附件引用不随包发布。端口列使用可在本批归档内关联的替代值。时间戳、应用字节数、时延、速率、状态和采样计数供复算使用。归档只含结构化记录及内层结果 ZIP。
+这里保存 R01–R07-C 的公开脱敏观测记录、当时的参考摘要和可离线复算的分析脚本。线路使用 CS、YT、TW 等简称。凭据、真实地址和端口、身份信息及私有附件引用不随包发布。端口列使用可在本批归档内关联的替代值。时间戳、应用字节数、时延、速率、状态和采样计数供复算使用。归档只含结构化记录及内层结果 ZIP。
 
 | 轮次 | 下载 | 可核对的数据与边界 |
 | --- | --- | --- |
@@ -13,6 +13,7 @@
 | R06 | [R06.zip](R06.zip) | 12 月 1 日午间首测、午间重跑、18 点、21 点首测和 21:17 重跑共五次。每次目录保留 Windows ZIP、CS/TW VPS JSONL 和参考摘要。午间首测与晚高峰首测在 B1 中断，两个重跑分别是新一轮。 |
 | R07 | [R07.zip](R07.zip) | Windows 逐请求、切换阶段、逐秒表和原结果 ZIP，TW 目标实际接收日志与 CS/TW 同期采样。可重算双向容量和恢复，Brutal 候选状态为未通过核验。 |
 | R07-B | [R07-B.zip](R07-B.zip) | HY2／VLESS 同一 TW 目标首轮、VLESS 应用层上传限速 A1／B／A2 补测。包含 Windows 逐请求与下载进度、TW 实际接收进度、CS／TW 同期采样和脱敏协商记录。 |
+| R07-C | [R07-C.zip](R07-C.zip) | 首次 A1 中断结果和修正版 A1/C1/C2/A2，Windows 逐请求、下载进度、候选确认，TW 写出回执、认证和 CS 脱敏元组的对应，CS/TW 同期接口记录。 |
 
 ## R06 合并表
 
@@ -26,6 +27,10 @@
 
 首轮 [请求](r07b/screen/requests.csv)、[分组](r07b/screen/groups.csv)、[下载进度](r07b/screen/series.csv)、[核心预检](r07b/screen/preflight.csv)、[出口核验](r07b/screen/routes.csv)。限速补测 [请求](r07b/limit/requests.csv)、[分组](r07b/limit/groups.csv)、[下载进度](r07b/limit/series.csv)。[快速复测 ZIP](r07b/R07B-Quick-Windows.zip) 可在 Windows 本地运行。[完整回报](../results/R07-B.md)
 
+## R07-C 直接查看
+
+[逐请求](r07c/requests.csv) · [分组](r07c/groups.csv) · [下载进度](r07c/series.csv) · [候选与恢复](r07c/candidate.csv) · [出口核验](r07c/routes.csv) · [报告](../results/R07-C.md)
+
 ## 离线复算
 
 使用 Python 3.10 或更新版本，只用标准库。在仓库根目录运行以下命令。`--output` 可选，指定后会保存逐轮报告。
@@ -35,6 +40,7 @@ python3 network-tuning/evidence/recompute.py all
 python3 network-tuning/evidence/recompute.py R06 --output ./recomputed
 python3 network-tuning/evidence/recompute.py R07 --output ./recomputed
 python3 network-tuning/evidence/recompute.py R07-B --output ./recomputed
+python3 network-tuning/evidence/recompute.py R07-C --output ./recomputed
 ```
 
-R06 对五次原始记录各自重算，并逐项比较五份参考摘要。五张合并 CSV 也和各窗口源记录逐行核对。R07 独立读取每笔目标回执和 VPS 同窗样本，重算主试次后与整份摘要对照，并比对四张 CSV 与 Windows ZIP。R07-B 分别匹配首轮和补测完整参考、逐组 VPS 采样摘要及展示用 CSV。早期轮次重跑相应的现存分析器及 R03 路径概要，原有摘要随包保留便于对照。历史任务结论、现场判断和回退见 [公开 Page 副本](../PAGE.md)。
+R06 对五次原始记录各自重算，并逐项比较五份参考摘要。五张合并 CSV 也和各窗口源记录逐行核对。R07 独立读取每笔目标回执和 VPS 同窗样本，重算主试次后与整份摘要对照，并比对四张 CSV 与 Windows ZIP。R07-B 分别匹配首轮和补测完整参考、逐组 VPS 采样摘要及展示用 CSV。R07-C 独立核对首包与重跑，复算配对速率、停顿、VPS 同期窗口和 TW 认证元组关联。早期轮次重跑相应的现存分析器及 R03 路径概要，原有摘要随包保留便于对照。历史任务结论、现场判断和回退见 [公开 Page 副本](../PAGE.md)。

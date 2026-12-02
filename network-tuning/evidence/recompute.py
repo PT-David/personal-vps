@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recompute the public R01–R07-B evidence locally with the standard library."""
+"""Recompute the public VPS evidence locally with the standard library."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 
 HERE = Path(__file__).resolve().parent
-ROUNDS = ('R01', 'R01-B', 'R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R07-B')
+ROUNDS = ('R01', 'R01-B', 'R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R07-B', 'R07-C')
 R06_RUNS = ('12-initial', '12-noon', '18-evening', '21-first', '21-retest')
 R06_TABLES = ('groups.csv', 'requests.csv', 'series.csv', 'routes.csv', 'witness.csv')
 
@@ -134,6 +134,34 @@ def round_seven_b(folder):
     return reports
 
 
+def round_seven_c(folder):
+    windows = folder / 'windows.zip'
+    args = [folder / 'target.jsonl', folder / 'negotiation.json', folder,
+            '--r07b-analyzer', HERE / 'tools/r07b.py', '--r07-analyzer', HERE / 'tools/r07.py']
+    witness = folder / 'cs-correlation.jsonl'
+    if witness.is_file():
+        args += ['--cs-correlation', witness]
+    result = run_tool('r07c.py', windows, *args)
+    expected = json.loads((folder / 'reference.json').read_text(encoding='utf-8'))
+    if json.loads(result) != expected:
+        raise ValueError('R07-C differs from the byte, interval, and authentication reference')
+    with ZipFile(windows) as archive:
+        for table in ('requests.csv', 'groups.csv', 'series.csv', 'routes.csv', 'preflight.csv', 'candidate.csv'):
+            if table in archive.namelist():
+                rows = read_csv(io.StringIO(archive.read(table).decode('utf-8-sig')))
+                if path_csv(HERE / 'r07c' / table) != rows:
+                    raise ValueError(f'R07-C {table} differs from its Windows archive')
+    reports = {'screen.json': result}
+    initial = folder / 'windows-initial.zip'
+    if initial.is_file():
+        separate = run_tool('r07c.py', initial, *args)
+        expected_initial = json.loads((folder / 'initial-reference.json').read_text(encoding='utf-8'))
+        if json.loads(separate) != expected_initial:
+            raise ValueError('R07-C initial run differs from its partial-run reference')
+        reports['initial.json'] = separate
+    return reports
+
+
 def recompute(label, folder):
     if label == 'R01':
         return {f'{alias}.txt': run_tool('r01-windows.py', folder / f'windows/{alias}.csv') for alias in ('CS', 'YT')}
@@ -173,7 +201,9 @@ def recompute(label, folder):
         return round_six(folder)
     if label == 'R07':
         return round_seven(folder)
-    return round_seven_b(folder)
+    if label == 'R07-B':
+        return round_seven_b(folder)
+    return round_seven_c(folder)
 
 
 def main():
@@ -194,7 +224,8 @@ def main():
                 (output / name).write_text(contents, encoding='utf-8')
         detail = {'R06': 'five full reference matches and five combined-table matches',
                   'R07': 'target-confirmed reference and four CSV tables match',
-                  'R07-B': f'{len(reports)} byte-confirmed and VPS reports match, with source CSV checks'
+                  'R07-B': f'{len(reports)} byte-confirmed and VPS reports match, with source CSV checks',
+                  'R07-C': 'candidate, byte, time-window, and authentication evidence matches'
                   }.get(label, f'{len(reports)} reports')
         print(f'{label}: {detail}')
 
