@@ -12,3 +12,5 @@ Codex负责台湾现有服务只读核对，启动有限时日志观察，和用
 
 ## 3. 范围、预算、报告
 尽量一次用户操作（本地只读字段输出、按提示切换节点或便携客户端）；其余由Codex完成，复用现有脚本，不做进程识别新项目。应用主动载荷目标≤100MB/台，上限200MB/台（含失败），接口总量另报。按需临时目标限来源、鉴权、限时、限量及独立自动停止，复核清理、正式节点和SSH/Tailscale；恢复用户开始时的节点/TUN。交付 results/R07-D.md、脱敏证据及README/PAGE更新并回读，记录每项是否执行、实际字段、候选会话证据、吞吐/混合负载与失败、结论和未验项。私有配置和凭据不写公开GitHub。原Page如不可同步则注明。不得自行进入下一轮。参考官方 https://v2.hysteria.network/docs/developers/Protocol/ 、https://v2.hysteria.network/docs/advanced/Full-Server-Config/ 及R07-C精确提交源码。
+## 2026-12-02 客户端新增证据（优先处理）
+用户在CS-C界面明确填0/7，默认binConfigs/config.json实际只读输出 hysteria、congestion=bbr、brutalUp/Down空。已定位v2rayN 7.25.6精确源码647–650行：非空_node.Finalmask会整体覆盖自动生成的streamSettings.finalmask（https://github.com/2dust/v2rayN/blob/1883178b5f1e222b6c6db2782e7a3d989b7cc18f/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs#L647-L650）。优先让用户检查CS-C的Finalmask三点编辑器；若其中quicParams明确bbr，仅在测试副本保留其他字段、改congestion=brutal及brutalDown=7mbps，删除brutalUp或保持缺省；不改TLS、认证或原节点。若自定义为空，保存、设为活动节点并正常重启核心一次，复读同一字段，确认当前文件对应活动节点；仍失败走原备用客户端。用户只提供脱敏拥塞字段，勿收集或公开截图/完整配置。先确认新会话tx=917504 B/s再测性能。不要再重复版本、进程识别及无效基础测速。
