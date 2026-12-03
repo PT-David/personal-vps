@@ -1,0 +1,1153 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>NetLab Beta.3 终端渲染证据</title><style>
+body{background:#171c24;color:#e7eaf0;margin:24px;font:16px system-ui}
+h1{font-size:24px}summary{font-weight:600;cursor:pointer;margin-top:20px}
+pre{background:#10141a;border:1px solid #465366;border-radius:8px;padding:12px;width:max-content;
+font:15px/22px "DejaVu Sans Mono","Noto Sans Mono CJK SC",monospace;max-width:100%;overflow:auto;box-sizing:border-box}a{color:#a1cdec}
+</style><h1>NetLab Beta.3 终端渲染证据</h1><p>真实 Linux 伪终端交互，渲染其实际 ANSI 颜色与中文字符。使用 12 个合成档案、3 台示例 VPS。
+快测进度、成功、失败和取消使用合成结果。Windows 控制台实机视觉验收待补。</p><details open id="80-main"><summary>主菜单　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   主菜单</span>
+  ----------------------------------------------------
+
+  当前线路      演示线路 01             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                   检测路径      显式 SOCKS5
+  接入网络  演示家庭 Wi-Fi              TUN 声明  已开启
+  最近测试  2026-12-03 20:00            运行状态  完成
+  历史下载  8.00 Mbps
+
+  <span style="color:#82d7ee">常用操作</span>
+  <span style="color:#a1cdec">[1] 快测当前线路    [2] 切换线路    [e] 设置接入环境    [4] 历史与报告</span>
+  <span style="color:#a1cdec">[3] 管理档案    [5] 工具与设置    [0] 退出</span>
+  选择 [1]
+  &gt; 0</pre></details><details open id="80-quick"><summary>快测进度、结果、测量详情与返回　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   正在快测</span>
+  ----------------------------------------------------
+  2026-12-03 20:02:06
+
+  当前线路      演示线路 01             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                   检测路径      显式 SOCKS5
+  接入网络  演示家庭 Wi-Fi              TUN 声明  已开启
+
+  <span style="color:#82d7ee">检测进度</span>
+  第 1 步  检查本地网卡及代理入口
+  第 2 步  观察出口并请求 HTTPS 小对象
+  第 3 步  限量下载 4 MB（最多 12 秒）</pre><pre>  <span style="color:#82d7ee">NetLab   本次快测</span>
+  ----------------------------------------------------
+
+  <span style="color:#a4d49a">完成</span>
+  当前线路            演示线路 01
+  应用下载      8.00 Mbps               首字节响应    250 ms
+  本地网关响应  3.1 ms
+  HTTPS 快测已完成。限量下载反映本次应用体验，线路容量与故障段未测。
+
+  <span style="color:#82d7ee">历史性能参考</span>
+  当前下载约为相近历史中位的 100%。变化较大时可在同条件复测。
+  <span style="color:#a1cdec">[1] 打开本次报告    [2] 再测一次    [3] 切换线路再测    [4] 历史与报告</span>
+  <span style="color:#a1cdec">[d] 测量详情    [m] 更多操作    [0] 返回主菜单    [q] 退出</span>
+  选择 [0]
+  &gt; d</pre><pre>  <span style="color:#82d7ee">NetLab   本次测量详情</span>
+  ----------------------------------------------------
+
+  检测路径  显式 SOCKS5，节点未核验     接入网络  演示家庭 Wi-Fi
+  TUN 声明  已开启
+  网卡采样窗    5.07 秒                 实收应用载荷  4,049,368 B
+  应用载荷预算  10,000,000 B
+
+  <span style="color:#82d7ee">各模块状态</span>
+  HTTPS     完成                        网卡计数  成功
+  网关信息  成功                        监听归属  成功
+  首字节响应以毫秒计。网卡统计涵盖本机全部流量，采样窗单独计算。
+  本地网关 ICMP 用于观察响应。未响应时仍可检查 HTTPS 结果。
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   本次快测</span>
+  ----------------------------------------------------
+
+  <span style="color:#a4d49a">完成</span>
+  当前线路            演示线路 01
+  应用下载      8.00 Mbps               首字节响应    250 ms
+  本地网关响应  3.1 ms
+  HTTPS 快测已完成。限量下载反映本次应用体验，线路容量与故障段未测。
+
+  <span style="color:#82d7ee">历史性能参考</span>
+  当前下载约为相近历史中位的 100%。变化较大时可在同条件复测。
+  <span style="color:#a1cdec">[1] 打开本次报告    [2] 再测一次    [3] 切换线路再测    [4] 历史与报告</span>
+  <span style="color:#a1cdec">[d] 测量详情    [m] 更多操作    [0] 返回主菜单    [q] 退出</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="80-history"><summary>历史列表、状态筛选、运行详情、逐请求与单项原始证据　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   最近运行</span>
+  ----------------------------------------------------
+
+  页码      1                           当前筛选  全部
+  <span style="color:#82d7ee">编号  时间              线路         协议             下载       响应    状态</span>
+  1     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  2     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  3     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  4     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  5     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  6     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  <span style="color:#a1cdec">[1] 打开 1    [2] 打开 2    [3] 打开 3    [4] 打开 4    [5] 打开 5</span>
+  <span style="color:#a1cdec">[6] 打开 6    [f] 筛选    [0] 返回</span>
+  选择 [0]
+  &gt; f</pre><pre>  <span style="color:#82d7ee">NetLab   历史筛选</span>
+  ----------------------------------------------------
+  筛选条件可叠加。
+
+  当前筛选            全部
+  <span style="color:#a1cdec">[1] VPS 设备</span>
+  <span style="color:#a1cdec">[2] 线路</span>
+  <span style="color:#a1cdec">[3] 节点</span>
+  <span style="color:#a1cdec">[4] 协议</span>
+  <span style="color:#a1cdec">[5] 本地日期</span>
+  <span style="color:#a1cdec">[6] 状态</span>
+  <span style="color:#a1cdec">[7] 配置版本</span>
+  <span style="color:#a1cdec">[8] 清除筛选</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  筛选条件 [2]
+  &gt; 6</pre><pre>  <span style="color:#82d7ee">NetLab   筛选运行状态</span>
+  ----------------------------------------------------
+
+  <span style="color:#a1cdec">[1] 完成</span>
+  <span style="color:#a1cdec">[2] 部分完成</span>
+  <span style="color:#a1cdec">[3] 已取消</span>
+  <span style="color:#a1cdec">[4] 未完成（可能中断）</span>
+  <span style="color:#a1cdec">[5] 进行中</span>
+  <span style="color:#a1cdec">[6] 未测</span>
+  <span style="color:#a1cdec">[7] 失败</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  运行状态 [1]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   最近运行</span>
+  ----------------------------------------------------
+
+  页码      1                           当前筛选  已启用，按 f 查看
+  <span style="color:#82d7ee">编号  时间              线路         协议             下载       响应    状态</span>
+  1     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  2     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  3     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  4     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  5     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  6     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  <span style="color:#a1cdec">[1] 打开 1    [2] 打开 2    [3] 打开 3    [4] 打开 4    [5] 打开 5</span>
+  <span style="color:#a1cdec">[6] 打开 6    [f] 筛选    [0] 返回</span>
+  选择 [0]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   运行详情</span>
+  ----------------------------------------------------
+
+  时间      2026-12-03 20:00:12         运行状态  完成
+  线路      演示线路 01                 协议      Hysteria 2（HY2）
+  VPS 设备  测试 VPS 1                  节点      未设置
+  参数版本  档案快照                    接入网络  演示家庭 Wi-Fi
+  TUN 声明  已开启                      检测路径  显式 SOCKS5
+  应用下载    8.00 Mbps                 首字节响应  250 ms
+  实收数据    4,000,000 B               请求耗时    4.000 秒
+  <span style="color:#a1cdec">[o] 打开此报告    [d] 查看逐请求证据    [i] 运行证据    [m] 更多操作</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; d</pre><pre>  <span style="color:#82d7ee">NetLab   逐请求证据</span>
+  ----------------------------------------------------
+
+  页码                1
+  <span style="color:#82d7ee">编号  检测项目             结果  实收数据     请求耗时</span>
+  1     HTTPS 限量下载 4 MB  成功  4,000,000 B  4.000 秒
+  2     本地网关 ICMP        成功  不适用       不适用
+  3     HTTPS 小对象 16 KiB  超时  未测         未测
+  <span style="color:#a1cdec">[1] 查看 1    [2] 查看 2    [3] 查看 3    [0] 返回</span>
+  选择 [0]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   HTTPS 限量下载 4 MB</span>
+  ----------------------------------------------------
+
+  检测结果        成功                  实收数据        4,000,000 B
+  请求耗时        4.000 秒              首字节响应      250 ms
+  有效应用吞吐    8.00 Mbps             真实 ICMP 响应  未测
+  检测目标      Cloudflare              目标域名      speed.cloudflare.com
+  请求载荷上限  4,000,000 B             HTTP 状态     200
+  代理入口方式  SOCKS5
+  目标 IP 版本        未知
+  <span style="color:#a1cdec">[e] 原始证据    [0] 返回</span>
+  选择 [0]
+  &gt; e</pre><pre>  <span style="color:#82d7ee">NetLab   单项原始证据</span>
+  ----------------------------------------------------
+
+  样本 ID             6
+  UTC                 未记录
+  完整目标 URL        https://speed.cloudflare.com/__down?bytes=4000000
+  测量方法            HTTPS / SOCKS5h / stdlib
+  调用耗时            未测
+  ICMP 状态码         未记录
+  出口地区            未记录
+  出口边缘            未记录
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   逐请求证据</span>
+  ----------------------------------------------------
+
+  页码                1
+  <span style="color:#82d7ee">编号  检测项目             结果  实收数据     请求耗时</span>
+  1     HTTPS 限量下载 4 MB  成功  4,000,000 B  4.000 秒
+  2     本地网关 ICMP        成功  不适用       不适用
+  3     HTTPS 小对象 16 KiB  超时  未测         未测
+  <span style="color:#a1cdec">[1] 查看 1    [2] 查看 2    [3] 查看 3    [0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   运行详情</span>
+  ----------------------------------------------------
+
+  时间      2026-12-03 20:00:12         运行状态  完成
+  线路      演示线路 01                 协议      Hysteria 2（HY2）
+  VPS 设备  测试 VPS 1                  节点      未设置
+  参数版本  档案快照                    接入网络  演示家庭 Wi-Fi
+  TUN 声明  已开启                      检测路径  显式 SOCKS5
+  应用下载    8.00 Mbps                 首字节响应  250 ms
+  实收数据    4,000,000 B               请求耗时    4.000 秒
+  <span style="color:#a1cdec">[o] 打开此报告    [d] 查看逐请求证据    [i] 运行证据    [m] 更多操作</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   最近运行</span>
+  ----------------------------------------------------
+
+  页码      1                           当前筛选  已启用，按 f 查看
+  <span style="color:#82d7ee">编号  时间              线路         协议             下载       响应    状态</span>
+  1     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  2     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  3     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  4     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  5     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  6     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2  8.00 Mbps  250 ms  完成
+                                       ）
+  <span style="color:#a1cdec">[1] 打开 1    [2] 打开 2    [3] 打开 3    [4] 打开 4    [5] 打开 5</span>
+  <span style="color:#a1cdec">[6] 打开 6    [f] 筛选    [0] 返回</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="80-reference"><summary>历史性能参考与纳入依据　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   历史性能参考（基线）</span>
+  ----------------------------------------------------
+
+  当前下载约为相近历史中位的 100%。变化较大时可在同条件复测。
+  参考依据      声明条件相近            目标 IP 版本  未知
+  接入网络声明  已记录                  TUN 声明      已记录
+  有效历史样本  5                       参考所需样本  5
+  下载中位数    8.00 Mbps               最低下载      8.00 Mbps
+  最高下载      8.00 Mbps               历史保持率    100.0 %
+  套餐参考比    无可用参考
+  <span style="color:#a1cdec">[1] 查看纳入依据    [0] 返回</span>
+  选择 [0]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   参考样本纳入依据</span>
+  ----------------------------------------------------
+
+  <span style="color:#82d7ee">序号  时间              纳入依据            应用下载</span>
+  1     2026-12-03 12:00  完整成功且条件一致  8.00 Mbps
+  2     2026-12-03 12:00  完整成功且条件一致  8.00 Mbps
+  3     2026-12-03 12:00  完整成功且条件一致  8.00 Mbps
+  4     2026-12-03 12:00  完整成功且条件一致  8.00 Mbps
+  5     2026-12-03 12:00  完整成功且条件一致  8.00 Mbps
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="80-thresholds"><summary>已核验条件的基线阈值　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   诊断参考阈值</span>
+  ----------------------------------------------------
+  只适用于至少五个已核验且条件相同的有效历史样本。
+
+  严重退化参考值（%） [50]  :q 返回
+  &gt;
+  退化参考值（%） [80]  :q 返回
+  &gt;
+  严重退化参考值  50%                   退化参考值      80%
+  <span style="color:#a1cdec">[1] 保存阈值</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="80-profile"><summary>档案列表、编辑页与连接参数表单　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   选择档案</span>
+  ----------------------------------------------------
+
+  名称筛选            全部
+  <span style="color:#82d7ee">编号  档案名称     协议               VPS         收藏</span>
+  1     演示线路 01  Hysteria 2（HY2）  测试 VPS 1  普通
+  2     演示线路 12  Hysteria 2（HY2）  测试 VPS 3  普通
+  3     演示线路 11  Hysteria 2（HY2）  测试 VPS 3  普通
+  4     演示线路 10  Hysteria 2（HY2）  测试 VPS 3  普通
+  5     演示线路 09  Hysteria 2（HY2）  测试 VPS 3  普通
+  6     演示线路 08  Hysteria 2（HY2）  测试 VPS 2  普通
+  7     演示线路 07  Hysteria 2（HY2）  测试 VPS 2  普通
+  <span style="color:#a1cdec">[1] 选择 1    [2] 选择 2    [3] 选择 3    [4] 选择 4    [5] 选择 5</span>
+  <span style="color:#a1cdec">[6] 选择 6    [7] 选择 7    [f] 按名称查找    [a] 查看归档    [n] 下一页</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [1]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   编辑档案</span>
+  ----------------------------------------------------
+
+  档案名称      演示线路 01             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                   VPS           测试 VPS 1
+  <span style="color:#a1cdec">[1] 基本线路</span>
+  <span style="color:#a1cdec">[2] VPS 设备</span>
+  <span style="color:#a1cdec">[3] 连接参数</span>
+  <span style="color:#a1cdec">[4] 节点与配置</span>
+  <span style="color:#a1cdec">[5] 套餐参数</span>
+  <span style="color:#a1cdec">[s] 预览并保存</span>
+  <span style="color:#a1cdec">[0] 放弃更改</span>
+  选择 [1]
+  &gt; 3</pre><pre>  <span style="color:#82d7ee">NetLab   连接参数</span>
+  ----------------------------------------------------
+  先在代理客户端应用实际参数，再在此填写声明。
+
+  <span style="color:#82d7ee">编号  字段            当前值</span>
+  1     参数版本备注    未设置
+  2     传输配置标签    未设置
+  3     HY2 客户端上传  未知
+  4     HY2 客户端下载  未知
+  5     拥塞控制声明    未设置
+  <span style="color:#a1cdec">[1] 编辑 1    [2] 编辑 2    [3] 编辑 3    [4] 编辑 4    [5] 编辑 5</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; 3</pre><pre>  <span style="color:#82d7ee">NetLab   编辑 HY2 客户端上传</span>
+  ----------------------------------------------------
+  客户端参数，auto 表示自动，? 表示未知，0 按原样记录，- 表示未设置（Mbps）
+
+  HY2 客户端上传（回车保留，- 清空） [unknown]  :q 返回
+  &gt; 25</pre><pre>  <span style="color:#82d7ee">NetLab   连接参数</span>
+  ----------------------------------------------------
+  先在代理客户端应用实际参数，再在此填写声明。
+
+  <span style="color:#82d7ee">编号  字段            当前值</span>
+  1     参数版本备注    未设置
+  2     传输配置标签    未设置
+  3     HY2 客户端上传  25.0 Mbps
+  4     HY2 客户端下载  未知
+  5     拥塞控制声明    未设置
+  <span style="color:#a1cdec">[1] 编辑 1    [2] 编辑 2    [3] 编辑 3    [4] 编辑 4    [5] 编辑 5</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   编辑档案</span>
+  ----------------------------------------------------
+
+  档案名称      演示线路 01             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                   VPS           测试 VPS 1
+  <span style="color:#a1cdec">[1] 基本线路</span>
+  <span style="color:#a1cdec">[2] VPS 设备</span>
+  <span style="color:#a1cdec">[3] 连接参数</span>
+  <span style="color:#a1cdec">[4] 节点与配置</span>
+  <span style="color:#a1cdec">[5] 套餐参数</span>
+  <span style="color:#a1cdec">[s] 预览并保存</span>
+  <span style="color:#a1cdec">[0] 放弃更改</span>
+  选择 [1]
+  &gt; 0</pre></details><details open id="80-copy"><summary>复制档案与差异预览　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   复制已有档案</span>
+  ----------------------------------------------------
+
+  模板          演示线路 01             VPS           测试 VPS 1
+  代理协议      Hysteria 2（HY2）       本地代理端口  10808
+  默认使用模板的 VPS、线路、节点和连接参数。
+  档案名称 [演示线路 01 副本]  :q 返回
+  &gt; 演示参数变体
+  <span style="color:#a1cdec">[1] 沿用模板 VPS    [2] 选择或创建其他 VPS    [0] 取消</span>
+  选择 [1]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   参数差异预览</span>
+  ----------------------------------------------------
+
+  档案名称            演示参数变体
+  先在代理客户端选定线路并应用对应参数，再确认快测。
+  <span style="color:#a1cdec">[1] 编辑连接参数    [2] 保存为常用档案    [0] 取消</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="80-environment"><summary>接入环境与 TUN　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   接入网络与 TUN</span>
+  ----------------------------------------------------
+
+  接入网络  演示家庭 Wi-Fi              TUN 声明  已开启
+  来源                用户声明
+  确认时间            2026-12-03 20:02
+  <span style="color:#a1cdec">[1] TUN 开启    [2] TUN 关闭    [3] TUN 未知    [4] 选择或登记接入网络</span>
+  <span style="color:#a1cdec">[s] 设为当前环境    [0] 取消</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="80-backup"><summary>备份、恢复与确认　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   私人备份与恢复</span>
+  ----------------------------------------------------
+  备份包含完整本地档案与报告，供恢复使用。
+
+  <span style="color:#a1cdec">[1] 创建私人备份</span>
+  <span style="color:#a1cdec">[2] 恢复到独立目录</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [1]
+  &gt; 2
+  备份 ZIP 路径 [回车跳过]  :q 返回
+  &gt; 演示备份.zip
+  独立恢复目录（尚不存在） [/tmp/NetLab-fixture-j_fneazd/合成数据-恢复]  :q 返
+  回
+  &gt; 演示恢复目录
+
+  <span style="color:#82d7ee">确认恢复</span>
+  备份                演示备份.zip
+  目标                演示恢复目录
+  <span style="color:#a1cdec">[1] 恢复到上述新目录</span>
+  <span style="color:#a1cdec">[0] 取消</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="80-delete"><summary>永久删除范围、二次确认与取消　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   删除档案</span>
+  ----------------------------------------------------
+
+  档案                演示线路 01
+  关联运行            6
+  关联报告            6
+  可确认独占的报告    6
+  预计释放报告空间    72 B
+  删除历史会更新后续基线。SQLite 可复用已释放页，可另选空间整理。
+  <span style="color:#a1cdec">[1] 仅移除档案入口</span>
+  <span style="color:#a1cdec">[2] 删除专属历史和可确认的报告</span>
+  <span style="color:#a1cdec">[0] 取消</span>
+  选择 [0]
+  &gt; 2</pre><pre>  <span style="color:#82d7ee">NetLab   再次确认删除</span>
+  ----------------------------------------------------
+
+  档案                演示线路 01
+  操作范围            专属历史和报告
+  私人备份含完整历史，可在独立目录恢复。
+  <span style="color:#a1cdec">[b] 备份后永久删除</span>
+  <span style="color:#a1cdec">[2] 确认永久删除</span>
+  <span style="color:#a1cdec">[0] 取消</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="80-error"><summary>启动错误与返回　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   正在快测</span>
+  ----------------------------------------------------
+  2026-12-03 20:02:09
+
+  当前线路      演示线路 01             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                   检测路径      显式 SOCKS5
+  接入网络  演示家庭 Wi-Fi              TUN 声明  已开启
+
+  <span style="color:#82d7ee">检测进度</span>
+  第 1 步  检查本地网卡及代理入口</pre><pre>  <span style="color:#82d7ee">NetLab   本次快测</span>
+  ----------------------------------------------------
+
+  <span style="color:#ff9898">失败</span>
+  当前线路            演示线路 01
+  原因                数据目录暂不可写，请核对权限后再测。
+  <span style="color:#a1cdec">[1] 打开本次报告    [2] 再测一次    [3] 切换线路再测    [4] 历史与报告</span>
+  <span style="color:#a1cdec">[d] 测量详情    [m] 更多操作    [0] 返回主菜单    [q] 退出</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="80-cancel"><summary>测量取消与返回　80×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   正在快测</span>
+  ----------------------------------------------------
+  2026-12-03 20:02:10
+
+  当前线路      演示线路 01             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                   检测路径      显式 SOCKS5
+  接入网络  演示家庭 Wi-Fi              TUN 声明  已开启
+
+  <span style="color:#82d7ee">检测进度</span>
+  正在结束探针并保存已取得的数据…</pre><pre>  <span style="color:#82d7ee">NetLab   本次快测</span>
+  ----------------------------------------------------
+
+  <span style="color:#ffd488">已取消</span>
+  当前线路            演示线路 01
+  应用下载      8.00 Mbps               首字节响应    250 ms
+  本地网关响应  3.1 ms
+  运行已取消，已保存可用样本。
+
+  <span style="color:#82d7ee">历史性能参考</span>
+  当前下载约为相近历史中位的 100%。变化较大时可在同条件复测。
+  <span style="color:#a1cdec">[1] 打开本次报告    [2] 再测一次    [3] 切换线路再测    [4] 历史与报告</span>
+  <span style="color:#a1cdec">[d] 测量详情    [m] 更多操作    [0] 返回主菜单    [q] 退出</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="46-main"><summary>主菜单　46×25　无颜色</summary><pre>  NetLab   主菜单
+  -----------------------------------------
+
+  当前线路            演示线路 01
+  代理协议            Hysteria 2（HY2）
+  本地代理端口        10808
+  检测路径            显式 SOCKS5
+  接入网络            演示家庭 Wi-Fi
+  TUN 声明            已开启
+  最近测试            2026-12-03 20:00
+  运行状态            完成
+  历史下载            8.00 Mbps
+
+  常用操作
+  [1] 快测当前线路    [2] 切换线路
+  [e] 设置接入环境    [4] 历史与报告
+  [3] 管理档案    [5] 工具与设置    [0] 退出
+  选择 [1]
+  &gt; 0</pre></details><details open id="46-quick"><summary>快测进度、结果、测量详情与返回　46×25　无颜色</summary><pre>  NetLab   正在快测
+  -----------------------------------------
+  2026-12-03 20:02:10
+
+  当前线路            演示线路 01
+  代理协议            Hysteria 2（HY2）
+  本地代理端口        10808
+  检测路径            显式 SOCKS5
+  接入网络            演示家庭 Wi-Fi
+  TUN 声明            已开启
+
+  检测进度
+  第 1 步  检查本地网卡及代理入口
+  第 2 步  观察出口并请求 HTTPS 小对象
+  第 3 步  限量下载 4 MB（最多 12 秒）</pre><pre>  NetLab   本次快测
+  -----------------------------------------
+
+  完成
+  当前线路            演示线路 01
+  应用下载            8.00 Mbps
+  首字节响应          250 ms
+  本地网关响应        3.1 ms
+  HTTPS 快测已完成。限量下载反映本次应用体验
+  ，线路容量与故障段未测。
+
+  历史性能参考
+  当前下载约为相近历史中位的 100%。变化较大时
+  可在同条件复测。
+  [1] 打开本次报告    [2] 再测一次
+  [3] 切换线路再测    [4] 历史与报告
+  [d] 测量详情    [m] 更多操作
+  [0] 返回主菜单    [q] 退出
+  选择 [0]
+  &gt; d</pre><pre>  NetLab   本次测量详情
+  -----------------------------------------
+
+  检测路径            显式 SOCKS5，节点未核验
+  接入网络            演示家庭 Wi-Fi
+  TUN 声明            已开启
+  网卡采样窗          5.07 秒
+  实收应用载荷        4,049,368 B
+  应用载荷预算        10,000,000 B
+
+  各模块状态
+  HTTPS               完成
+  网卡计数            成功
+  网关信息            成功
+  监听归属            成功
+  首字节响应以毫秒计。网卡统计涵盖本机全部流
+  量，采样窗单独计算。
+  本地网关 ICMP 用于观察响应。未响应时仍可检
+  查 HTTPS 结果。
+  [0] 返回
+  选择 [0]
+  &gt; 0</pre><pre>  NetLab   本次快测
+  -----------------------------------------
+
+  完成
+  当前线路            演示线路 01
+  应用下载            8.00 Mbps
+  首字节响应          250 ms
+  本地网关响应        3.1 ms
+  HTTPS 快测已完成。限量下载反映本次应用体验
+  ，线路容量与故障段未测。
+
+  历史性能参考
+  当前下载约为相近历史中位的 100%。变化较大时
+  可在同条件复测。
+  [1] 打开本次报告    [2] 再测一次
+  [3] 切换线路再测    [4] 历史与报告
+  [d] 测量详情    [m] 更多操作
+  [0] 返回主菜单    [q] 退出
+  选择 [0]
+  &gt; 0</pre></details><details open id="46-history"><summary>历史列表、状态筛选、运行详情、逐请求与单项原始证据　46×25　无颜色</summary><pre>  NetLab   最近运行
+  -----------------------------------------
+
+  页码                1
+  当前筛选            全部
+  1  2026-12-03 20:00
+  线路                演示线路 01
+  协议                Hysteria 2（HY2）
+  下载                8.00 Mbps
+  响应                250 ms
+  状态                完成
+
+  2  2026-12-03 20:00
+  线路                演示线路 01
+  协议                Hysteria 2（HY2）
+  下载                8.00 Mbps
+  响应                250 ms
+  状态                完成
+
+  [1] 打开 1    [2] 打开 2    [f] 筛选
+  [n] 下一页    [0] 返回
+  选择 [0]
+  &gt; f</pre><pre>  NetLab   历史筛选
+  -----------------------------------------
+  筛选条件可叠加。
+
+  当前筛选            全部
+  [1] VPS 设备
+  [2] 线路
+  [3] 节点
+  [4] 协议
+  [5] 本地日期
+  [6] 状态
+  [7] 配置版本
+  [8] 清除筛选
+  [0] 返回
+  筛选条件 [2]
+  &gt; 6</pre><pre>  NetLab   筛选运行状态
+  -----------------------------------------
+
+  [1] 完成
+  [2] 部分完成
+  [3] 已取消
+  [4] 未完成（可能中断）
+  [5] 进行中
+  [6] 未测
+  [7] 失败
+  [0] 返回
+  运行状态 [1]
+  &gt; 1</pre><pre>  NetLab   最近运行
+  -----------------------------------------
+
+  页码                1
+  当前筛选            已启用，按 f 查看
+  1  2026-12-03 20:00
+  线路                演示线路 01
+  协议                Hysteria 2（HY2）
+  下载                8.00 Mbps
+  响应                250 ms
+  状态                完成
+
+  2  2026-12-03 20:00
+  线路                演示线路 01
+  协议                Hysteria 2（HY2）
+  下载                8.00 Mbps
+  响应                250 ms
+  状态                完成
+
+  [1] 打开 1    [2] 打开 2    [f] 筛选
+  [n] 下一页    [0] 返回
+  选择 [0]
+  &gt; 1</pre><pre>  NetLab   运行详情
+  -----------------------------------------
+
+  时间                2026-12-03 20:00:15
+  运行状态            完成
+  线路                演示线路 01
+  协议                Hysteria 2（HY2）
+  VPS 设备            测试 VPS 1
+  节点                未设置
+  参数版本            档案快照
+  接入网络            演示家庭 Wi-Fi
+  TUN 声明            已开启
+  检测路径            显式 SOCKS5
+  应用下载            8.00 Mbps
+  首字节响应          250 ms
+  实收数据            4,000,000 B
+  请求耗时            4.000 秒
+  [o] 打开此报告    [d] 查看逐请求证据
+  [i] 运行证据    [m] 更多操作    [0] 返回
+  选择 [0]
+  &gt; d</pre><pre>  NetLab   逐请求证据
+  -----------------------------------------
+
+  页码                1
+  1  HTTPS 限量下载 4 MB
+  结果                成功
+  实收数据            4,000,000 B
+  请求耗时            4.000 秒
+
+  2  本地网关 ICMP
+  结果                成功
+  实收数据            不适用
+  请求耗时            不适用
+
+  3  HTTPS 小对象 16 KiB
+  结果                超时
+  实收数据            未测
+  请求耗时            未测
+
+  [1] 查看 1    [2] 查看 2    [3] 查看 3
+  [0] 返回
+  选择 [0]
+  &gt; 1</pre><pre>  NetLab   HTTPS 限量下载 4 MB
+  -----------------------------------------
+
+  检测结果            成功
+  实收数据            4,000,000 B
+  请求耗时            4.000 秒
+  首字节响应          250 ms
+  有效应用吞吐        8.00 Mbps
+  真实 ICMP 响应      未测
+  检测目标            Cloudflare
+  目标域名            speed.cloudflare.com
+  请求载荷上限        4,000,000 B
+  HTTP 状态           200
+  代理入口方式        SOCKS5
+  目标 IP 版本        未知
+  [e] 原始证据    [0] 返回
+  选择 [0]
+  &gt; e</pre><pre>  NetLab   单项原始证据
+  -----------------------------------------
+
+  样本 ID             6
+  UTC                 未记录
+  完整目标 URL        https://speed.cloudflar
+                      e.com/__down?bytes=4000
+                      000
+  测量方法            HTTPS / SOCKS5h / stdli
+                      b
+  调用耗时            未测
+  ICMP 状态码         未记录
+  出口地区            未记录
+  出口边缘            未记录
+  [0] 返回
+  选择 [0]
+  &gt; 0</pre><pre>  NetLab   逐请求证据
+  -----------------------------------------
+
+  页码                1
+  1  HTTPS 限量下载 4 MB
+  结果                成功
+  实收数据            4,000,000 B
+  请求耗时            4.000 秒
+
+  2  本地网关 ICMP
+  结果                成功
+  实收数据            不适用
+  请求耗时            不适用
+
+  3  HTTPS 小对象 16 KiB
+  结果                超时
+  实收数据            未测
+  请求耗时            未测
+
+  [1] 查看 1    [2] 查看 2    [3] 查看 3
+  [0] 返回
+  选择 [0]
+  &gt; 0</pre><pre>  NetLab   运行详情
+  -----------------------------------------
+
+  时间                2026-12-03 20:00:15
+  运行状态            完成
+  线路                演示线路 01
+  协议                Hysteria 2（HY2）
+  VPS 设备            测试 VPS 1
+  节点                未设置
+  参数版本            档案快照
+  接入网络            演示家庭 Wi-Fi
+  TUN 声明            已开启
+  检测路径            显式 SOCKS5
+  应用下载            8.00 Mbps
+  首字节响应          250 ms
+  实收数据            4,000,000 B
+  请求耗时            4.000 秒
+  [o] 打开此报告    [d] 查看逐请求证据
+  [i] 运行证据    [m] 更多操作    [0] 返回
+  选择 [0]
+  &gt; 0</pre><pre>  NetLab   最近运行
+  -----------------------------------------
+
+  页码                1
+  当前筛选            已启用，按 f 查看
+  1  2026-12-03 20:00
+  线路                演示线路 01
+  协议                Hysteria 2（HY2）
+  下载                8.00 Mbps
+  响应                250 ms
+  状态                完成
+
+  2  2026-12-03 20:00
+  线路                演示线路 01
+  协议                Hysteria 2（HY2）
+  下载                8.00 Mbps
+  响应                250 ms
+  状态                完成
+
+  [1] 打开 1    [2] 打开 2    [f] 筛选
+  [n] 下一页    [0] 返回
+  选择 [0]
+  &gt; 0</pre></details><details open id="46-profile"><summary>档案列表、编辑页与连接参数表单　46×25　无颜色</summary><pre>  NetLab   选择档案
+  -----------------------------------------
+
+  名称筛选            全部
+  1  演示线路 01
+  协议                Hysteria 2（HY2）
+  VPS                 测试 VPS 1
+  收藏                普通
+
+  2  演示线路 12
+  协议                Hysteria 2（HY2）
+  VPS                 测试 VPS 3
+  收藏                普通
+
+  3  演示线路 11
+  协议                Hysteria 2（HY2）
+  VPS                 测试 VPS 3
+  收藏                普通
+
+  [1] 选择 1    [2] 选择 2    [3] 选择 3
+  [f] 按名称查找    [a] 查看归档
+  [n] 下一页    [0] 返回
+  选择 [1]
+  &gt; 1</pre><pre>  NetLab   编辑档案
+  -----------------------------------------
+
+  档案名称            演示线路 01
+  代理协议            Hysteria 2（HY2）
+  本地代理端口        10808
+  VPS                 测试 VPS 1
+  [1] 基本线路
+  [2] VPS 设备
+  [3] 连接参数
+  [4] 节点与配置
+  [5] 套餐参数
+  [s] 预览并保存
+  [0] 放弃更改
+  选择 [1]
+  &gt; 3</pre><pre>  NetLab   连接参数
+  -----------------------------------------
+  先在代理客户端应用实际参数，再在此填写声明
+  。
+
+  [1] 参数版本备注    未设置
+  [2] 传输配置标签    未设置
+  [3] HY2 客户端上传  未知
+  [4] HY2 客户端下载  未知
+  [5] 拥塞控制声明    未设置
+  [1] 编辑 1    [2] 编辑 2    [3] 编辑 3
+  [4] 编辑 4    [5] 编辑 5    [0] 返回
+  选择 [0]
+  &gt; 3</pre><pre>  NetLab   编辑 HY2 客户端上传
+  -----------------------------------------
+  客户端参数，auto 表示自动，? 表示未知，0 按
+  原样记录，- 表示未设置（Mbps）
+
+  HY2 客户端上传（回车保留，- 清空） [unknown
+  ]  :q 返回
+  &gt; 25</pre><pre>  NetLab   连接参数
+  -----------------------------------------
+  先在代理客户端应用实际参数，再在此填写声明
+  。
+
+  [1] 参数版本备注    未设置
+  [2] 传输配置标签    未设置
+  [3] HY2 客户端上传  25.0 Mbps
+  [4] HY2 客户端下载  未知
+  [5] 拥塞控制声明    未设置
+  [1] 编辑 1    [2] 编辑 2    [3] 编辑 3
+  [4] 编辑 4    [5] 编辑 5    [0] 返回
+  选择 [0]
+  &gt; 0</pre><pre>  NetLab   编辑档案
+  -----------------------------------------
+
+  档案名称            演示线路 01
+  代理协议            Hysteria 2（HY2）
+  本地代理端口        10808
+  VPS                 测试 VPS 1
+  [1] 基本线路
+  [2] VPS 设备
+  [3] 连接参数
+  [4] 节点与配置
+  [5] 套餐参数
+  [s] 预览并保存
+  [0] 放弃更改
+  选择 [1]
+  &gt; 0</pre></details><details open id="46-error"><summary>启动错误与返回　46×25　无颜色</summary><pre>  NetLab   正在快测
+  -----------------------------------------
+  2026-12-03 20:02:11
+
+  当前线路            演示线路 01
+  代理协议            Hysteria 2（HY2）
+  本地代理端口        10808
+  检测路径            显式 SOCKS5
+  接入网络            演示家庭 Wi-Fi
+  TUN 声明            已开启
+
+  检测进度
+  第 1 步  检查本地网卡及代理入口</pre><pre>  NetLab   本次快测
+  -----------------------------------------
+
+  失败
+  当前线路            演示线路 01
+  原因                数据目录暂不可写，请核
+                      对权限后再测。
+  [1] 打开本次报告    [2] 再测一次
+  [3] 切换线路再测    [4] 历史与报告
+  [d] 测量详情    [m] 更多操作
+  [0] 返回主菜单    [q] 退出
+  选择 [0]
+  &gt; 0</pre></details><details open id="112-main"><summary>主菜单　112×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   主菜单</span>
+  ----------------------------------------------------
+
+  当前线路      演示线路 01                             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                                   检测路径      显式 SOCKS5
+  接入网络  演示家庭 Wi-Fi                              TUN 声明  已开启
+  最近测试  2026-12-03 20:00                            运行状态  完成
+  历史下载  8.00 Mbps
+
+  <span style="color:#82d7ee">常用操作</span>
+  <span style="color:#a1cdec">[1] 快测当前线路    [2] 切换线路    [e] 设置接入环境    [4] 历史与报告    [3] 管理档案    [5] 工具与设置</span>
+  <span style="color:#a1cdec">[0] 退出</span>
+  选择 [1]
+  &gt; 0</pre></details><details open id="112-quick"><summary>快测进度、结果、测量详情与返回　112×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   正在快测</span>
+  ----------------------------------------------------
+  2026-12-03 20:02:12
+
+  当前线路      演示线路 01                             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                                   检测路径      显式 SOCKS5
+  接入网络  演示家庭 Wi-Fi                              TUN 声明  已开启
+
+  <span style="color:#82d7ee">检测进度</span>
+  第 1 步  检查本地网卡及代理入口
+  第 2 步  观察出口并请求 HTTPS 小对象
+  第 3 步  限量下载 4 MB（最多 12 秒）</pre><pre>  <span style="color:#82d7ee">NetLab   本次快测</span>
+  ----------------------------------------------------
+
+  <span style="color:#a4d49a">完成</span>
+  当前线路            演示线路 01
+  应用下载      8.00 Mbps                               首字节响应    250 ms
+  本地网关响应  3.1 ms
+  HTTPS 快测已完成。限量下载反映本次应用体验，线路容量与故障段未测。
+
+  <span style="color:#82d7ee">历史性能参考</span>
+  当前下载约为相近历史中位的 100%。变化较大时可在同条件复测。
+  <span style="color:#a1cdec">[1] 打开本次报告    [2] 再测一次    [3] 切换线路再测    [4] 历史与报告    [d] 测量详情    [m] 更多操作</span>
+  <span style="color:#a1cdec">[0] 返回主菜单    [q] 退出</span>
+  选择 [0]
+  &gt; d</pre><pre>  <span style="color:#82d7ee">NetLab   本次测量详情</span>
+  ----------------------------------------------------
+
+  检测路径  显式 SOCKS5，节点未核验                     接入网络  演示家庭 Wi-Fi
+  TUN 声明  已开启
+  网卡采样窗    5.07 秒                                 实收应用载荷  4,049,368 B
+  应用载荷预算  10,000,000 B
+
+  <span style="color:#82d7ee">各模块状态</span>
+  HTTPS     完成                                        网卡计数  成功
+  网关信息  成功                                        监听归属  成功
+  首字节响应以毫秒计。网卡统计涵盖本机全部流量，采样窗单独计算。
+  本地网关 ICMP 用于观察响应。未响应时仍可检查 HTTPS 结果。
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   本次快测</span>
+  ----------------------------------------------------
+
+  <span style="color:#a4d49a">完成</span>
+  当前线路            演示线路 01
+  应用下载      8.00 Mbps                               首字节响应    250 ms
+  本地网关响应  3.1 ms
+  HTTPS 快测已完成。限量下载反映本次应用体验，线路容量与故障段未测。
+
+  <span style="color:#82d7ee">历史性能参考</span>
+  当前下载约为相近历史中位的 100%。变化较大时可在同条件复测。
+  <span style="color:#a1cdec">[1] 打开本次报告    [2] 再测一次    [3] 切换线路再测    [4] 历史与报告    [d] 测量详情    [m] 更多操作</span>
+  <span style="color:#a1cdec">[0] 返回主菜单    [q] 退出</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="112-history"><summary>历史列表、状态筛选、运行详情、逐请求与单项原始证据　112×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   最近运行</span>
+  ----------------------------------------------------
+
+  页码      1                                           当前筛选  全部
+  <span style="color:#82d7ee">编号  时间              线路         协议               下载       响应    状态</span>
+  1     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  2     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  3     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  4     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  5     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  6     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  <span style="color:#a1cdec">[1] 打开 1    [2] 打开 2    [3] 打开 3    [4] 打开 4    [5] 打开 5    [6] 打开 6    [f] 筛选    [0] 返回</span>
+  选择 [0]
+  &gt; f</pre><pre>  <span style="color:#82d7ee">NetLab   历史筛选</span>
+  ----------------------------------------------------
+  筛选条件可叠加。
+
+  当前筛选            全部
+  <span style="color:#a1cdec">[1] VPS 设备</span>
+  <span style="color:#a1cdec">[2] 线路</span>
+  <span style="color:#a1cdec">[3] 节点</span>
+  <span style="color:#a1cdec">[4] 协议</span>
+  <span style="color:#a1cdec">[5] 本地日期</span>
+  <span style="color:#a1cdec">[6] 状态</span>
+  <span style="color:#a1cdec">[7] 配置版本</span>
+  <span style="color:#a1cdec">[8] 清除筛选</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  筛选条件 [2]
+  &gt; 6</pre><pre>  <span style="color:#82d7ee">NetLab   筛选运行状态</span>
+  ----------------------------------------------------
+
+  <span style="color:#a1cdec">[1] 完成</span>
+  <span style="color:#a1cdec">[2] 部分完成</span>
+  <span style="color:#a1cdec">[3] 已取消</span>
+  <span style="color:#a1cdec">[4] 未完成（可能中断）</span>
+  <span style="color:#a1cdec">[5] 进行中</span>
+  <span style="color:#a1cdec">[6] 未测</span>
+  <span style="color:#a1cdec">[7] 失败</span>
+  <span style="color:#a1cdec">[0] 返回</span>
+  运行状态 [1]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   最近运行</span>
+  ----------------------------------------------------
+
+  页码      1                                           当前筛选  已启用，按 f 查看
+  <span style="color:#82d7ee">编号  时间              线路         协议               下载       响应    状态</span>
+  1     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  2     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  3     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  4     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  5     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  6     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  <span style="color:#a1cdec">[1] 打开 1    [2] 打开 2    [3] 打开 3    [4] 打开 4    [5] 打开 5    [6] 打开 6    [f] 筛选    [0] 返回</span>
+  选择 [0]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   运行详情</span>
+  ----------------------------------------------------
+
+  时间      2026-12-03 20:00:17                         运行状态  完成
+  线路      演示线路 01                                 协议      Hysteria 2（HY2）
+  VPS 设备  测试 VPS 1                                  节点      未设置
+  参数版本  档案快照                                    接入网络  演示家庭 Wi-Fi
+  TUN 声明  已开启                                      检测路径  显式 SOCKS5
+  应用下载    8.00 Mbps                                 首字节响应  250 ms
+  实收数据    4,000,000 B                               请求耗时    4.000 秒
+  <span style="color:#a1cdec">[o] 打开此报告    [d] 查看逐请求证据    [i] 运行证据    [m] 更多操作    [0] 返回</span>
+  选择 [0]
+  &gt; d</pre><pre>  <span style="color:#82d7ee">NetLab   逐请求证据</span>
+  ----------------------------------------------------
+
+  页码                1
+  <span style="color:#82d7ee">编号  检测项目             结果  实收数据     请求耗时</span>
+  1     HTTPS 限量下载 4 MB  成功  4,000,000 B  4.000 秒
+  2     本地网关 ICMP        成功  不适用       不适用
+  3     HTTPS 小对象 16 KiB  超时  未测         未测
+  <span style="color:#a1cdec">[1] 查看 1    [2] 查看 2    [3] 查看 3    [0] 返回</span>
+  选择 [0]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   HTTPS 限量下载 4 MB</span>
+  ----------------------------------------------------
+
+  检测结果        成功                                  实收数据        4,000,000 B
+  请求耗时        4.000 秒                              首字节响应      250 ms
+  有效应用吞吐    8.00 Mbps                             真实 ICMP 响应  未测
+  检测目标      Cloudflare                              目标域名      speed.cloudflare.com
+  请求载荷上限  4,000,000 B                             HTTP 状态     200
+  代理入口方式  SOCKS5
+  目标 IP 版本        未知
+  <span style="color:#a1cdec">[e] 原始证据    [0] 返回</span>
+  选择 [0]
+  &gt; e</pre><pre>  <span style="color:#82d7ee">NetLab   单项原始证据</span>
+  ----------------------------------------------------
+
+  样本 ID             6
+  UTC                 未记录
+  完整目标 URL        https://speed.cloudflare.com/__down?bytes=4000000
+  测量方法            HTTPS / SOCKS5h / stdlib
+  调用耗时            未测
+  ICMP 状态码         未记录
+  出口地区            未记录
+  出口边缘            未记录
+  <span style="color:#a1cdec">[0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   逐请求证据</span>
+  ----------------------------------------------------
+
+  页码                1
+  <span style="color:#82d7ee">编号  检测项目             结果  实收数据     请求耗时</span>
+  1     HTTPS 限量下载 4 MB  成功  4,000,000 B  4.000 秒
+  2     本地网关 ICMP        成功  不适用       不适用
+  3     HTTPS 小对象 16 KiB  超时  未测         未测
+  <span style="color:#a1cdec">[1] 查看 1    [2] 查看 2    [3] 查看 3    [0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   运行详情</span>
+  ----------------------------------------------------
+
+  时间      2026-12-03 20:00:17                         运行状态  完成
+  线路      演示线路 01                                 协议      Hysteria 2（HY2）
+  VPS 设备  测试 VPS 1                                  节点      未设置
+  参数版本  档案快照                                    接入网络  演示家庭 Wi-Fi
+  TUN 声明  已开启                                      检测路径  显式 SOCKS5
+  应用下载    8.00 Mbps                                 首字节响应  250 ms
+  实收数据    4,000,000 B                               请求耗时    4.000 秒
+  <span style="color:#a1cdec">[o] 打开此报告    [d] 查看逐请求证据    [i] 运行证据    [m] 更多操作    [0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   最近运行</span>
+  ----------------------------------------------------
+
+  页码      1                                           当前筛选  已启用，按 f 查看
+  <span style="color:#82d7ee">编号  时间              线路         协议               下载       响应    状态</span>
+  1     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  2     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  3     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  4     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  5     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  6     2026-12-03 20:00  演示线路 01  Hysteria 2（HY2）  8.00 Mbps  250 ms  完成
+  <span style="color:#a1cdec">[1] 打开 1    [2] 打开 2    [3] 打开 3    [4] 打开 4    [5] 打开 5    [6] 打开 6    [f] 筛选    [0] 返回</span>
+  选择 [0]
+  &gt; 0</pre></details><details open id="112-profile"><summary>档案列表、编辑页与连接参数表单　112×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   选择档案</span>
+  ----------------------------------------------------
+
+  名称筛选            全部
+  <span style="color:#82d7ee">编号  档案名称     协议               VPS         收藏</span>
+  1     演示线路 01  Hysteria 2（HY2）  测试 VPS 1  普通
+  2     演示线路 12  Hysteria 2（HY2）  测试 VPS 3  普通
+  3     演示线路 11  Hysteria 2（HY2）  测试 VPS 3  普通
+  4     演示线路 10  Hysteria 2（HY2）  测试 VPS 3  普通
+  5     演示线路 09  Hysteria 2（HY2）  测试 VPS 3  普通
+  6     演示线路 08  Hysteria 2（HY2）  测试 VPS 2  普通
+  7     演示线路 07  Hysteria 2（HY2）  测试 VPS 2  普通
+  <span style="color:#a1cdec">[1] 选择 1    [2] 选择 2    [3] 选择 3    [4] 选择 4    [5] 选择 5    [6] 选择 6    [7] 选择 7</span>
+  <span style="color:#a1cdec">[f] 按名称查找    [a] 查看归档    [n] 下一页    [0] 返回</span>
+  选择 [1]
+  &gt; 1</pre><pre>  <span style="color:#82d7ee">NetLab   编辑档案</span>
+  ----------------------------------------------------
+
+  档案名称      演示线路 01                             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                                   VPS           测试 VPS 1
+  <span style="color:#a1cdec">[1] 基本线路</span>
+  <span style="color:#a1cdec">[2] VPS 设备</span>
+  <span style="color:#a1cdec">[3] 连接参数</span>
+  <span style="color:#a1cdec">[4] 节点与配置</span>
+  <span style="color:#a1cdec">[5] 套餐参数</span>
+  <span style="color:#a1cdec">[s] 预览并保存</span>
+  <span style="color:#a1cdec">[0] 放弃更改</span>
+  选择 [1]
+  &gt; 3</pre><pre>  <span style="color:#82d7ee">NetLab   连接参数</span>
+  ----------------------------------------------------
+  先在代理客户端应用实际参数，再在此填写声明。
+
+  <span style="color:#82d7ee">编号  字段            当前值</span>
+  1     参数版本备注    未设置
+  2     传输配置标签    未设置
+  3     HY2 客户端上传  未知
+  4     HY2 客户端下载  未知
+  5     拥塞控制声明    未设置
+  <span style="color:#a1cdec">[1] 编辑 1    [2] 编辑 2    [3] 编辑 3    [4] 编辑 4    [5] 编辑 5    [0] 返回</span>
+  选择 [0]
+  &gt; 3</pre><pre>  <span style="color:#82d7ee">NetLab   编辑 HY2 客户端上传</span>
+  ----------------------------------------------------
+  客户端参数，auto 表示自动，? 表示未知，0 按原样记录，- 表示未设置（Mbps）
+
+  HY2 客户端上传（回车保留，- 清空） [unknown]  :q 返回
+  &gt; 25</pre><pre>  <span style="color:#82d7ee">NetLab   连接参数</span>
+  ----------------------------------------------------
+  先在代理客户端应用实际参数，再在此填写声明。
+
+  <span style="color:#82d7ee">编号  字段            当前值</span>
+  1     参数版本备注    未设置
+  2     传输配置标签    未设置
+  3     HY2 客户端上传  25.0 Mbps
+  4     HY2 客户端下载  未知
+  5     拥塞控制声明    未设置
+  <span style="color:#a1cdec">[1] 编辑 1    [2] 编辑 2    [3] 编辑 3    [4] 编辑 4    [5] 编辑 5    [0] 返回</span>
+  选择 [0]
+  &gt; 0</pre><pre>  <span style="color:#82d7ee">NetLab   编辑档案</span>
+  ----------------------------------------------------
+
+  档案名称      演示线路 01                             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                                   VPS           测试 VPS 1
+  <span style="color:#a1cdec">[1] 基本线路</span>
+  <span style="color:#a1cdec">[2] VPS 设备</span>
+  <span style="color:#a1cdec">[3] 连接参数</span>
+  <span style="color:#a1cdec">[4] 节点与配置</span>
+  <span style="color:#a1cdec">[5] 套餐参数</span>
+  <span style="color:#a1cdec">[s] 预览并保存</span>
+  <span style="color:#a1cdec">[0] 放弃更改</span>
+  选择 [1]
+  &gt; 0</pre></details><details open id="112-error"><summary>启动错误与返回　112×25　有颜色</summary><pre>  <span style="color:#82d7ee">NetLab   正在快测</span>
+  ----------------------------------------------------
+  2026-12-03 20:02:13
+
+  当前线路      演示线路 01                             代理协议      Hysteria 2（HY2）
+  本地代理端口  10808                                   检测路径      显式 SOCKS5
+  接入网络  演示家庭 Wi-Fi                              TUN 声明  已开启
+
+  <span style="color:#82d7ee">检测进度</span>
+  第 1 步  检查本地网卡及代理入口</pre><pre>  <span style="color:#82d7ee">NetLab   本次快测</span>
+  ----------------------------------------------------
+
+  <span style="color:#ff9898">失败</span>
+  当前线路            演示线路 01
+  原因                数据目录暂不可写，请核对权限后再测。
+  <span style="color:#a1cdec">[1] 打开本次报告    [2] 再测一次    [3] 切换线路再测    [4] 历史与报告    [d] 测量详情    [m] 更多操作</span>
+  <span style="color:#a1cdec">[0] 返回主菜单    [q] 退出</span>
+  选择 [0]
+  &gt; 0</pre></details>
