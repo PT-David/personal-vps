@@ -1,28 +1,32 @@
-"""Local profile snapshots and per-request history."""
+"""SQLite snapshots, stable sample IDs, and local history."""
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import json
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from backup import create_backup, copy_database, report_path, validate_database
 from probes import utc_now
 from profiles import normalize_settings
 
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS profiles (
+VERSION = 3
+BASE = """
+CREATE TABLE profiles (
     id TEXT PRIMARY KEY,
-    current_revision TEXT NOT NULL REFERENCES config_versions(id)
+    current_revision TEXT NOT NULL REFERENCES config_versions(id),
+    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1))
 );
-CREATE TABLE IF NOT EXISTS config_versions (
+CREATE TABLE config_versions (
     id TEXT PRIMARY KEY,
     profile_id TEXT NOT NULL,
     created_utc TEXT NOT NULL,
     settings TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS runs (
+CREATE TABLE runs (
     id TEXT PRIMARY KEY,
     revision TEXT NOT NULL REFERENCES config_versions(id),
     mode TEXT NOT NULL,
@@ -33,29 +37,109 @@ CREATE TABLE IF NOT EXISTS runs (
     application_bytes INTEGER,
     report TEXT
 );
-CREATE TABLE IF NOT EXISTS samples (
+"""
+SAMPLES = """
+CREATE TABLE samples (
+    id INTEGER PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES runs(id),
     target TEXT NOT NULL,
     status TEXT NOT NULL,
-    details TEXT NOT NULL,
-    PRIMARY KEY (run_id, target)
+    details TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS runs_revision ON runs(revision, start_utc);
+CREATE INDEX samples_run ON samples(run_id, id);
 """
+HISTORY = """
+CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE revision_index (
+    revision TEXT PRIMARY KEY REFERENCES config_versions(id),
+    device TEXT, network TEXT, line TEXT, node TEXT, protocol TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_revision ON runs(revision, start_utc);
+CREATE INDEX runs_started ON runs(start_utc);
+"""
+DIMENSIONS = {"device": "device_id", "network": "network_id", "line": "line_id", "node": "node_id", "protocol": "protocol"}
+RUN_COLUMNS = (
+    "SELECT r.*, c.profile_id, c.settings, v.device, v.network, v.line, v.node, v.protocol "
+    "FROM runs r JOIN config_versions c ON c.id = r.revision JOIN revision_index v ON v.revision = r.revision"
+)
+
+
+def statements(conn, schema):
+    for statement in schema.split(";"):
+        if statement.strip():
+            conn.execute(statement)
+
+
+def index_revision(conn, revision, settings):
+    values = normalize_settings(settings)
+    conn.execute("INSERT INTO revision_index VALUES (?, ?, ?, ?, ?, ?)",
+                 (revision, *(values.get(key) for key in DIMENSIONS.values())))
+
+
+def upgrade(conn, old_version):
+    if old_version == 0:
+        statements(conn, BASE + SAMPLES + HISTORY)
+    else:
+        if old_version not in (1, 2):
+            raise ValueError(f"不支持数据库版本 {old_version}。")
+        conn.execute("ALTER TABLE profiles ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1))")
+        conn.execute("ALTER TABLE samples RENAME TO old_samples")
+        statements(conn, SAMPLES + HISTORY)
+        conn.execute("INSERT INTO samples SELECT rowid, run_id, target, status, details FROM old_samples")
+        conn.execute("DROP TABLE old_samples")
+        for revision, raw in conn.execute("SELECT id, settings FROM config_versions"):
+            index_revision(conn, revision, json.loads(raw))
+        if old_version == 1:
+            conn.execute(
+                "INSERT OR IGNORE INTO app_state SELECT 'selected_profile', p.id FROM profiles p "
+                "JOIN config_versions c ON c.id=p.current_revision ORDER BY c.created_utc DESC, c.rowid DESC LIMIT 1"
+            )
+    conn.execute(f"PRAGMA user_version = {VERSION}")
+    validate_database(conn, VERSION)
+
+
+def interrupted_cutoff():
+    return (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat(timespec="milliseconds")
+
+
+def profile_row(row):
+    return {"id": row["profile_id"], "revision": row["id"], "active": bool(row["active"]),
+            "settings": normalize_settings(json.loads(row["settings"]))}
+
+
+def run_row(row):
+    run = dict(row)
+    run["status"] = run.pop("display_status", run["status"])
+    run["settings"] = normalize_settings(json.loads(run["settings"]))
+    run["details"] = json.loads(run["details"])
+    return run
 
 
 class Store:
     def __init__(self, directory):
         self.root = Path(directory).resolve()
-        (self.root / "data").mkdir(parents=True, exist_ok=True)
-        self.db = self.root / "data" / "netlab.sqlite3"
+        parent = self.root / "data"
+        if not parent.resolve().is_relative_to(self.root):
+            raise ValueError("SQLite 数据目录超出便携目录。")
+        parent.mkdir(parents=True, exist_ok=True)
+        self.db = parent / "netlab.sqlite3"
+        if not self.db.resolve().is_relative_to(parent):
+            raise ValueError("SQLite 文件超出数据目录。")
+        self.migration_backup = None
         with closing(self.connect()) as conn, conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version in (0, 1):
-                conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "PRAGMA user_version = 2;\nCOMMIT;")
-            elif version != 2:
-                raise ValueError(f"数据库版本 {version} 需要新版 NetLab")
+            if version == VERSION:
+                return
+            conn.execute("BEGIN IMMEDIATE")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == VERSION:
+                return
+            if version in (1, 2):
+                validate_database(conn, version)
+                self.migration_backup = create_backup(self.root, self.db, before_version=version)
+            elif version != 0 or conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
+                raise ValueError(f"无法打开数据库版本 {version}。如需回退，请恢复到独立目录。")
+            upgrade(conn, version)
 
     def connect(self):
         conn = sqlite3.connect(self.db)
@@ -63,23 +147,39 @@ class Store:
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
-    def profiles(self):
+    def profiles(self, *, active_only=False):
         with closing(self.connect()) as conn:
             rows = conn.execute(
-                "SELECT c.id, c.profile_id, c.settings FROM profiles p "
+                "SELECT c.id, c.profile_id, c.settings, p.active FROM profiles p "
                 "JOIN config_versions c ON p.current_revision = c.id "
                 "LEFT JOIN app_state s ON s.key = 'selected_profile' AND s.value = p.id "
-                "ORDER BY s.value IS NOT NULL DESC, c.created_utc DESC, c.rowid DESC"
+                "WHERE (? = 0 OR p.active = 1) "
+                "ORDER BY s.value IS NOT NULL DESC, c.created_utc DESC, c.rowid DESC", (int(active_only),)
             )
-            return [{"id": row["profile_id"], "revision": row["id"],
-                     "settings": normalize_settings(json.loads(row["settings"]))} for row in rows]
+            return [profile_row(row) for row in rows]
 
     def latest_profile(self):
-        return next(iter(self.profiles()), None)
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                "SELECT c.id, c.profile_id, c.settings, p.active FROM app_state s "
+                "JOIN profiles p ON p.id = s.value JOIN config_versions c ON c.id = p.current_revision "
+                "WHERE s.key = 'selected_profile' AND p.active = 1"
+            ).fetchone()
+            return profile_row(row) if row else None
 
     def select_profile(self, profile):
         with closing(self.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM profiles WHERE id = ? AND active = 1", (profile["id"],)).fetchone() is None:
+                raise ValueError("档案已停用或不存在。")
             self._select(conn, profile["id"])
+
+    def set_active(self, profile_id, active):
+        with closing(self.connect()) as conn, conn:
+            if not conn.execute("UPDATE profiles SET active = ? WHERE id = ?", (int(active), profile_id)).rowcount:
+                raise ValueError("档案不存在。")
+            if not active:
+                conn.execute("DELETE FROM app_state WHERE key = 'selected_profile' AND value = ?", (profile_id,))
 
     @staticmethod
     def _select(conn, profile_id):
@@ -87,6 +187,7 @@ class Store:
                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (profile_id,))
 
     def save_profile(self, settings, previous):
+        settings = normalize_settings(settings)
         if previous and settings == previous["settings"]:
             return previous
         profile_id = previous["id"] if previous else uuid4().hex
@@ -94,55 +195,129 @@ class Store:
         with closing(self.connect()) as conn, conn:
             conn.execute("INSERT INTO config_versions VALUES (?, ?, ?, ?)",
                          (revision, profile_id, utc_now(), json.dumps(settings, ensure_ascii=False)))
-            conn.execute("INSERT INTO profiles VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET current_revision=excluded.current_revision",
-                         (profile_id, revision))
-            self._select(conn, profile_id)
-        return {"id": profile_id, "revision": revision, "settings": settings}
+            index_revision(conn, revision, settings)
+            if previous:
+                updated = conn.execute("UPDATE profiles SET current_revision = ? WHERE id = ? AND current_revision = ?",
+                                       (revision, profile_id, previous["revision"]))
+                if not updated.rowcount:
+                    raise ValueError("档案已被另一操作修改，请重新打开。")
+            else:
+                conn.execute("INSERT INTO profiles(id, current_revision) VALUES (?, ?)", (profile_id, revision))
+                self._select(conn, profile_id)
+            active = bool(conn.execute("SELECT active FROM profiles WHERE id = ?", (profile_id,)).fetchone()[0])
+        return {"id": profile_id, "revision": revision, "settings": settings, "active": active}
 
     def begin_run(self, revision):
         run_id = uuid4().hex
         start = utc_now()
         with closing(self.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            active = conn.execute("SELECT 1 FROM profiles WHERE current_revision = ? AND active = 1", (revision,)).fetchone()
+            if not active:
+                raise ValueError("档案已停用或已修改，请重新选择后快测。")
             conn.execute("INSERT INTO runs(id, revision, mode, start_utc, status) VALUES (?, ?, 'quick', ?, 'running')",
                          (run_id, revision, start))
         return run_id, start
 
     def save_sample(self, run_id, sample):
         with closing(self.connect()) as conn, conn:
-            conn.execute("INSERT INTO samples VALUES (?, ?, ?, ?)",
-                         (run_id, sample["target"], sample["status"], json.dumps(sample, ensure_ascii=False)))
+            result = conn.execute("INSERT INTO samples(run_id, target, status, details) VALUES (?, ?, ?, ?)",
+                                  (run_id, sample["target"], sample["status"], json.dumps(sample, ensure_ascii=False)))
+            return result.lastrowid
 
     def samples(self, run_id):
         with closing(self.connect()) as conn:
-            return [json.loads(row[0]) for row in conn.execute(
-                "SELECT details FROM samples WHERE run_id = ? ORDER BY rowid", (run_id,)
+            return [{**json.loads(row["details"]), "sample_id": row["id"]} for row in conn.execute(
+                "SELECT id, details FROM samples WHERE run_id = ? ORDER BY id", (run_id,)
             )]
 
     def finish_run(self, run_id, status, details, report):
+        name = report.relative_to(self.root).as_posix() if report else None
+        if name:
+            report_path(self.root, name)
         with closing(self.connect()) as conn, conn:
             conn.execute("UPDATE runs SET end_utc = ?, status = ?, details = ?, application_bytes = ?, report = ? WHERE id = ?",
                          (utc_now(), status, json.dumps(details, ensure_ascii=False), details["application_bytes"],
-                          report.relative_to(self.root).as_posix() if report else None, run_id))
+                          name, run_id))
+
+    def history(self, filters=None, *, limit=10, offset=0):
+        filters = filters or {}
+        cutoff = interrupted_cutoff()
+        display = "CASE WHEN r.status = 'running' AND r.start_utc < ? THEN 'interrupted' ELSE r.status END"
+        parts = []
+        args = []
+        for key, column in {
+            **{key: key for key in DIMENSIONS}, "revision": "revision", "exclude": "id",
+            "on_or_after": "start_utc", "before": "start_utc", "status": "display_status",
+        }.items():
+            if key in filters:
+                comparison = {"exclude": "!=", "on_or_after": ">=", "before": "<"}.get(key, "=")
+                parts.append(f"{column} {comparison} ?")
+                args.append(filters[key])
+        base = RUN_COLUMNS.replace("SELECT r.*,", f"SELECT r.*, r.rowid AS run_order, {display} AS display_status,", 1)
+        where = " WHERE " + " AND ".join(parts) if parts else ""
+        with closing(self.connect()) as conn:
+            return [run_row(row) for row in conn.execute(
+                "SELECT * FROM (" + base + ")" + where
+                + " ORDER BY start_utc DESC, run_order DESC LIMIT ? OFFSET ?",
+                (cutoff, *args, limit, offset)
+            )]
+
+    def details(self, run_id):
+        with closing(self.connect()) as conn:
+            row = conn.execute(RUN_COLUMNS + " WHERE r.id = ?", (run_id,)).fetchone()
+            if row is None:
+                return None
+            record = run_row(row)
+            if record["status"] == "running" and record["start_utc"] < interrupted_cutoff():
+                record["status"] = "interrupted"
+            return record
+
+    def history_choices(self, key):
+        if key not in DIMENSIONS and key != "revision":
+            raise ValueError("历史筛选字段无效。")
+        column = "v.revision" if key == "revision" else f"v.{key}"
+        choices = {}
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                f"SELECT {column} AS value, c.settings FROM revision_index v "
+                "JOIN config_versions c ON c.id = v.revision "
+                "WHERE EXISTS (SELECT 1 FROM runs r WHERE r.revision = v.revision) "
+                "ORDER BY c.created_utc DESC, c.rowid DESC"
+            )
+            for row in rows:
+                if row["value"] is None or row["value"] in choices:
+                    continue
+                values = normalize_settings(json.loads(row["settings"]))
+                label = values.get({"device": "device_name", "network": "network_name",
+                                    "line": "name", "node": "node_name", "revision": "name"}.get(key, "protocol"))
+                choices[row["value"]] = label or "未命名"
+        return choices
 
     def previous_run(self, revision, run_id):
-        with closing(self.connect()) as conn:
-            return conn.execute(
-                "SELECT start_utc, status, report FROM runs WHERE revision = ? AND id != ? AND report IS NOT NULL"
-                " ORDER BY start_utc DESC, rowid DESC LIMIT 1",
-                (revision, run_id),
-            ).fetchone()
+        return next((run for run in self.history({"revision": revision, "exclude": run_id})
+                     if self.report_file(run["report"])), None)
+
+    def report_file(self, name):
+        if name:
+            try:
+                path = report_path(self.root, name)
+            except (OSError, ValueError):
+                return None
+            if path.is_file():
+                return path
+        return None
 
     def latest_report(self):
         with closing(self.connect()) as conn:
             for row in conn.execute("SELECT report FROM runs WHERE report IS NOT NULL ORDER BY start_utc DESC, rowid DESC"):
-                path = self.root / row["report"]
-                if path.is_file():
+                if path := self.report_file(row["report"]):
                     return path
         return None
 
 
 def import_alpha1(source, store):
-    """Copy the legacy database snapshot and its referenced reports into an unused destination."""
+    """Copy legacy private data into an empty store and retain original files."""
     source = Path(source).resolve()
     old_db = source / "netlab.sqlite3"
     if not old_db.is_file():
@@ -152,28 +327,20 @@ def import_alpha1(source, store):
     with TemporaryDirectory(prefix=".netlab-import-", dir=store.root) as directory:
         staging = Path(directory)
         backup = staging / "snapshot.sqlite3"
-        with closing(sqlite3.connect(old_db.as_uri() + "?mode=ro", uri=True)) as original, \
-                closing(sqlite3.connect(backup)) as snapshot:
-            original.backup(snapshot)
-            if snapshot.execute("PRAGMA user_version").fetchone()[0] != 1:
-                raise ValueError("来源不是 alpha.1 数据库。")
-            if snapshot.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                raise ValueError("旧数据库完整性校验失败。")
-            paths = snapshot.execute("SELECT DISTINCT report FROM runs WHERE report IS NOT NULL")
-            for (report,) in paths:
-                relative = PurePosixPath(report)
-                if (relative.parts[:2] != ("reports", "quick") or relative.suffix != ".html"
-                        or ".." in relative.parts or "\\" in report or PureWindowsPath(report).drive):
-                    raise ValueError("旧报告路径无效。")
-                old_report = (source / relative).resolve()
-                if not old_report.is_relative_to(source / "reports") or not old_report.is_file():
-                    raise ValueError("旧数据库中的报告缺失或报告路径无效，导入未写入任何数据。")
-                copied = staging / relative
-                copied.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(old_report, copied)
-                if old_report.read_bytes() != copied.read_bytes():
-                    raise ValueError("旧报告复制校验失败。")
-
+        _, links = copy_database(old_db, backup, 1)
+        for name in links:
+            old_report = report_path(source, name)
+            if not old_report.is_file():
+                raise ValueError("旧数据库中的报告缺失，导入未写入任何数据。")
+            copied = staging / name
+            copied.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(old_report, copied)
+            if old_report.read_bytes() != copied.read_bytes():
+                raise ValueError("旧报告复制校验失败。")
+        with closing(sqlite3.connect(backup)) as snapshot, snapshot:
+            snapshot.execute("PRAGMA foreign_keys = ON")
+            snapshot.execute("BEGIN IMMEDIATE")
+            upgrade(snapshot, 1)
         with closing(store.connect()) as conn:
             conn.execute("ATTACH DATABASE ? AS legacy", (str(backup),))
             conn.execute("BEGIN IMMEDIATE")
@@ -182,10 +349,9 @@ def import_alpha1(source, store):
                         "SELECT EXISTS(SELECT 1 FROM config_versions) OR EXISTS(SELECT 1 FROM runs)"
                 ).fetchone()[0]):
                     raise ValueError("目标目录已有档案、历史或报告。请选择一个新的便携目录导入。")
-                for table in ("config_versions", "profiles", "runs", "samples"):
+                for table in ("config_versions", "profiles", "revision_index", "runs", "samples", "app_state"):
                     conn.execute(f"INSERT INTO main.{table} SELECT * FROM legacy.{table}")
-                if conn.execute("PRAGMA main.foreign_key_check").fetchone() is not None:
-                    raise ValueError("旧档案和历史的关联校验失败。")
+                validate_database(conn, VERSION)
                 if (staging / "reports").exists():
                     (staging / "reports").rename(reports)
                     migrated_reports = True

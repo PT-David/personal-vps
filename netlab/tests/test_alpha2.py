@@ -1,4 +1,5 @@
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 import shutil
@@ -64,26 +65,30 @@ class Alpha2Tests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             workspace = Path(folder)
-            legacy = Store(workspace / "legacy")
-            old_db = legacy.db
-            profile = legacy.save_profile({"name": "旧档案", "protocol": " HY2 ", "port": 10808, "tun": "off"}, None)
-            run_id, _ = legacy.begin_run(profile["revision"])
-            report = legacy.root / "reports/quick/2026-12-03/old.html"
+            from test_beta1_data import LEGACY
+            source = workspace / "legacy"
+            report = source / "reports/quick/2026-12-03/old.html"
             report.parent.mkdir(parents=True)
             report.write_text("旧报告", encoding="utf-8")
-            legacy.finish_run(run_id, "partial", {"application_bytes": 0}, report)
-            with closing(sqlite3.connect(old_db)) as db, db:
-                db.execute("DROP TABLE app_state")
-                db.execute("PRAGMA user_version = 1")
-            old_db.rename(legacy.root / "netlab.sqlite3")
+            revision = "alpha1-revision"
+            stamp = "2026-12-03T00:00:00.000+00:00"
+            with closing(sqlite3.connect(source / "netlab.sqlite3")) as db, db:
+                db.executescript(LEGACY + "PRAGMA user_version = 1;")
+                settings = {"name": "旧档案", "protocol": " HY2 ", "port": 10808, "tun": "off"}
+                db.execute("INSERT INTO config_versions VALUES(?,?,?,?)",
+                           (revision, "alpha1-profile", stamp, json.dumps(settings)))
+                db.execute("INSERT INTO profiles VALUES(?,?)", ("alpha1-profile", revision))
+                db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?)",
+                           ("alpha1-run", revision, "quick", stamp, stamp, "partial", "{}", 0,
+                            report.relative_to(source).as_posix()))
             current = Store(workspace / "current")
-            import_alpha1(legacy.root, current)
+            import_alpha1(source, current)
             self.assertEqual(current.latest_profile()["settings"]["protocol"], "hysteria2")
             self.assertEqual(current.latest_profile()["settings"]["protocol_raw"], " HY2 ")
-            self.assertEqual(current.latest_profile()["revision"], profile["revision"])
+            self.assertEqual(current.latest_profile()["revision"], revision)
             self.assertEqual(current.latest_report().read_text(encoding="utf-8"), "旧报告")
             with self.assertRaises(ValueError):
-                import_alpha1(legacy.root, current)
+                import_alpha1(source, current)
             self.assertEqual(report.read_text(encoding="utf-8"), "旧报告")
 
     def test_curl_diagnostics_keep_previous_failure_reasons_separate(self):

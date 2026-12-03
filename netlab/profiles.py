@@ -28,7 +28,9 @@ PROTOCOLS = {
 
 
 def normalize_settings(settings):
-    raw = settings.get("protocol_raw", settings.get("protocol") or "")
+    raw = settings.get("protocol_raw", settings.get("protocol")) or ""
+    if not isinstance(raw, str):
+        raw = ""
     alias = "".join(raw.split()).casefold()
     key = next((key for key, protocol in PROTOCOLS.items() if alias in protocol.aliases), "other")
     supported = PROTOCOLS[key].transports
