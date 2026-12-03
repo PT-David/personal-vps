@@ -96,3 +96,7 @@ D. 非阻断小修：网关 ICMP 仍使用 ping.exe，实际3.265s超时。先�
 - 交付：独立 beta.1 ZIP 及 SHA256、升级步骤（程序更新、迁移前备份、旧数据保留、恢复方法）、README、results/V0.1.md 追加 alpha.4 用户验收与本批具体测试命令、CI 链接/测试结果、变更/未测/已知限制、回归检查单、许可证/依赖取舍。用户仅下载一个包并按简短说明操作。公开仓库无实际用户配置、IP/日志/数据库/私人备份。请勿把本批自测标记为 V0.1 完整通过；由 Work 审查及用户集中测试后决定 Beta.2。
 参考 SQLite 一致性备份 https://sqlite.org/backup.html 、Python sqlite3 https://docs.python.org/3.13/library/sqlite3.html ，CI 矩阵 https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations 。
 
+### Work Beta.1 用户报告验收（2026-12-03）
+用户 15:12:56 (UTC+8) beta.1 HTML：运行完成，4/4 HTTPS HTTP 200，4,000,000 B / 4.647s = 6.887 Mbps、TTFB 0.492s，总载荷4,049,387 B、总耗时5.86s；原生网卡起始0.088s/结束0.003s、网关0.095s、监听归属0.083s均成功，物理 WLAN 同窗5.654s RX4,315,132 B/TX167,962 B（6.106/0.238 Mbps）；重复17个接口默认折叠且不相加。网关 ICMP / IcmpSendEcho 成功，报告 0.079s 为操作耗时，API RTT 另有 rtt_ms 字段（后续报告宜单列 RTT，不把操作耗时当 RTT）。历史区实际读到同一旧配置 alpha.4 14:17 的6.133 Mbps与报告链接，当前运行含独立样本 ID，证实这份旧记录与配置快照保留；未知字段明确标注原值。出口观察本次 IPv6，旧 IPv4；目标下载地址族仍未知，不将出口观察的地址族冒充下载连接地址族，不认定改善/退化因果。设备/接入网络展示目前为内部 ID，未来改善可读别名，保留未知；不单独发补丁。节点未核验、入口未授权均属边界。原始报告私有归档。
+已独立核对 Windows CI 47052532872 Python3.10/3.13 两 job 与各验证 step success。**本轮用户核心快测、ICMP、报告展示与至少一条旧历史保留通过；用户菜单筛选/档案启停与手工备份/恢复操作尚无直接反馈，CI 已通过相关测试，不冒充实际用户操作验收。** 不需重复快测；待用户确认历史入口和备份体验，之后进入 Beta.2 集中任务。上述非阻断显示/证据完善事项并入后续批次，别为每项单独发布。Codex 下次更新 results/V0.1.md 此脱敏记录。
+
