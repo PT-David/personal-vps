@@ -228,8 +228,12 @@ def edit_group(store, ui, pending, key):
         }.get(key)
         ui.screen(title, explanation, note)
         note = None
-        ui.table(("编号", "字段", "当前值"), [(index, FIELDS[field][0], display_value(pending, field))
-                  for index, field in enumerate(fields, 1)])
+        if ui.width < 54:
+            for index, field in enumerate(fields, 1):
+                ui.field(f"[{index}] {FIELDS[field][0]}", display_value(pending, field))
+        else:
+            ui.table(("编号", "字段", "当前值"), [(index, FIELDS[field][0], display_value(pending, field))
+                      for index, field in enumerate(fields, 1)])
         options = {str(index): f"编辑 {index}" for index in range(1, len(fields) + 1)}
         if key in IDENTITIES:
             options["r"] = "更换" + {"2": " VPS", "3": "接入网络", "4": "节点"}[key]

@@ -33,9 +33,11 @@ def filter_history(store, filters, ui):
     if key == "clear":
         filters.clear()
     elif key == "status":
+        ui.screen("筛选运行状态")
         values = {state: status_text(state) for state in RUN_STATES}
         filters[key] = ui.choose("运行状态", values, filters.get(key, "complete"))
     elif key == "date":
+        ui.screen("筛选本地日期")
         def parse(value):
             return date.fromisoformat(value) if value else None
 
@@ -54,6 +56,7 @@ def filter_history(store, filters, ui):
             return "历史中没有此项已知值。"
         labels = {value: f"{label}（版本 {value[:8]}）" if key == "revision" else label
                   for value, label in choices.items()}
+        ui.screen("筛选" + FILTERS[key])
         filters[key] = ui.choose(FILTERS[key], labels, filters.get(key, next(iter(labels))))
     return None
 

@@ -248,9 +248,9 @@ class HttpsTests(unittest.TestCase):
             old_database(root)
             env = {**os.environ, "PYTHONIOENCODING": "utf-8", "SSL_CERT_FILE": str(self.certificate)}
             commands = (
-                ("Start.cmd", f"3\n1\nCS fixture\n2\n{self.port}\n1\n0\n1\n4\n1\n0\n0\n0\n",
+                ("Start.cmd", f"3\n1\nCS fixture\n2\n{self.port}\n1\n0\ne\n2\ns\n1\n4\n1\n0\n0\n0\ne\n1\ns\n0\n",
                  ["--interactive", "--plain"]),
-                ("Quick.cmd", "e\n1\n0\n", ["--interactive", "--plain"]),
+                ("Quick.cmd", "m\ne\n1\nq\n", ["--interactive", "--plain"]),
                 ("Start.cmd", "5\n1\n1\n0\n0\n", ["--plain"]),
             )
             evidence = []
@@ -262,9 +262,9 @@ class HttpsTests(unittest.TestCase):
                 evidence.append(result.stdout)
             console = "\n".join(evidence)
             for title in ("主菜单", "快捷建档", "正在快测", "本次快测", "最近运行"):
-                self.assertIn("NetLab  /  " + title, console)
+                self.assertIn("NetLab   " + title, console)
             for line in console.splitlines():
-                if "NetLab  /" in line or line.lstrip().startswith(("[1]", "[2]", "[3]")) or "应用测量" in line:
+                if "NetLab   " in line or line.lstrip().startswith(("[1]", "[2]", "[3]")) or "应用测量" in line:
                     print(f"Windows CLI | {line.strip()}")
             with closing(sqlite3.connect(root / "data/netlab.sqlite3")) as db:
                 rows = db.execute("SELECT details, report FROM runs WHERE id NOT IN ('r0','r1','r2','r3','r4') ORDER BY start_utc").fetchall()
@@ -281,8 +281,10 @@ class HttpsTests(unittest.TestCase):
                 self.assertNotIn(b"CS fixture", payload)
                 self.assertIn(b"4000000", payload)
             self.assertEqual(len(rows), 2)
-            for details_json, report_path in rows:
+            for (details_json, report_path), expected_tun in zip(rows, ("off", "on")):
                 details = json.loads(details_json)
+                self.assertEqual(details["environment"]["tun"], expected_tun)
+                self.assertEqual(details["mode"], "explicit_socks")
                 usage = details["interface_usage"]
                 self.assertEqual(".".join(details["runtime"]["python"].split(".")[:2]),
                                  f"{sys.version_info.major}.{sys.version_info.minor}")

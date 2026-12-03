@@ -200,9 +200,9 @@ def run_session(store, ui, profile, run, open_path, extra=None, history_extra=No
             result_screen(ui, profile, result, notice)
             notice = None
             options = {"1": "打开本次报告", "2": "再测一次", "3": "切换线路再测", "4": "历史与报告",
-                       "d": "测量详情", "m": "更多操作", "5": "返回主菜单", "0": "退出"}
-            action = ui.menu(options, "5", compact=True)
-            if action in {"0", "5"}:
+                       "d": "测量详情", "m": "更多操作", "0": "返回主菜单", "q": "退出"}
+            action = ui.menu(options, "0", compact=True)
+            if action in {"0", "q"}:
                 return action
             if action == "1":
                 notice = open_report(result.report, open_path)

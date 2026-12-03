@@ -55,9 +55,9 @@ class InteractionTests(unittest.TestCase):
                 return QuickResult(run_id, status, report, {}, [])
 
             # Open r1, retest, handle missing report for r2, browse history, then return.
-            ui, log = terminal("1\n2\n1\n1\n4\n1\n0\n0\n5\n")
+            ui, log = terminal("1\n2\n1\n1\n4\n1\n0\n0\n0\n")
             opened = []
-            self.assertEqual(run_session(store, ui, profile, run, opened.append), "5")
+            self.assertEqual(run_session(store, ui, profile, run, opened.append), "0")
             self.assertEqual(opened, [path])
             self.assertEqual(recorded, ["r1", "r2"])
             self.assertIn("报告缺失或未保存", log.getvalue())
@@ -75,12 +75,12 @@ class InteractionTests(unittest.TestCase):
                 chosen.append(profile["settings"]["name"])
                 return QuickResult(str(len(chosen)), "failed", None, {}, [], "夹具失败")
 
-            ui, log = terminal("1\n5\n2\n2\n1\n1\n0\n")
+            ui, log = terminal("1\n0\n2\n2\n1\n1\nq\n")
             with patch("netlab.run_quick", side_effect=run):
                 self.assertEqual(application(store, ui, "start"), 0)
             self.assertEqual(chosen, ["线路乙", "线路甲"])
             self.assertIn("请先在代理客户端手动", log.getvalue())
-            ui, log = terminal("0\n")
+            ui, log = terminal("q\n")
             with patch("netlab.run_quick", side_effect=run):
                 self.assertEqual(application(store, ui, "quick"), 0)
             self.assertIn("打开本次报告", log.getvalue())

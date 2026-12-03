@@ -423,7 +423,7 @@ def application(store, ui, command, notice=None):
                 return 1
         elif not ui.interactive:
             return run_quick(store, profile, ui.write).exit_code
-        elif run_interactive(profile) == "0":
+        elif run_interactive(profile) == "q":
             return 0
     while True:
         action, selected = main_menu(store, ui, notice)
@@ -438,7 +438,7 @@ def application(store, ui, command, notice=None):
                     notice = "请先选择或启用一个档案。"
                 elif not ui.interactive:
                     return run_quick(store, selected, ui.write).exit_code
-                elif run_interactive(selected) == "0":
+                elif run_interactive(selected) == "q":
                     return 0
             elif action == "2":
                 profile = select_line(store, ui)
@@ -448,8 +448,10 @@ def application(store, ui, command, notice=None):
                 notice = "当前接入环境已保存。"
             elif action == "3":
                 temporary = manage_profiles(store, ui)
-                if temporary is not None and run_interactive(temporary) == "0":
-                    return 0
+                if temporary is not None:
+                    if run_interactive(temporary) == "q":
+                        return 0
+                    notice = "返回常用档案。再次快测前，请把代理客户端切回对应的线路和参数。"
             elif action == "4":
                 report_menu(store, ui, open_path, history_actions)
             elif action == "5":
