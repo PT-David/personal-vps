@@ -262,15 +262,16 @@ class HttpsTests(unittest.TestCase):
                 evidence.append(result.stdout)
             console = "\n".join(evidence)
             for title in ("主菜单", "快捷建档", "正在快测", "本次快测", "最近运行"):
-                self.assertIn("NetLab   " + title, console)
+                self.assertIn("NetLab  /  " + title, console)
             for line in console.splitlines():
-                if "NetLab   " in line or line.lstrip().startswith(("[1]", "[2]", "[3]")) or "应用测量" in line:
+                if "NetLab  /  " in line or line.lstrip().startswith(("[1]", "[2]", "[3]")) or "应用测量" in line:
                     print(f"Windows CLI | {line.strip()}")
             with closing(sqlite3.connect(root / "data/netlab.sqlite3")) as db:
                 rows = db.execute("SELECT details, report FROM runs WHERE id NOT IN ('r0','r1','r2','r3','r4') ORDER BY start_utc").fetchall()
                 self.assertEqual(db.execute("SELECT count(*) FROM config_versions").fetchone()[0], 4)
                 self.assertEqual(db.execute("SELECT application_bytes FROM runs WHERE id='r0'").fetchone()[0], 4_000_000)
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                from storage import VERSION as SCHEMA_VERSION
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
             self.assertTrue((root / "reports/quick/2026-12-03/old.html").is_file())
             self.assertEqual(len(list((root / "backups").glob("pre-v2-*.zip"))), 1)
             self.assertEqual(len(list((root / "backups").glob("netlab-*.zip"))), 1)

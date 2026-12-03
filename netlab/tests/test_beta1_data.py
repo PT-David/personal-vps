@@ -79,7 +79,7 @@ class DataTests(unittest.TestCase):
             self.assertEqual(store.samples("r0")[0]["total_s"], 4.25)
             self.assertNotIn("total_s", store.samples("r2")[0])
             with closing(sqlite3.connect(old)) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
                 self.assertEqual(conn.execute("SELECT count(*) FROM runs").fetchone()[0], 5)
                 self.assertEqual(conn.execute("SELECT count(*) FROM samples").fetchone()[0], 5)
             store.save_sample("r0", {"target": "https_download", "status": "ok", "actual_bytes": 12})

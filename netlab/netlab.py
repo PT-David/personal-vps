@@ -1,6 +1,6 @@
 """Windows entry point for the NetLab quick-check workflow."""
 from argparse import ArgumentParser
-from concurrent.futures import TimeoutError as JobTimeout, as_completed
+from concurrent.futures import FIRST_COMPLETED, TimeoutError as JobTimeout, as_completed, wait
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
@@ -21,6 +21,10 @@ import webbrowser
 if sys.version_info < (3, 10):
     sys.exit("VPS NetLab requires Python 3.10 or newer.")
 
+_bundled = Path(__file__).resolve().parent / "vendor"
+if _bundled.is_dir():
+    sys.path.insert(0, str(_bundled))
+
 from analysis_ui import actions, edit_thresholds
 from backup import create_backup
 from data_menu import history_menu, report_menu
@@ -29,6 +33,7 @@ from environment_ui import edit_environment
 from history import observations, partition_interfaces
 from https_probe import READ_BLOCK, transfer
 from local_check import local_check
+from local_lock import Busy, FileLease
 from probes import (LINE_BUDGET, QUICK_DOWNLOAD, QUICK_LIGHT, ProcessGroup, curl_diagnostics,
                     background, icmp_probe, skipped, socket_probe, utc_now)
 from profiles import TRANSPORTS, entry_checks, protocol_label
@@ -42,7 +47,7 @@ from windows_metrics import (END_SECONDS, METADATA_SECONDS, START_SECONDS, compa
                              query_windows, unavailable_query)
 
 
-VERSION = "0.1.0-beta.3"
+from version import VERSION
 
 
 def data_directory():
@@ -91,7 +96,20 @@ class QuickResult:
         return 130 if self.status == "cancelled" else 1 if self.run_id is None else 0
 
 
-def run_quick(store, profile, show, *, concise=False, environment=None):
+def run_quick(store, profile, show, *, concise=False, environment=None, cancel=None):
+    try:
+        with FileLease(store.root, "quick"):
+            probe = FileLease(store.root, "active-probe").acquire(seconds=1.5)
+            try:
+                return _run_quick(store, profile, show, concise=concise, environment=environment, cancel=cancel)
+            finally:
+                probe.close()
+    except Busy as error:
+        show(str(error))
+        return QuickResult(None, "failed", None, {}, [], str(error))
+
+
+def _run_quick(store, profile, show, *, concise=False, environment=None, cancel=None):
     wall_start = time.monotonic()
     stop_probes = wall_start + 41
     settings = profile["settings"]
@@ -152,12 +170,20 @@ def run_quick(store, profile, show, *, concise=False, environment=None):
             sample = {"target": key, "status": "unavailable", "utc": utc_now(), "error": type(error).__name__}
         record(sample)
 
+    def check_cancel():
+        if cancel is not None and cancel.is_set():
+            raise KeyboardInterrupt
+
     def collect(jobs, deadline=stop_probes + 0.35):
-        try:
-            for job in as_completed(jobs, timeout=max(0, deadline - time.monotonic())):
+        outstanding = set(jobs)
+        while outstanding:
+            check_cancel()
+            remaining = max(0, deadline - time.monotonic())
+            done, outstanding = wait(outstanding, timeout=min(0.15, remaining), return_when=FIRST_COMPLETED)
+            for job in done:
                 record_job(job)
-        except JobTimeout:
-            pass
+            if remaining <= 0:
+                break
 
     def receive_query(job, kind, deadline, trace):
         try:
@@ -204,6 +230,7 @@ def run_quick(store, profile, show, *, concise=False, environment=None):
         return job
 
     try:
+        check_cancel()
         local_socks = socket_probe("socks_port", "127.0.0.1", port)
         record(local_socks)
         first_counts = receive_query(first, "counters", start_deadline, timelines["start"])
@@ -465,13 +492,19 @@ def application(store, ui, command, notice=None):
 def main():
     parser = ArgumentParser(description="VPS NetLab 日常快测")
     parser.add_argument("--data-dir", type=Path, default=data_directory())
+    parser.add_argument("--cli", action="store_true", help="直接进入命令行管理菜单")
+    parser.add_argument("--web", action="store_true", help="打开本机浏览器管理")
+    parser.add_argument("--port", type=int, default=0, help="本机管理端口，默认自动选")
+    parser.add_argument("--no-browser", action="store_true", help="保留本机服务，稍后用 Start 打开")
     parser.add_argument("--plain", action="store_true", help="关闭颜色")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--once", action="store_true", help="快测结束后退出")
     modes.add_argument("--interactive", action="store_true", help="在重定向输入时也保留结果菜单")
     parser.add_argument("--compare-powershell", action="store_true", help="自检时对照 Windows 系统计数")
-    parser.add_argument("command", nargs="?", choices=["start", "quick", "history", "report", "folder", "backup", "curl-info", "self-check"], default="start")
+    parser.add_argument("command", nargs="?", choices=["start", "quick", "history", "report", "folder", "backup", "curl-info", "self-check", "serve-local"], default="start")
     args = parser.parse_args()
+    if not 0 <= args.port <= 65535 or args.cli and args.web:
+        parser.error("管理端口应为 0–65535。请在 CLI 和网页模式中选一个。")
     interactive = True if args.interactive else False if args.once else None
     ui = Terminal(plain=args.plain, interactive=interactive)
     ui.write(f"VPS NetLab {VERSION}", "heading")
@@ -489,6 +522,14 @@ def main():
             return 0 if successful == 10 else 1
         store = Store(args.data_dir)
         notice = "数据库已升级。旧版私人备份保存在 backups/。" if store.migration_backup else None
+        if args.command == "serve-local":
+            from web_server import serve
+            return serve(store, VERSION, run_quick, port=args.port)
+        if args.command == "start" and not args.cli and (args.web or (
+                sys.stdin.isatty() and sys.stdout.isatty() and not args.interactive and not args.once)):
+            from web_server import launch
+            launch(store.root, port=args.port, open_browser=not args.no_browser)
+            return 0
         if args.command in ("start", "quick"):
             return application(store, ui, args.command, notice)
         if args.command == "history":

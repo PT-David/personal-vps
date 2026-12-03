@@ -124,6 +124,7 @@ def transfer(socks_port, target, processes, *, context=None):
     try:
         with socket.create_connection(("127.0.0.1", socks_port), timeout=min(2, deadline.remaining())) as proxy:
             connect_socks(proxy, host, port, deadline)
+            sample["socks_handshake"] = "ok"
             with context.wrap_socket(proxy, server_hostname=host, do_handshake_on_connect=False) as tls:
                 deadline.io(tls, tls.do_handshake)
                 send(tls, request, deadline)

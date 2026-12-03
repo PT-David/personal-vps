@@ -6,6 +6,8 @@ on:
     paths:
       - 'netlab/**.py'
       - 'netlab/**.cmd'
+      - 'netlab/web/**'
+      - 'netlab/dependencies.lock.json'
       - '.github/workflows/netlab-windows.yml'
 
 permissions:
@@ -18,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.10', '3.13']
-    timeout-minutes: 8
+    timeout-minutes: 10
     env:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -28,6 +30,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           architecture: x64
+      - name: Prepare the locked offline package dependencies
+        shell: pwsh
+        run: |
+          $wheels = Join-Path $env:RUNNER_TEMP 'netlab-wheels'
+          $vendor = Join-Path $env:RUNNER_TEMP 'netlab-vendor'
+          python netlab/package_windows.py --fetch --wheels $wheels --vendor-only $vendor
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "NETLAB_WHEEL_DIR=$wheels" >> $env:GITHUB_ENV
+          "PYTHONPATH=$vendor" >> $env:GITHUB_ENV
       - name: Run Windows tests including the extracted package
         shell: pwsh
         run: |
@@ -60,3 +71,45 @@ jobs:
         run: |
           python netlab/tests/windows_nonadmin.py
           exit $LASTEXITCODE
+      - name: Capture real Windows console VT output
+        if: matrix.python == '3.13'
+        shell: pwsh
+        run: |
+          python netlab/tests/windows_terminal_evidence.py (Join-Path $env:RUNNER_TEMP 'netlab-vt')
+          exit $LASTEXITCODE
+      - name: Upload Windows console evidence
+        if: matrix.python == '3.13'
+        uses: actions/upload-artifact@v4
+        with:
+          name: netlab-windows-vt
+          path: ${{ runner.temp }}/netlab-vt
+      - name: Read the classic Win32 console screen buffer
+        if: matrix.python == '3.13'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python netlab/tests/windows_terminal_evidence.py --classic (Join-Path $env:RUNNER_TEMP 'netlab-classic')
+          exit $LASTEXITCODE
+      - name: Upload classic console evidence
+        if: always() && matrix.python == '3.13'
+        uses: actions/upload-artifact@v4
+        with:
+          name: netlab-windows-classic
+          path: ${{ runner.temp }}/netlab-classic
+          if-no-files-found: ignore
+      - name: Exercise the unpacked dashboard in Windows Edge
+        if: matrix.python == '3.13'
+        shell: pwsh
+        run: |
+          $env:PATH += ";$env:ProgramFiles\Git\usr\bin"
+          python -m pip install --disable-pip-version-check playwright==1.57.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python netlab/tests/browser_evidence.py (Join-Path $env:RUNNER_TEMP 'netlab-browser')
+          exit $LASTEXITCODE
+      - name: Upload Windows browser evidence
+        if: always() && matrix.python == '3.13'
+        uses: actions/upload-artifact@v4
+        with:
+          name: netlab-windows-browser
+          path: ${{ runner.temp }}/netlab-browser
+          if-no-files-found: ignore

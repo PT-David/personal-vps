@@ -63,7 +63,7 @@ def query_windows(kind, port, processes, *, seconds=METADATA_SECONDS, deadline=N
     return {**note, **result}
 
 
-def compare_counters(start, end, workload):
+def compare_counters(start, end, workload, *, require_workload=True):
     before, after = ({row["id"]: row for row in query["rows"]} for query in (start, end))
     rows = []
     for key in dict.fromkeys([*before, *after]):
@@ -81,13 +81,14 @@ def compare_counters(start, end, workload):
         return {**result, "status": "not_applicable"}
     if start["status"] != "ok":
         return {**result, "reason": "start_unavailable"}
-    if not workload:
+    if workload is None and require_workload:
         return {**result, "reason": "workload_not_measured"}
     if end["status"] != "ok":
         return {**result, "reason": "end_unavailable"}
     if start["method"] != end["method"]:
         return {**result, "reason": "source_changed"}
-    if latency[0] is None or latency[1] is None or not latency[0] <= workload[0] < workload[1] <= latency[1]:
+    if (latency[0] is None or latency[1] is None or latency[1] < latency[0]
+            or workload is not None and not latency[0] <= workload[0] < workload[1] <= latency[1]):
         return {**result, "reason": "window_uncovered"}
     first_ns = (start["started_ns"] + start["ended_ns"]) // 2
     last_ns = (end["started_ns"] + end["ended_ns"]) // 2

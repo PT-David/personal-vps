@@ -1,8 +1,18 @@
-"""Readable terminal screens using the standard Windows console and VT APIs."""
+"""Shared Rich terminal components with a plain fallback and native screen clearing."""
 import os
 import shutil
 import sys
 from unicodedata import category, east_asian_width
+
+try:
+    from rich import box
+    from rich.console import Console
+    from rich.padding import Padding
+    from rich.panel import Panel
+    from rich.table import Table
+    from rich.text import Text
+except ImportError:
+    Console = None
 
 
 class Back(Exception):
@@ -76,7 +86,9 @@ def windows_console():
 
 
 class Terminal:
-    PALETTE = {"heading": "1;36", "action": "36", "ok": "1;32", "warn": "1;33", "error": "1;31"}
+    MARGIN = 2
+    PALETTE = {"heading": "bold cyan", "action": "cyan", "ok": "bold green",
+               "warn": "bold yellow", "error": "bold red"}
 
     def __init__(self, source=None, destination=None, *, plain=False, interactive=None, width=None, height=None):
         self.source = sys.stdin if source is None else source
@@ -96,22 +108,52 @@ class Terminal:
             else:
                 self.vt = os.environ.get("TERM") != "dumb"
         self.colors = self.vt and not plain and "NO_COLOR" not in os.environ
+        self.console = Console(file=self.destination, force_terminal=self.colors, legacy_windows=False,
+                               markup=False, emoji=False, highlight=False) if Console else None
         self.screen_seen = False
+        self.last_line_blank = True
 
     @property
     def width(self):
-        available = self.width_override or shutil.get_terminal_size((80, 25)).columns
-        return max(12, min(132, available - (0 if self.width_override else 1)))
+        available = self.width_override or shutil.get_terminal_size((80, 25)).columns - 1
+        return max(12, min(132, available))
 
     @property
     def height(self):
         return self.height_override or shutil.get_terminal_size((80, 25)).lines
 
+    @property
+    def label_width(self):
+        return min(18, max(6, self.width // 3))
+
+    @staticmethod
+    def clean(message):
+        return "".join(c if c == "\n" or category(c) != "Cc" else " " for c in str(message))
+
+    def text(self, message, role=None):
+        return Text(self.clean(message), style=self.PALETTE.get(role, ""))
+
+    def render(self, item, indent=0):
+        self.console.width = self.width
+        self.console.height = self.height
+        if indent:
+            item = Padding(item, (0, 0, 0, indent), expand=False)
+        self.console.print(item)
+        self.destination.flush()
+        self.last_line_blank = False
+
     def write(self, message="", role=None, *, indent=0):
-        prefix = " " * indent
-        color = self.PALETTE.get(role) if self.colors else None
-        for line in split_lines(message, self.width - indent):
-            print(prefix + (f"\033[{color}m{line}\033[0m" if color else line), file=self.destination, flush=True)
+        if self.console is not None:
+            if message == "":
+                self.console.print()
+                self.destination.flush()
+                self.last_line_blank = True
+            else:
+                self.render(self.text(message, role), indent)
+            return
+        for line in split_lines(message, max(1, self.width - indent)):
+            print(" " * indent + line, file=self.destination, flush=True)
+            self.last_line_blank = not line
 
     def screen(self, title, subtitle=None, notice=None):
         if self.vt:
@@ -120,70 +162,71 @@ class Terminal:
             self.legacy_clear()
         elif self.screen_seen:
             self.write()
+            self.write("=" * min(44, self.width - 2), indent=self.MARGIN)
         self.screen_seen = True
-        self.write(f"NetLab   {title}", "heading", indent=2)
-        self.write("-" * (min(56, self.width) - 4), indent=2)
+        name = f"NetLab  /  {title}"
+        if self.console is not None:
+            self.render(Panel(self.text(name, "heading"), border_style="cyan",
+                              box=box.ROUNDED if self.colors else box.ASCII, padding=(0, 1)))
+        else:
+            self.write(name, "heading", indent=self.MARGIN)
+            self.write("-" * min(44, self.width - 2), indent=self.MARGIN)
         if subtitle:
-            self.write(subtitle, indent=2)
+            self.write(subtitle, indent=self.MARGIN)
         if notice:
-            self.write(notice, "warn", indent=2)
-        self.write()
+            self.write(notice, "warn", indent=self.MARGIN)
 
     def section(self, title):
         self.write()
-        self.write(title, "heading", indent=2)
+        self.write(title, "heading", indent=self.MARGIN)
 
     def field(self, title, value):
-        size = max(18, columns(title))
-        if self.width < size + 16:
-            self.write(title, "heading", indent=2)
-            self.write(value, indent=4)
-            return
-        lines = iter(split_lines(value, self.width - size - 4))
-        self.write(title + " " * (size - columns(title) + 2) + next(lines, ""), indent=2)
-        for line in lines:
-            self.write(line, indent=size + 4)
+        self.fields(((title, value),))
 
     def fields(self, entries):
-        entries = list(entries)
-        half = (self.width - 6) // 2
-        label_width = max((columns(label) for label, _ in entries), default=0)
-        if self.width < 50 or any(label_width + columns(str(value)) + 2 > half for _, value in entries):
+        if self.console is not None and self.width >= 24:
+            grid = Table.grid(padding=(0, 2))
+            grid.add_column(width=self.label_width, style="cyan")
+            grid.add_column()
             for label, value in entries:
-                self.field(label, value)
+                grid.add_row(self.text(label), self.text(value))
+            self.render(grid, self.MARGIN)
             return
-        for index in range(0, len(entries), 2):
-            cells = [label + " " * (label_width - columns(label) + 2) + str(value)
-                     for label, value in entries[index:index + 2]]
-            if len(cells) == 2:
-                cells[0] += " " * (half - columns(cells[0]) + 2)
-            self.write("".join(cells), indent=2)
+        for label, value in entries:
+            self.write(f"{label}：{value}", indent=self.MARGIN)
 
-    def table(self, headers, rows, *, card_below=54):
-        rows = [[str(value) for value in row] for row in rows]
+    def text_lines(self, message, *, width=None):
+        width = width or self.width - self.MARGIN
+        if self.console is None:
+            return len(list(split_lines(message, width)))
+        self.console.width = self.width
+        return len(self.console.render_lines(self.text(message), self.console.options.update(
+            width=width, height=None), pad=False))
+
+    def field_lines(self, label, value):
+        """Count the rows used by a field when allocating a page."""
+        if self.console is None or self.width < 24:
+            return self.text_lines(f"{label}：{value}")
+        available = self.width - self.label_width - self.MARGIN * 2
+        return max(self.text_lines(label, width=self.label_width), self.text_lines(value, width=available))
+
+    def table(self, headers, rows, *, card_below=54, numeric=()):
+        rows = list(rows)
         if not rows:
             return
-        sizes = [max(columns(name), *(columns(row[index]) for row in rows))
-                 for index, name in enumerate(headers)]
-        space = self.width - 2 * len(sizes)
-        minimums = [max(columns(name), min(size, 6)) for name, size in zip(headers, sizes)]
-        if self.width >= card_below and sum(minimums) <= space:
-            flexible = [i for i, name in enumerate(headers) if name in {"档案名称", "线路", "协议", "字段", "当前值", "纳入依据"}]
-            while sum(sizes) > space:
-                options = [i for i in flexible if sizes[i] > minimums[i]] or list(range(len(sizes)))
-                index = max(options, key=lambda i: sizes[i] - minimums[i])
-                sizes[index] -= 1
-            for row, role in [(headers, "heading"), *((row, None) for row in rows)]:
-                cells = [list(split_lines(value, size)) for value, size in zip(row, sizes)]
-                for line in range(max(map(len, cells))):
-                    values = [cell[line] if line < len(cell) else "" for cell in cells]
-                    self.write("  ".join(value + " " * (size - columns(value))
-                                         for value, size in zip(values, sizes)).rstrip(), role, indent=2)
+        if self.console is not None and self.width >= card_below:
+            table = Table(box=box.SIMPLE_HEAD if self.colors else box.ASCII2, padding=(0, 1),
+                          pad_edge=False, header_style="bold cyan", border_style="dim", show_edge=False)
+            for name in headers:
+                table.add_column(name, justify="right" if name in numeric else "left",
+                                 min_width=columns(name))
+            for row in rows:
+                table.add_row(*(self.text(value) for value in row))
+            self.render(table, self.MARGIN)
             return
         for row in rows:
-            self.write(f"{row[0]}  {row[1]}", "heading", indent=2)
-            for title, value in zip(headers[2:], row[2:]):
-                self.field(title, value)
+            self.write(f"{row[0]}  {row[1]}", "heading", indent=self.MARGIN)
+            self.fields(zip(headers[2:], row[2:]))
             self.write()
 
     def ask(self, label, default="", convert=str, *, back=False):
@@ -191,7 +234,7 @@ class Terminal:
             prompt = f"{label} [{default or '回车跳过'}]"
             if back:
                 prompt += "  :q 返回"
-            self.write(prompt, indent=2)
+            self.write(prompt, indent=self.MARGIN)
             self.destination.write("  > ")
             self.destination.flush()
             try:
@@ -210,23 +253,25 @@ class Terminal:
             try:
                 return convert(entered if entered else default)
             except ValueError as error:
-                self.write(str(error), "warn", indent=2)
+                self.write(str(error), "warn", indent=self.MARGIN)
 
-    def menu(self, choices, default="0", *, label="选择", compact=False):
-        row = ""
-        for key, title in choices.items():
-            item = f"[{key}] {title}"
-            if row and (not compact or columns(row) + columns(item) + 4 > self.width - 2):
-                self.write(row, "action", indent=2)
-                row = ""
-            row = f"{row}    {item}" if row else item
-        if row:
-            self.write(row, "action", indent=2)
+    def menu(self, choices, default="0", *, label="选择", compact=False, direct=()):
+        # Legacy callers may still pass 'compact'. Actions always occupy individual rows.
+        if not self.last_line_blank:
+            self.write()
+        primary = [(key, title) for key, title in choices.items() if key not in {"0", "q"}]
+        navigation = [(key, title) for key, title in choices.items() if key in {"0", "q"}]
+        for key, title in primary:
+            self.write(f"[{key}] {title}", "action", indent=self.MARGIN)
+        if primary and navigation:
+            self.write()
+        for key, title in navigation:
+            self.write(f"[{key}] {title}", indent=self.MARGIN)
 
         def validate(key):
             key = key.lower()
-            if key not in choices:
-                raise ValueError("请输入菜单中列出的选项。")
+            if key not in choices and key not in direct:
+                raise ValueError("请输入本页列出的选项。")
             return key
 
         return self.ask(label, default, validate)

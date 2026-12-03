@@ -100,7 +100,7 @@ def sample_detail(ui, sample):
 def samples_menu(ui, samples):
     page = 0
     while True:
-        size = max(1, min(9, (ui.height - 9) // (5 if ui.width < 62 else 2)))
+        size = max(1, min(9, (ui.height - 10) // (5 if ui.width < 62 or ui.console is None else 2)))
         visible = samples[page * size:(page + 1) * size]
         ui.screen("逐请求证据")
         ui.field("页码", page + 1)
@@ -109,13 +109,14 @@ def samples_menu(ui, samples):
         ui.table(("编号", "检测项目", "结果", "实收数据", "请求耗时"), [
             (i, target_text(sample["target"]), status_text(sample["status"]),
              display_bytes(sample.get("actual_bytes"), missing="未测" if sample.get("target_url") else "不适用"),
-             sample_duration(sample)) for i, sample in enumerate(visible, 1)], card_below=62)
-        choices = {str(i): f"查看 {i}" for i in range(1, len(visible) + 1)}
+             sample_duration(sample)) for i, sample in enumerate(visible, 1)], card_below=62, numeric=("实收数据", "请求耗时"))
+        choices = {}
         if page:
             choices["p"] = "上一页"
         if (page + 1) * size < len(samples):
             choices["n"] = "下一页"
-        choice = ui.menu({**choices, "0": "返回"}, compact=True)
+        choice = ui.menu({**choices, "0": "返回"}, label="输入样本编号或命令",
+                         direct={str(i) for i in range(1, len(visible) + 1)})
         if choice == "0":
             return
         if choice in {"p", "n"}:
@@ -187,7 +188,7 @@ def history_menu(store, ui, open_path, extra=None):
     page = 0
     note = None
     while True:
-        size = max(1, min(8, (ui.height - 10) // (7 if ui.width < 74 else 2)))
+        size = max(1, min(8, (ui.height - 11) // (7 if ui.width < 74 or ui.console is None else 2)))
         items = store.history(filters, limit=size + 1, offset=page * size)
         visible = items[:size]
         ui.screen("最近运行", notice=note)
@@ -200,17 +201,17 @@ def history_menu(store, ui, open_path, extra=None):
             rows.append((index, local_stamp(item["start_utc"]).replace("T", " ")[:16],
                          settings.get("name") or "未知", protocol_label(settings),
                          display_number(sample.get("mbps"), "Mbps"), display_ttfb(sample), status_text(item["status"])))
-        ui.table(("编号", "时间", "线路", "协议", "下载", "响应", "状态"), rows, card_below=74)
+        ui.table(("编号", "时间", "线路", "协议", "下载", "响应", "状态"), rows, card_below=74, numeric=("下载", "响应"))
         if not rows:
             ui.write("没有符合条件的记录。", indent=2)
-        labels = {str(index): f"打开 {index}" for index in range(1, len(visible) + 1)}
-        labels["f"] = "筛选"
+        labels = {"f": "筛选"}
         if len(items) > size:
             labels["n"] = "下一页"
         if page:
             labels["p"] = "上一页"
         labels["0"] = "返回"
-        choice = ui.menu(labels, compact=True)
+        choice = ui.menu(labels, label="输入运行编号或命令",
+                         direct={str(index) for index in range(1, len(visible) + 1)})
         if choice == "0":
             return
         if choice == "f":

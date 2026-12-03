@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>NetLab CLI 原型记录</title>
+<style>
+body { margin: 26px; background: #171e27; color: #e0e9f2; font: 15px/1.5 sans-serif; }
+section div { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+figure { margin: 0; max-width: 100%; }
+figcaption { margin-bottom: 5px; color: #b8cbdc; }
+pre { margin: 0; padding: 12px; border: 1px solid #586b7f; border-radius: 6px;
+       background: #0d1219; font: 14px/1.4 "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace;
+       overflow-x: auto; color: #e0e9f2; }
+</style>
+<h1>NetLab CLI 原型记录</h1>
+<p>Rich 输出采自 Linux 伪终端。所有档案和检测数据均为合成示例。</p>
+<main><section><h2>main，80×25，ANSI 彩色</h2><div><figure><figcaption>画面 1，19/25 行</figcaption><pre> <span style="color: #008080; text-decoration-color: #008080">╭─ NetLab ───────────────────────────────────────────────────────────────────╮</span>
+ <span style="color: #008080; text-decoration-color: #008080">│</span> <span style="color: #008080; text-decoration-color: #008080; font-weight: bold">主菜单</span>                                                                     <span style="color: #008080; text-decoration-color: #008080">│</span>
+ <span style="color: #008080; text-decoration-color: #008080">╰────────────────────────────────────────────────────────────────────────────╯</span>
+  <span style="color: #008080; text-decoration-color: #008080">当前线路        </span>CS 日常（演示）
+  <span style="color: #008080; text-decoration-color: #008080">代理协议        </span>Hysteria 2（HY2）
+  <span style="color: #008080; text-decoration-color: #008080">本地连接        </span>127.0.0.1:10808 / 显式 SOCKS5
+  <span style="color: #008080; text-decoration-color: #008080">接入网络        </span>演示 Wi-Fi
+  <span style="color: #008080; text-decoration-color: #008080">TUN 声明        </span>关闭
+  <span style="color: #008080; text-decoration-color: #008080">最近测试        </span>20:29  完成 / 6.51 Mbps
+
+<span style="color: #008080; text-decoration-color: #008080">  [1] 快测当前线路</span>
+<span style="color: #008080; text-decoration-color: #008080">  [2] 切换线路</span>
+<span style="color: #008080; text-decoration-color: #008080">  [e] 设置接入环境</span>
+<span style="color: #008080; text-decoration-color: #008080">  [4] 历史与报告</span>
+<span style="color: #008080; text-decoration-color: #008080">  [3] 管理档案</span>
+<span style="color: #008080; text-decoration-color: #008080">  [5] 工具与设置</span>
+
+  [0] 退出
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  输入编号后按回车</span>
+</pre></figure></div></section><section><h2>result，80×25，ANSI 彩色</h2><div><figure><figcaption>画面 1，23/25 行</figcaption><pre> <span style="color: #008080; text-decoration-color: #008080">╭─ NetLab ───────────────────────────────────────────────────────────────────╮</span>
+ <span style="color: #008080; text-decoration-color: #008080">│</span> <span style="color: #008080; text-decoration-color: #008080; font-weight: bold">本次快测</span>                                                                   <span style="color: #008080; text-decoration-color: #008080">│</span>
+ <span style="color: #008080; text-decoration-color: #008080">╰────────────────────────────────────────────────────────────────────────────╯</span>
+<span style="color: #008000; text-decoration-color: #008000; font-weight: bold">  检测完成</span>
+  HTTPS 4/4 成功。高峰表现需持续观察。
+
+  <span style="color: #008080; text-decoration-color: #008080">线路            </span>CS 日常（演示） / HY2
+  <span style="color: #008080; text-decoration-color: #008080">应用下载        </span>6.51 Mbps
+  <span style="color: #008080; text-decoration-color: #008080">首字节          </span>367 ms
+  <span style="color: #008080; text-decoration-color: #008080">本地网关        </span>9 ms
+  <span style="color: #008080; text-decoration-color: #008080">代理与 HTTPS    </span>SOCKS5 握手成功 / HTTPS 4/4
+  <span style="color: #008080; text-decoration-color: #008080">历史参考        </span>5 次参考 / 中位 6.43 Mbps
+
+<span style="color: #008080; text-decoration-color: #008080">  [1] 打开本次报告</span>
+<span style="color: #008080; text-decoration-color: #008080">  [2] 再测一次</span>
+<span style="color: #008080; text-decoration-color: #008080">  [3] 切换线路再测</span>
+<span style="color: #008080; text-decoration-color: #008080">  [4] 历史与报告</span>
+<span style="color: #008080; text-decoration-color: #008080">  [d] 测量详情</span>
+<span style="color: #008080; text-decoration-color: #008080">  [m] 更多操作</span>
+
+  [0] 返回主菜单
+  [q] 退出
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  输入编号后按回车</span>
+</pre></figure></div></section><section><h2>profile，80×25，ANSI 彩色</h2><div><figure><figcaption>画面 1，22/25 行</figcaption><pre> <span style="color: #008080; text-decoration-color: #008080">╭─ NetLab ───────────────────────────────────────────────────────────────────╮</span>
+ <span style="color: #008080; text-decoration-color: #008080">│</span> <span style="color: #008080; text-decoration-color: #008080; font-weight: bold">完整档案预览</span>                                                               <span style="color: #008080; text-decoration-color: #008080">│</span>
+ <span style="color: #008080; text-decoration-color: #008080">╰────────────────────────────────────────────────────────────────────────────╯</span>
+<span style="color: #008080; text-decoration-color: #008080; font-weight: bold">  本地连接  2/6</span>
+
+
+  <span style="font-weight: bold"> 编号 </span> <span style="font-weight: bold"> 字段           </span> <span style="font-weight: bold"> 当前值         </span> <span style="font-weight: bold"> 含义 / 单位              </span>
+  ───────────────────────────────────────────────────────────────────
+   12     本地代理端口     10808            客户端监听的端口
+   13     本地入口类型     Mixed            客户端声明；快测使用
+                                            SOCKS5
+   14     底层传输         QUIC / UDP       按节点配置填写
+
+
+<span style="color: #008080; text-decoration-color: #008080">  [p] 上一页</span>
+<span style="color: #008080; text-decoration-color: #008080">  [n] 下一页</span>
+<span style="color: #008080; text-decoration-color: #008080">  [f] 搜索字段（IP / 端口 / 带宽 / TUN）</span>
+<span style="color: #008080; text-decoration-color: #008080">  [s] 预览更改并保存</span>
+
+  [0] 返回
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  输入编号后按回车</span>
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  可直接输入字段编号</span>
+</pre></figure></div></section><section><h2>result，46×25，NO_COLOR</h2><div><figure><figcaption>画面 1，24/25 行</figcaption><pre> +- NetLab ---------------------------------+
+ | 本次快测                                 |
+ +------------------------------------------+
+  检测完成
+  HTTPS 4/4 成功。高峰表现需持续观察。
+
+  线路            CS 日常（演示） / HY2
+  应用下载        6.51 Mbps
+  首字节          367 ms
+  本地网关        9 ms
+  代理与 HTTPS    SOCKS5 握手成功 / HTTPS
+                  4/4
+  历史参考        5 次参考 / 中位 6.43 Mbps
+
+  [1] 打开本次报告
+  [2] 再测一次
+  [3] 切换线路再测
+  [4] 历史与报告
+  [d] 测量详情
+  [m] 更多操作
+
+  [0] 返回主菜单
+  [q] 退出
+  输入编号后按回车
+</pre></figure></div></section><section><h2>profile，112×30，ANSI 彩色</h2><div><figure><figcaption>画面 1，22/30 行</figcaption><pre> <span style="color: #008080; text-decoration-color: #008080">╭─ NetLab ───────────────────────────────────────────────────────────────────────────────────────────────────╮</span>
+ <span style="color: #008080; text-decoration-color: #008080">│</span> <span style="color: #008080; text-decoration-color: #008080; font-weight: bold">完整档案预览</span>                                                                                               <span style="color: #008080; text-decoration-color: #008080">│</span>
+ <span style="color: #008080; text-decoration-color: #008080">╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯</span>
+<span style="color: #008080; text-decoration-color: #008080; font-weight: bold">  本地连接  2/6</span>
+
+
+  <span style="font-weight: bold"> 编号 </span> <span style="font-weight: bold"> 字段           </span> <span style="font-weight: bold"> 当前值         </span> <span style="font-weight: bold"> 含义 / 单位              </span>
+  ───────────────────────────────────────────────────────────────────
+   12     本地代理端口     10808            客户端监听的端口
+   13     本地入口类型     Mixed            客户端声明；快测使用
+                                            SOCKS5
+   14     底层传输         QUIC / UDP       按节点配置填写
+
+
+<span style="color: #008080; text-decoration-color: #008080">  [p] 上一页</span>
+<span style="color: #008080; text-decoration-color: #008080">  [n] 下一页</span>
+<span style="color: #008080; text-decoration-color: #008080">  [f] 搜索字段（IP / 端口 / 带宽 / TUN）</span>
+<span style="color: #008080; text-decoration-color: #008080">  [s] 预览更改并保存</span>
+
+  [0] 返回
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  输入编号后按回车</span>
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  可直接输入字段编号</span>
+</pre></figure></div></section></main>
+</html>

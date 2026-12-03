@@ -4,14 +4,14 @@ import os
 import sqlite3
 from datetime import datetime
 
-from data_menu import backup_menu, open_report, report_menu
-from diagnostics import short_summary
+from data_menu import backup_menu, open_report, report_menu, samples_menu
 from environment_ui import edit_environment, environment_fields
-from history import display_bytes, display_number, display_ttfb, download_sample, local_stamp, partition_interfaces
+from history import display_bytes, display_number, download_sample, local_stamp
 from profile_delete import clean_reports, compact_database, delete_screen
 from profile_ui import choose_profile, edit_profile, new_profile, prepare_variant
 from profiles import protocol_label
-from report import status_text, summary_text
+from quick_summary import quick_summary
+from report import status_text
 from storage import import_alpha1
 from terminal import Back
 
@@ -22,7 +22,8 @@ def context(ui, profile, environment=None):
     else:
         config = profile["settings"]
         ui.fields((("当前线路", config["name"]), ("代理协议", protocol_label(config)),
-                   ("本地代理端口", config["port"]), ("检测路径", "显式 SOCKS5")))
+                   ("本地代理", f"127.0.0.1:{config['port']} / SOCKS5"),
+                   ("节点身份", "未核验")))
     if environment is not None:
         ui.fields(environment_fields(environment))
 
@@ -37,9 +38,9 @@ def main_menu(store, ui, notice):
             record = recent[0]
             sample = download_sample(store.samples(record["id"]))
             date_text = local_stamp(record["start_utc"]).replace("T", " ")[:16]
-            ui.fields((("最近测试", date_text), ("运行状态", status_text(record["status"])),
+            ui.fields((("最近测试", f"{date_text}  {status_text(record['status'])}"),
                        ("历史下载", display_number(sample.get("mbps"), "Mbps"))))
-    ui.section("常用操作")
+    ui.write()
     action = ui.menu({"1": "快测当前线路", "2": "切换线路", "e": "设置接入环境", "4": "历史与报告",
                       "3": "管理档案", "5": "工具与设置", "0": "退出"}, "1", compact=True)
     return action, selected
@@ -139,51 +140,95 @@ def tools_menu(store, ui, local_check, extra=None):
             message = str(error)
 
 
+RESULT_OPTIONS = {
+    "1": "打开本次报告", "2": "再测一次", "3": "切换线路再测", "4": "历史与报告",
+    "d": "测量详情", "m": "更多操作", "0": "返回主菜单", "q": "退出",
+}
+
+
 def result_screen(ui, profile, result, notice):
-    role = "ok" if result.status == "complete" else "warn" if result.status != "failed" else "error"
+    summary = quick_summary(profile, result.details, result.samples, result.status)
+    overview = {row["label"]: row["value"] for row in summary["overview"]}
+    sections = {section["id"]: {row["label"]: row["value"] for row in section["fields"]}
+                for section in summary["sections"]}
+    role = "ok" if result.status == "complete" else "error" if result.status == "failed" else "warn"
     ui.screen("本次快测", notice=notice)
-    ui.write(status_text(result.status), role, indent=2)
-    ui.field("当前线路", profile["settings"]["name"])
-    if not result.details:
-        ui.field("原因", result.error or "详细测量数据不可用。")
-        return
-    details = result.details
-    download = download_sample(result.samples)
-    echo = next((sample for sample in result.samples if sample["target"] == "gateway_icmp"), {})
-    ui.fields((("应用下载", display_number(download.get("mbps"), "Mbps")),
-               ("首字节响应", display_ttfb(download)),
-               ("本地网关响应", display_number(echo.get("rtt_ms"), "ms", 1,
-                                               missing=status_text(echo.get("status", "not_measured"))))))
-    ui.write(summary_text(result.status, result.samples, details), indent=2)
-    if data := details.get("diagnostic"):
-        ui.section("历史性能参考")
-        ui.write(short_summary(data), indent=2)
+    ui.write(summary["headline"], role, indent=2)
+    verdict = result.error or summary["verdict"]
+    ui.write(verdict, indent=2)
+    if result.details:
+        reference = sections["history"]
+        history_count = reference["有效样本"]
+        history_value = reference["历史中位数"]
+        history = "没有可比较的样本" if history_count in {"未记录", "0"} else f"{history_count} 次 / {history_value}"
+        # Keep useful actions in the viewport. The complete summary remains under Details.
+        essential = [("应用下载", overview["应用下载"]), ("首字节响应", overview["首字节响应"]),
+                     ("本地网关 RTT", overview["本地网关 RTT"]),
+                     ("代理与 HTTPS", f"TCP {sections['local']['代理 TCP 端口']} / HTTPS {overview['HTTPS 检测']}")]
+        optional = [
+            ("历史性能参考", history), ("声明线路", f"{overview['声明线路']} / {overview['代理协议']}"),
+            ("检测时间", f"{overview['检测时间']} / {overview['整次耗时']}"),
+            ("接入环境", f"{overview['接入网络']} / TUN {overview['TUN 声明']}"),
+            ("本地代理", overview["本地代理"]),
+        ]
+        scope = "单次快测反映该时刻。高峰表现需持续观察。"
+        # Header, verdict, navigation, prompt, and the scope text consume the remaining rows.
+        heading_rows = 4 + ui.text_lines(verdict)
+        if notice:
+            heading_rows += ui.text_lines(notice)
+        budget = ui.height - heading_rows - len(RESULT_OPTIONS) - 4 - ui.text_lines(scope)
+        included = []
+        for field in essential + optional:
+            cost = ui.field_lines(*field)
+            if (field in essential and ui.height >= 20) or budget >= cost:
+                included.append(field)
+                budget -= cost
+        ui.fields(included)
+        if ui.height >= 20:
+            ui.write(scope, indent=2)
+    else:
+        ui.fields((("声明线路", overview["声明线路"]), ("HTTPS 检测", overview["HTTPS 检测"])))
+    return summary
 
 
-def result_details(ui, result):
-    details = result.details
-    ui.screen("本次测量详情")
-    ui.fields((("检测路径", "显式 SOCKS5，节点未核验"), *environment_fields(details.get("environment") or {})))
-    usage = details.get("interface_usage") or {}
-    ui.fields((("网卡采样窗", display_number(usage.get("seconds"), "秒")),
-               ("实收应用载荷", display_bytes(details.get("application_bytes"))),
-               ("应用载荷预算", display_bytes(details.get("budget_bytes")))))
-    modules = details.get("modules") or {}
-    if modules:
-        ui.section("各模块状态")
-        ui.fields((title, status_text(modules[key])) for key, title in (
-            ("https", "HTTPS"), ("counters", "网卡计数"), ("gateways", "网关信息"), ("owners", "监听归属")))
-    gateways = details.get("gateways") or []
-    physical, _ = partition_interfaces(usage.get("rows", []), {row["id"] for row in gateways},
-                                       {row["index"] for row in gateways if row["index"]})
-    if physical:
-        ui.section("本机有效接口")
-        ui.table(("编号", "网卡", "接收", "发送"), [
-            (i, row["name"], display_number(row["rx_mbps"], "Mbps"), display_number(row["tx_mbps"], "Mbps"))
-            for i, row in enumerate(physical[:2], 1)])
-    ui.write("首字节响应以毫秒计。网卡统计涵盖本机全部流量，采样窗单独计算。", indent=2)
-    ui.write("本地网关 ICMP 用于观察响应。未响应时仍可检查 HTTPS 结果。", indent=2)
-    ui.menu({"0": "返回"})
+def result_details(ui, result, summary):
+    while True:
+        ui.screen("本次快测 / 测量详情", summary["scope"])
+        options = {str(i): section["title"] for i, section in enumerate(summary["sections"], 1)}
+        choice = ui.menu({**options, "e": "逐请求证据", "0": "返回结果"})
+        if choice == "0":
+            return
+        if choice == "e":
+            samples_menu(ui, result.samples)
+            continue
+        section = summary["sections"][int(choice) - 1]
+        pages = []
+        current = []
+        remaining = max(3, ui.height - 10)
+        available = remaining
+        for field in section["fields"]:
+            pair = (field["label"], field["value"])
+            cost = ui.field_lines(*pair)
+            if current and cost > remaining:
+                pages.append(current)
+                current, remaining = [], available
+            current.append(pair)
+            remaining -= cost
+        pages.append(current)
+        page = 0
+        while True:
+            ui.screen("测量详情 / " + section["title"],
+                      f"{page + 1}/{len(pages)} 页" if len(pages) > 1 else None)
+            ui.fields(pages[page])
+            navigation = {}
+            if page:
+                navigation["p"] = "上一页"
+            if page + 1 < len(pages):
+                navigation["n"] = "下一页"
+            choice = ui.menu({**navigation, "0": "返回详情目录"})
+            if choice == "0":
+                break
+            page += 1 if choice == "n" else -1
 
 
 def run_session(store, ui, profile, run, open_path, extra=None, history_extra=None, environment=None):
@@ -192,16 +237,16 @@ def run_session(store, ui, profile, run, open_path, extra=None, history_extra=No
         ui.screen("正在快测", datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"))
         context(ui, profile, selected_environment)
         ui.section("检测进度")
-        progress = lambda text: ui.write(text, indent=2)
+        def progress(text):
+            ui.write(text, "heading" if text.startswith("第") or text.startswith("正在") else None, indent=2)
+
         result = run(store, profile, progress, concise=True, environment=selected_environment)
         environment = None
         notice = None
         while True:
-            result_screen(ui, profile, result, notice)
+            summary = result_screen(ui, profile, result, notice)
             notice = None
-            options = {"1": "打开本次报告", "2": "再测一次", "3": "切换线路再测", "4": "历史与报告",
-                       "d": "测量详情", "m": "更多操作", "0": "返回主菜单", "q": "退出"}
-            action = ui.menu(options, "0", compact=True)
+            action = ui.menu(RESULT_OPTIONS, "0")
             if action in {"0", "q"}:
                 return action
             if action == "1":
@@ -228,7 +273,7 @@ def run_session(store, ui, profile, run, open_path, extra=None, history_extra=No
             elif action == "4":
                 report_menu(store, ui, open_path, history_extra)
             elif action == "d":
-                result_details(ui, result)
+                result_details(ui, result, summary)
             elif action == "m":
                 actions = extra(result) if extra else {}
                 if profile.get("template_revision") and result.run_id:

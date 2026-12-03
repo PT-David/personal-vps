@@ -14,7 +14,7 @@ from profiles import normalize_settings
 from run_context import TUN, parameter_id
 
 
-VERSION = 3
+VERSION = 4
 BASE = """
 CREATE TABLE profiles (
     id TEXT PRIMARY KEY,
@@ -58,9 +58,33 @@ CREATE TABLE revision_index (
 CREATE INDEX IF NOT EXISTS runs_revision ON runs(revision, start_utc);
 CREATE INDEX runs_started ON runs(start_utc);
 """
+MONITOR = """
+CREATE TABLE monitor_sessions (
+    id TEXT PRIMARY KEY,
+    started_utc TEXT NOT NULL,
+    ended_utc TEXT,
+    status TEXT NOT NULL,
+    context TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE monitor_samples (
+    id INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES monitor_sessions(id) ON DELETE CASCADE,
+    utc TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX monitor_samples_time ON monitor_samples(session_id, utc, id);
+CREATE INDEX monitor_sessions_time ON monitor_sessions(started_utc);
+"""
 DIMENSIONS = {"device": "device_id", "network": "network_id", "line": "line_id", "node": "node_id", "protocol": "protocol"}
 RUN_COLUMNS = (
-    "SELECT r.*, c.profile_id, c.settings, v.device, v.network, v.line, v.node, v.protocol "
+    "SELECT r.*, c.profile_id, c.settings, v.device, "
+    "CASE WHEN json_type(r.details, '$.environment') IS NOT NULL "
+    "THEN json_extract(r.details, '$.environment.network_id') ELSE v.network END AS network, "
+    "COALESCE(json_extract(r.details, '$.environment.tun'), json_extract(c.settings, '$.tun')) AS tun, "
+    "v.line, v.node, v.protocol "
     "FROM runs r JOIN config_versions c ON c.id = r.revision JOIN revision_index v ON v.revision = r.revision"
 )
 
@@ -80,9 +104,7 @@ def index_revision(conn, revision, settings):
 def upgrade(conn, old_version):
     if old_version == 0:
         statements(conn, BASE + SAMPLES + HISTORY)
-    else:
-        if old_version not in (1, 2):
-            raise ValueError(f"不支持数据库版本 {old_version}。")
+    elif old_version in (1, 2):
         conn.execute("ALTER TABLE profiles ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1))")
         conn.execute("ALTER TABLE samples RENAME TO old_samples")
         statements(conn, SAMPLES + HISTORY)
@@ -95,6 +117,9 @@ def upgrade(conn, old_version):
                 "INSERT OR IGNORE INTO app_state SELECT 'selected_profile', p.id FROM profiles p "
                 "JOIN config_versions c ON c.id=p.current_revision ORDER BY c.created_utc DESC, c.rowid DESC LIMIT 1"
             )
+    elif old_version != 3:
+        raise ValueError(f"不支持数据库版本 {old_version}。")
+    statements(conn, MONITOR)
     conn.execute(f"PRAGMA user_version = {VERSION}")
     validate_database(conn, VERSION)
 
@@ -136,7 +161,7 @@ class Store:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version == VERSION:
                 return
-            if version in (1, 2):
+            if version in (1, 2, 3):
                 validate_database(conn, version)
                 self.migration_backup = create_backup(self.root, self.db, before_version=version)
             elif version != 0 or conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
@@ -310,7 +335,7 @@ class Store:
         parts = []
         args = []
         for key, column in {
-            **{key: key for key in DIMENSIONS}, "revision": "revision", "exclude": "id",
+            **{key: key for key in DIMENSIONS}, "tun": "tun", "revision": "revision", "exclude": "id",
             "on_or_after": "start_utc", "before": "start_utc", "status": "display_status", "profile": "profile_id",
         }.items():
             if key in filters:

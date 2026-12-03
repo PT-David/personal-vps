@@ -16,7 +16,7 @@ from probes import utc_now
 
 DB_NAME = "data/netlab.sqlite3"
 MANIFEST = "manifest.json"
-SUPPORTED_SCHEMAS = {1, 2, 3}
+SUPPORTED_SCHEMAS = {1, 2, 3, 4}
 
 
 def report_name(value):

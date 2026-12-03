@@ -1,0 +1,158 @@
+"""End-to-end of the unpacked dashboard with disposable SOCKS/TLS test data."""
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+from zipfile import ZipFile
+
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from package_windows import build
+from storage import Store
+from test_quick import HttpsTests
+
+
+def browser_binary():
+    if sys.platform == "win32":
+        for variable in ("ProgramFiles(x86)", "ProgramFiles"):
+            if os.environ.get(variable):
+                for vendor, name in (("Microsoft/Edge", "msedge"), ("Google/Chrome", "chrome")):
+                    exe = Path(os.environ[variable]) / vendor / "Application" / f"{name}.exe"
+                    if exe.is_file():
+                        return str(exe)
+    return shutil.which("chromium") or shutil.which("google-chrome")
+
+
+def launch_package(root, certificate):
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    env.update(SSL_CERT_FILE=str(certificate))
+    if sys.platform == "win32":
+        command = [os.environ["ComSpec"], "/d", "/c", "call", str(root / "Start.cmd")]
+    else:
+        command = [sys.executable, str(root / "app/netlab.py"), "--data-dir", str(root), "start"]
+    return subprocess.run([*command, "--web", "--no-browser"], env=env, check=True, capture_output=True, timeout=15)
+
+
+def run_checks(output, folder, fixture):
+    archive, _ = build(folder)
+    root = folder / "便携 测试目录"
+    with ZipFile(archive) as data:
+        data.extractall(root)
+    store = Store(root)
+    profile = store.save_profile({"name": "合成 CS", "protocol": "hy2", "port": fixture.port,
+                                  "device_name": "演示 VPS", "entry_allowed": False}, None)
+    store.save_environment({"network_id": "fixture-lan", "network_name": "验证 Wi-Fi", "tun": "off"})
+    launch_package(root, fixture.certificate)
+    descriptor = root / "data/local-dashboard.json"
+    identity = descriptor.read_text(encoding="utf-8")
+    launch_package(root, fixture.certificate)
+    assert descriptor.read_text(encoding="utf-8") == identity, "The same management instance must reopen"
+    instance = json.loads(identity)
+    origin = f"http://127.0.0.1:{instance['port']}"
+    binary = browser_binary()
+    assert binary, "A system Chromium browser is required for this evidence"
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=binary, args=["--no-sandbox", "--disable-background-networking"])
+        page = browser.new_page(viewport={"width": 1280, "height": 720}, locale="zh-CN")
+        page.set_default_timeout(8000)
+        non_local = []
+
+        def local_only(route):
+            if route.request.url.startswith(origin + "/"):
+                route.continue_()
+            else:
+                non_local.append(route.request.url.split("?", 1)[0])
+                route.abort()
+
+        page.context.route("**/*", local_only)
+        try:
+            page.goto(f"{origin}/#key={instance['key']}")
+            expect(page.get_by_text("本机服务已连接")).to_be_visible()
+            expect(page.get_by_role("heading", name="概览")).to_be_visible()
+            assert "#" not in page.url
+            page.get_by_role("button", name="立即快测").click()
+            expect(page.get_by_role("link", name="打开本次报告")).to_be_visible(timeout=20000)
+            page.screenshot(path=output / "01-quick-1280x720.png")
+            with page.expect_popup() as popup:
+                page.get_by_role("link", name="打开本次报告").click()
+            expect(popup.value.get_by_role("heading", name="VPS NetLab 快测")).to_be_visible()
+            popup.value.close()
+            evidence = page.locator("summary").filter(has_text="限量下载 · 4 MB · 具体证据").first
+            evidence.click()
+            expect(evidence.locator("..").get_by_text("HTTP 响应码")).to_be_visible()
+            page.get_by_role("link", name="历史与报告").click()
+            page.get_by_role("button", name="应用筛选").click()
+            page.get_by_role("button", name="查看详情").first.click()
+            expect(page.get_by_role("heading", name="运行详情")).to_be_visible()
+            page.get_by_role("button", name="脱敏导出").click()
+            expect(page.get_by_role("link", name="netlab-share-", exact=False)).to_be_visible()
+            page.locator("#dialog-close").click()
+            page.get_by_role("link", name="档案", exact=True).click()
+            expect(page.get_by_role("heading", name="完整档案预览")).to_be_visible()
+            page.get_by_label("搜索字段").fill("带宽")
+            page.screenshot(path=output / "02-profile-1280x720.png")
+            page.get_by_role("button", name="复制为变体").click()
+            page.get_by_role("button", name="取消编辑").click()
+            page.get_by_role("link", name="设置").click()
+            page.get_by_role("button", name="创建私人备份").click()
+            expect(page.get_by_text("已创建私人备份", exact=False)).to_be_visible()
+            page.set_viewport_size({"width": 800, "height": 720})
+            page.get_by_role("link", name="概览").click()
+            expect(page.get_by_role("heading", name="概览")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            page.screenshot(path=output / "03-overview-800x720.png")
+            page.set_viewport_size({"width": 1280, "height": 720})
+            page.get_by_role("link", name="监测", exact=True).click()
+            page.get_by_role("button", name="观察 1 分钟").click()
+            page.get_by_role("button", name="确认启动").click()
+            expect(page.get_by_role("button", name="停止监测")).to_be_visible()
+            # A replacement browser tab can observe the still-running service.
+            page.close()
+            page = browser.new_page(viewport={"width": 1280, "height": 720}, locale="zh-CN")
+            page.context.route("**/*", local_only)
+            page.set_default_timeout(8000)
+            page.goto(f"{origin}/?view=monitor#key={instance['key']}")
+            expect(page.get_by_role("button", name="停止监测")).to_be_visible()
+            page.wait_for_function("""async () => {
+                const token = sessionStorage.getItem('netlab-csrf');
+                if (!token) return false;
+                const data = await fetch('/api/monitor', {headers:{'X-NetLab-CSRF':token}}).then(r => r.json());
+                return data.summary?.used === 16384 &&
+                    (data.summary.valid_windows >= 1 || data.points.some(p => p.reason === 'not_applicable'));
+            }""", polling=500, timeout=12000)
+            page.screenshot(path=output / "04-monitor-1280x720.png")
+            page.get_by_role("button", name="停止监测").click()
+            page.get_by_role("button", name="确认停止").click()
+            expect(page.get_by_role("link", name="打开离线报告")).to_be_visible(timeout=10000)
+            assert not non_local, non_local
+            latest = store.history({"profile": profile["id"]}, limit=1)[0]
+            assert latest["details"]["modules"]["https"] == "complete"
+            assert latest["application_bytes"] >= 4_000_000
+            print("Extracted local package: one instance, Chromium dashboard, quick, report, history, export and backup")
+        finally:
+            if page.evaluate("sessionStorage.getItem('netlab-csrf')"):
+                page.evaluate("""() => fetch('/api/shutdown', {
+                    method:'POST', headers:{'Content-Type':'application/json',
+                    'X-NetLab-CSRF':sessionStorage.getItem('netlab-csrf')}, body:'{"confirmed":true}'
+                }).catch(() => {})""")
+            browser.close()
+    deadline = time.monotonic() + 8
+    while descriptor.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not descriptor.exists(), "Dashboard did not release its instance state"
+
+
+if __name__ == "__main__":
+    output = Path(sys.argv[1]).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    HttpsTests.setUpClass()
+    try:
+        with TemporaryDirectory(prefix="NetLab-browser-") as directory:
+            run_checks(output, Path(directory), HttpsTests)
+    finally:
+        HttpsTests.doClassCleanups()

@@ -1,0 +1,446 @@
+"""Bounded passive counters and active HTTPS on one portable time axis."""
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from html import escape
+import json
+import sqlite3
+from math import ceil
+from statistics import median
+from threading import Event, Lock, Thread
+import time
+from uuid import uuid4
+
+from history import display_bytes, display_number
+from https_probe import transfer
+from local_lock import Busy, FileLease
+from probes import ProcessGroup, QUICK_LIGHT, background, icmp_probe, socket_probe, utc_now
+from run_context import parameter_id
+from windows_metrics import START_SECONDS, compare_counters, query_windows
+
+
+TARGET = next(item for item in QUICK_LIGHT if item.key == "https_small")
+DEFAULTS = {"target": TARGET.url, "duration": 300, "interval": 30, "passive_interval": 3,
+            "bytes_per_probe": TARGET.limit, "max_failures": 3, "max_duration": 86_400}
+MAX_POINTS = 960
+RAW_DAYS = 14
+
+
+def config(raw):
+    bounds = {"duration": (60, DEFAULTS["max_duration"]), "interval": (30, 300),
+              "passive_interval": (2, 5), "max_failures": (2, 10)}
+    output = {}
+    for key, (lower, upper) in bounds.items():
+        value = raw.get(key, DEFAULTS[key])
+        if type(value) is not int or not lower <= value <= upper:
+            raise ValueError(f"监测参数 {key} 超出范围。")
+        output[key] = value
+    max_bytes = ceil(output["duration"] / output["interval"]) * TARGET.limit
+    budget = raw.get("budget", max_bytes)
+    if type(budget) is not int or not 0 <= budget <= max_bytes:
+        raise ValueError("应用载荷预算超出本次采样的上限。")
+    return {**output, "budget": budget}
+
+
+def gap(now, before, wall, previous_wall, seconds):
+    return now - before > max(10, seconds * 3) or abs((wall - previous_wall) - (now - before)) > 5
+
+
+class Failures:
+    def __init__(self, count, cooldown=120):
+        self.count = count
+        self.cooldown = cooldown
+        self.streak = 0
+        self.open = False
+        self.last_alert = float("-inf")
+
+    def feed(self, status, now):
+        if status == "ok":
+            self.streak = 0
+            if self.open:
+                self.open = False
+                return "recovery", "轻量 HTTPS 恢复成功。"
+        elif status not in {"not_measured", "cancelled", "paused"}:
+            self.streak += 1
+            if not self.open and self.streak >= self.count and now - self.last_alert >= self.cooldown:
+                self.open = True
+                self.last_alert = now
+                return "failure", "轻量 HTTPS 连续失败，可查看各请求原因。"
+        else:
+            self.streak = 0
+        return None
+
+
+def lane_point(before, current, primary):
+    usage = compare_counters(before, current, None, require_workload=False)
+    valid = [item for item in usage["rows"] if item["rx"] is not None and item["tx"] is not None]
+    choices = [item for item in valid if item["scope"] == "physical"]
+    if primary is None and choices:
+        primary = max(choices, key=lambda item: item["rx"] + item["tx"])["id"]
+    interface = next((item for item in choices if item["id"] == primary), {})
+    status = "ok" if interface else "not_measured"
+    return {"status": status, "window_s": usage.get("seconds") if interface else None,
+            "rx_mbps": interface.get("rx_mbps"), "tx_mbps": interface.get("tx_mbps"),
+            "rx_bytes": interface.get("rx"), "tx_bytes": interface.get("tx"),
+            "interface_name": interface.get("name"),
+            "reason": usage.get("reason") or (None if interface else "物理接口不可比较"),
+            "interfaces": [{key: item[key] for key in ("id", "name", "scope", "rx", "tx", "rx_mbps", "tx_mbps", "reason")}
+                           for item in usage["rows"]]}, primary
+
+
+class Totals:
+    def __init__(self):
+        self.received = self.sent = self.used = self.attempts = self.ok = 0
+        self.rx_peak = self.tx_peak = None
+        self.latest_rate = None
+        self.valid_windows = 0
+        self.rates = {"idle": [], "busy": []}
+        self.responses = []
+
+    def add(self, kind, data):
+        if kind == "passive":
+            self.latest_rate = None
+            if data["status"] == "ok":
+                self.valid_windows += 1
+                self.received += data["rx_bytes"]
+                self.sent += data["tx_bytes"]
+                self.rx_peak = max(self.rx_peak or 0, data["rx_mbps"])
+                self.tx_peak = max(self.tx_peak or 0, data["tx_mbps"])
+                self.latest_rate = max(data["rx_mbps"], data["tx_mbps"])
+            return
+        self.used += data.get("actual_bytes") or 0
+        if data["status"] not in {"paused", "not_measured", "cancelled"}:
+            self.attempts += 1
+        if data["status"] == "ok":
+            self.ok += 1
+            if (value := data.get("ttfb_ms")) is not None:
+                self.responses.append(value)
+                recent = self.latest_rate
+                if recent is not None and (recent <= 0.1 or recent >= 1.0):
+                    self.rates["idle" if recent <= 0.1 else "busy"].append(value)
+
+    def view(self, elapsed):
+        samples = self.responses
+        comparison = "空闲与较忙窗口都需要至少 3 个成功请求才能比较。"
+        if all(len(values) >= 3 for values in self.rates.values()):
+            comparison = (f"按同时间最近的物理网卡窗口，较空闲时首字节中位 {median(self.rates['idle']):.0f} ms，"
+                          f"较忙时 {median(self.rates['busy']):.0f} ms。该对照仅描述同时观察到的相关性。")
+        return {"rx_bytes": self.received if self.valid_windows else None,
+                "tx_bytes": self.sent if self.valid_windows else None,
+                "valid_windows": self.valid_windows, "used": self.used,
+                "active_attempts": self.attempts, "active_ok": self.ok, "elapsed_seconds": elapsed,
+                "ttfb_median_ms": median(samples) if samples else None,
+                "ttfb_p95_ms": sorted(samples)[ceil(0.95 * len(samples)) - 1] if len(samples) >= 20 else None,
+                "rx_peak_mbps": self.rx_peak, "tx_peak_mbps": self.tx_peak, "comparison": comparison}
+
+
+class Monitor:
+    def __init__(self, store):
+        self.store = store
+        self.gate = Lock()
+        self.finished = Event()
+        self.thread = None
+        self.active = None
+
+    def recover(self):
+        timestamp = utc_now()
+        with closing(self.store.connect()) as connection, connection:
+            rows = connection.execute("SELECT id FROM monitor_sessions WHERE status='running'").fetchall()
+            connection.execute("UPDATE monitor_sessions SET status='interrupted',ended_utc=? WHERE status='running'",
+                               (timestamp,))
+            connection.executemany(
+                "INSERT INTO monitor_samples(session_id,utc,kind,status,data) VALUES (?,?,'event','interrupted',?)",
+                [(row[0], timestamp, json.dumps({"detail": "上次管理进程已退出，退出后的时间缺测。"})) for row in rows])
+
+    def start(self, profile, environment, raw):
+        options = config(raw)
+        current = {"profile_id": profile["id"], "parameter_id": parameter_id(profile["settings"]),
+                   "revision": profile["revision"], "settings": {key: profile["settings"].get(key)
+                              for key in ("name", "protocol", "port", "device_name")},
+                   "environment": dict(environment), "mode": "explicit_socks", **options}
+        identifier = uuid4().hex
+        with self.gate:
+            if self.thread and self.thread.is_alive():
+                raise Busy("已有监测会话，请先停止。")
+            timestamp = utc_now()
+            with closing(self.store.connect()) as connection, connection:
+                connection.execute(
+                    "INSERT INTO monitor_sessions(id,started_utc,status,context) VALUES (?,?,'running',?)",
+                    (identifier, timestamp, json.dumps(current, ensure_ascii=False)),
+                )
+            self.finished = Event()
+            self.thread = Thread(target=self.run, args=(identifier, current), name="netlab-monitor", daemon=True)
+            self.thread.start()
+        return self.session(identifier)
+
+    def stop(self):
+        with self.gate:
+            if not self.thread or not self.thread.is_alive():
+                return False
+            self.finished.set()
+            if self.active:
+                self.active.stop()
+            return True
+
+    def join(self, seconds):
+        if self.thread:
+            self.thread.join(seconds)
+
+    def session(self, identifier):
+        with closing(self.store.connect()) as connection:
+            row = connection.execute("SELECT * FROM monitor_sessions WHERE id=?", (identifier,)).fetchone()
+            return session_row(row) if row else None
+
+    def status(self, identifier=None, minutes=60):
+        if not 1 <= minutes <= 1440:
+            raise ValueError("监测查看时段应为 1–1440 分钟。")
+        with closing(self.store.connect()) as connection:
+            rows = connection.execute("SELECT * FROM monitor_sessions ORDER BY started_utc DESC LIMIT 30").fetchall()
+            sessions = [session_row(row) for row in rows]
+            current = next((row for row in sessions if row["status"] == "running"), None)
+            selected = (self.session(identifier) if identifier else current or (sessions[0] if sessions else None))
+            if identifier and not selected:
+                raise LookupError("监测会话不存在。")
+            points = []
+            events = []
+            if selected:
+                end = datetime.fromisoformat(selected["ended_utc"]) if selected["ended_utc"] else datetime.now(timezone.utc)
+                cutoff = (end - timedelta(minutes=minutes)).isoformat(timespec="milliseconds")
+                query = "SELECT utc,kind,status,data FROM monitor_samples WHERE session_id=? AND utc>=?"
+                args = selected["id"], cutoff
+                events = [{"utc": row["utc"], "kind": row["status"], **json.loads(row["data"])}
+                          for row in reversed(connection.execute(query + " AND kind='event'"
+                              " ORDER BY utc DESC,id DESC LIMIT 80", args).fetchall())]
+                lanes = []
+                for kind, limit in (("passive", MAX_POINTS), ("active", MAX_POINTS // 3)):
+                    rows = connection.execute(query + " AND kind=? ORDER BY utc DESC,id DESC LIMIT ?", (*args, kind, limit))
+                    for index, row in enumerate(rows):
+                        data = json.loads(row["data"])
+                        if index > 2:
+                            data.pop("interfaces", None)
+                        lanes.append({"utc": row["utc"], "kind": row["kind"], "status": row["status"], **data})
+                points = sorted(lanes, key=lambda slot: slot["utc"])
+        return {"current": current, "sessions": sessions, "selected": selected, "points": points,
+                "events": events, "summary": selected["summary"] if selected else {}, "defaults": DEFAULTS}
+
+    def cleanup(self):
+        stamp = (datetime.now(timezone.utc) - timedelta(days=RAW_DAYS)).isoformat(timespec="milliseconds")
+        with closing(self.store.connect()) as connection, connection:
+            return connection.execute(
+                "DELETE FROM monitor_samples WHERE utc<? AND kind IN ('active','passive') AND session_id IN "
+                "(SELECT id FROM monitor_sessions WHERE status!='running')", (stamp,)).rowcount
+
+    def changed(self, frozen):
+        current = self.store.latest_profile()
+        environment = self.store.environment()
+        return (not current or current["id"] != frozen["profile_id"]
+                or parameter_id(current["settings"]) != frozen["parameter_id"]
+                or any(environment.get(key) != frozen["environment"].get(key) for key in ("tun", "network_id")))
+
+    def active_probe(self, port, group, gateway):
+        try:
+            with FileLease(self.store.root, "active-probe"):
+                with FileLease(self.store.root, "quick"):
+                    pass
+                socket_result = socket_probe("socks_port", "127.0.0.1", port, seconds=0.7)
+                if socket_result["status"] != "ok":
+                    return {"status": "socks_unavailable", "reason": "本地代理 TCP 无法连接。", "actual_bytes": 0}
+                sample = transfer(port, TARGET, group)
+        except Busy:
+            return {"status": "paused", "reason": "快测或本地自检正在使用探针。", "actual_bytes": 0}
+        echo = icmp_probe("gateway_icmp", gateway, group) if gateway and not group.cancelled.is_set() else {}
+        return {"status": sample["status"], "actual_bytes": sample.get("actual_bytes"),
+                "ttfb_ms": millis(sample.get("ttfb_s")), "total_ms": millis(sample.get("total_s")),
+                "rtt_ms": echo.get("rtt_ms"), "reason": sample.get("error"),
+                "http": sample.get("http"), "method": sample.get("method"), "request_target": TARGET.url}
+
+    def write(self, identifier, batch, summary, *, status=None):
+        with closing(self.store.connect()) as connection, connection:
+            connection.executemany(
+                "INSERT INTO monitor_samples(session_id,utc,kind,status,data) VALUES (?,?,?,?,?)",
+                [(identifier, stamp, kind, state, json.dumps(data, ensure_ascii=False))
+                 for stamp, kind, state, data in batch],
+            )
+            if status is None:
+                connection.execute("UPDATE monitor_sessions SET summary=? WHERE id=?", (json.dumps(summary), identifier))
+            else:
+                connection.execute("UPDATE monitor_sessions SET summary=?,status=?,ended_utc=? WHERE id=?",
+                                   (json.dumps(summary), status, utc_now(), identifier))
+        batch.clear()
+
+    def run(self, identifier, data):
+        batch = []
+        totals = Totals()
+        failures = Failures(data["max_failures"])
+        start = last = time.monotonic()
+        last_wall = time.time()
+        end = start + data["duration"]
+        passive_at = active_at = start
+        passive = active = before = primary = None
+        budget_seen = False
+        port = data["settings"]["port"]
+        outcome = "stopped"
+        active_since = 0
+        sample_cancel_reason = None
+        passive_started = 0
+        passive_late = False
+        gateway = None
+        gateway_task = background(query_windows, "gateways", port, ProcessGroup(), seconds=1.0)
+        context_at = start
+
+        def event(kind, detail):
+            batch.append((utc_now(), "event", kind, {"detail": detail}))
+
+        def point(kind, sample):
+            batch.append((utc_now(), kind, sample["status"], sample))
+            totals.add(kind, sample)
+
+        event("start", "已启动本机网卡观测与限量轻量探针。")
+        try:
+            while not self.finished.is_set():
+                now = time.monotonic()
+                wall = time.time()
+                if now >= context_at:
+                    context_at = now + 1
+                    if self.changed(data):
+                        outcome = "context_changed"
+                        event("context_changed", "档案、技术参数或接入环境已变化。请确认当前路径后启动新一段。")
+                        break
+                if gap(now, last, wall, last_wall, data["passive_interval"]):
+                    before = None
+                    passive_at, active_at = now, now + min(5, data["interval"])
+                    if self.active:
+                        sample_cancel_reason = "时间中断，探针未纳入连续失败"
+                        self.active.stop()
+                    if passive and not passive.done():
+                        passive_late = True
+                    point("passive", {"status": "not_measured", "reason": "睡眠或时钟跳变，窗口缺测。"})
+                    event("gap", "检测到睡眠、时钟变化或进程中断。缺测时段保留为空。")
+                last, last_wall = now, wall
+                if now >= end:
+                    outcome = "complete"
+                    break
+                if gateway_task and gateway_task.done():
+                    try:
+                        gateway = next((addr for row in gateway_task.result()["rows"] for addr in row["gateways"]
+                                        if "." in addr), None)
+                    except (ValueError, OSError):
+                        pass
+                    gateway_task = None
+                if passive and passive.done():
+                    current = passive.result()
+                    passive = None
+                    if passive_late:
+                        before = None
+                    elif current["status"] == "ok":
+                        if before:
+                            sample, primary = lane_point(before, current, primary)
+                            point("passive", sample)
+                        before = current
+                    else:
+                        before = None
+                        point("passive", {"status": "not_measured", "reason": current["status"]})
+                    passive_late = False
+                if passive and now - passive_started > START_SECONDS and not passive_late:
+                    passive_late = True
+                    before = None
+                    point("passive", {"status": "not_measured", "reason": "网卡读取超出截止。"})
+                if now >= passive_at:
+                    passive_at = now + data["passive_interval"]
+                    if passive is None:
+                        passive = background(query_windows, "counters", port, ProcessGroup(),
+                                             seconds=START_SECONDS)
+                        passive_started = now
+                if active and active.done():
+                    sample = active.result()
+                    active = None
+                    with self.gate:
+                        self.active = None
+                    if sample_cancel_reason:
+                        sample.update(status="paused", reason=sample_cancel_reason)
+                        sample_cancel_reason = None
+                    sample["attempt_utc"] = active_since
+                    point("active", sample)
+                    result = failures.feed(sample["status"], now)
+                    if result:
+                        event(*result)
+                if active and self.active and not self.active.cancelled.is_set():
+                    try:
+                        with FileLease(self.store.root, "quick"):
+                            pass
+                    except Busy:
+                        sample_cancel_reason = "手动快测开始，主动探针暂停。"
+                        self.active.stop()
+                        event("quick_pause", sample_cancel_reason)
+                if active is None and data["budget"] - totals.used < TARGET.limit and not budget_seen:
+                    event("budget", "主动探针预算已到限，网卡观测继续。")
+                    budget_seen = True
+                if now >= active_at and active is None:
+                    active_at = now + data["interval"]
+                    if not budget_seen:
+                        with self.gate:
+                            self.active = ProcessGroup(now + TARGET.seconds)
+                            active = background(self.active_probe, port, self.active, gateway)
+                            active_since = utc_now()
+                if batch:
+                    self.write(identifier, batch, totals.view(now - start))
+                self.finished.wait(0.15)
+        except (OSError, ValueError, KeyError, sqlite3.Error) as error:
+            outcome = "interrupted"
+            event("interrupted", f"本地监测被中断（{type(error).__name__}）。")
+        finally:
+            with self.gate:
+                if self.active:
+                    self.active.stop()
+                    self.active = None
+            if active:
+                try:
+                    last_sample = active.result(timeout=1.3)
+                    point("active", {**last_sample, "attempt_utc": active_since, "status": "cancelled"})
+                except (TimeoutError, OSError, ValueError):
+                    point("active", {"status": "not_measured", "reason": "停止时未取得完整探针证据。"})
+            event("end", {"stopped": "已手动停止。", "complete": "已达到确认的监测时长。",
+                          "context_changed": "当前路径发生变化，已结束本段。"}.get(outcome, "本段已中断。"))
+            self.write(identifier, batch, totals.view(time.monotonic() - start), status=outcome)
+
+
+def millis(seconds):
+    return seconds * 1000 if seconds is not None else None
+
+
+def session_row(row):
+    item = dict(row)
+    summary = json.loads(item.pop("summary"))
+    return {**json.loads(item.pop("context")), **item, "summary": summary, "used": summary.get("used", 0)}
+
+
+def render_report(data):
+    selected, summary = data["selected"], data["summary"]
+    heading = selected["settings"].get("name") or "未知线路"
+    fields = (
+        ("开始时间", selected["started_utc"]),
+        ("结束时间", selected.get("ended_utc") or "仍在监测"),
+        ("结束状态", selected["status"]), ("实际探针方式", "显式 SOCKS5"),
+        ("应用探针载荷", display_bytes(summary.get("used"))),
+        ("接收字节", display_bytes(summary.get("rx_bytes"))),
+        ("发送字节", display_bytes(summary.get("tx_bytes"))),
+        ("首字节响应中位", display_number(summary.get("ttfb_median_ms"), "ms", 0)),
+        ("首字节响应 P95", display_number(summary.get("ttfb_p95_ms"), "ms", 0, missing="样本不足")),
+    )
+    choices = "".join(f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>" for label, value in fields)
+    rows = "".join("<tr>" + "".join(f"<td>{escape(str(value))}</td>" for value in (
+        slot["utc"], slot["kind"], slot["status"], display_number(slot.get("rx_mbps"), "Mbps"),
+        display_number(slot.get("tx_mbps"), "Mbps"), display_number(slot.get("ttfb_ms"), "ms"),
+        display_number(slot.get("total_ms"), "ms"), display_number(slot.get("rtt_ms"), "ms"),
+        display_bytes(slot.get("actual_bytes")))) + "</tr>" for slot in data["points"])
+    events = "".join(f"<li>{escape(item['utc'])} {escape(item['detail'])}</li>" for item in data["events"])
+    return ("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>NetLab 监测报告</title>"
+            "<style>body{max-width:80rem;margin:2rem auto;padding:1rem;font:16px system-ui}td,th{padding:.4rem;"
+            "border-bottom:1px solid #ccc;text-align:left}dl{display:grid;grid-template-columns:12em 1fr}"
+            "dd{margin:0}table{border-collapse:collapse}</style>"
+            f"<h1>NetLab 监测报告</h1><h2>{escape(heading)}</h2><dl>{choices}</dl>"
+            f"<p>{escape(summary.get('comparison', '尚无对照样本。'))}</p>"
+            "<p>网卡显示本机全部流量。代理轻量 HTTPS 使用 Cloudflare 16 KiB 目标。"
+            "未采样的间隔留空。请求失败率只针对探针，线路容量、业务丢包和根因未测。</p>"
+            f"<h2>事件</h2><ul>{events}</ul><h2>最近可显示样本</h2><table><thead><tr>"
+            "<th>UTC</th><th>类型</th><th>结果</th><th>接收</th><th>发送</th><th>首字节</th><th>总耗时</th>"
+            f"<th>网关 RTT</th><th>探针实收</th></tr></thead><tbody>{rows}</tbody></table></html>")

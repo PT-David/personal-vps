@@ -108,5 +108,5 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(read_analysis(store, before, store.samples("r0"))["thresholds"], [45.0, 75.0])
             store.set_run_excluded("r0", False)
             with closing(store.connect()) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertFalse(store.run_excluded("r0"))

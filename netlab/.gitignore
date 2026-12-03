@@ -14,3 +14,5 @@ __pycache__/
 /backups/
 /.netlab-import-*/
 /dist/
+/wheelhouse/
+/vendor/
