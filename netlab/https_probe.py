@@ -33,7 +33,7 @@ class Stages:
         self.started = started
 
     def finish(self, status="ok", *, code=None, error=None, now=None):
-        elapsed = (time.monotonic() if now is None else now) - self.started
+        elapsed = (time.perf_counter() if now is None else now) - self.started
         self.rows[self.key].update(status=status, elapsed_ms=round(max(0, elapsed) * 1000, 3))
         if code is not None:
             self.rows[self.key]["code"] = code
@@ -41,7 +41,7 @@ class Stages:
             self.rows[self.key]["error"] = error
 
     def advance(self, key, status="ok", *, code=None, error=None, now=None):
-        moment = time.monotonic() if now is None else now
+        moment = time.perf_counter() if now is None else now
         self.finish(status, code=code, error=error, now=moment)
         self.key, self.started = key, moment
 
@@ -141,7 +141,7 @@ class ResponseSocket(io.RawIOBase):
     def readinto(self, buffer):
         count = self.deadline.io(self.tls, self.tls.recv_into, buffer)
         if count and self.first_byte is None:
-            self.first_byte = time.monotonic()
+            self.first_byte = time.perf_counter()
             self.stages.advance("headers", now=self.first_byte)
         return count
 
@@ -160,7 +160,9 @@ def transfer(socks_port, target, processes, *, context=None):
     path = (url.path or "/") + ("?" + url.query if url.query else "")
     request = (f"GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\n"
                "User-Agent: VPS-NetLab\r\nConnection: close\r\n\r\n").encode("ascii")
-    started = time.monotonic()
+    # Python 3.10 on Windows can return the same monotonic tick for a short response.
+    # Keep the shared absolute cutoff on monotonic(), and use the performance clock for deltas.
+    started = time.perf_counter()
     deadline = Deadline(processes, target.seconds)
     stages = Stages(started)
     sample = skipped(target, "not_measured")
@@ -238,7 +240,7 @@ def transfer(socks_port, target, processes, *, context=None):
         failure_stage = stages.key
         stages.finish("failed", code=error_code(error), error=reason)
 
-    elapsed = time.monotonic() - started
+    elapsed = time.perf_counter() - started
     sample.update(status=status, actual_bytes=received, http=http_status, curl_exit=None,
                   ttfb_s=(reader.first_byte - started if reader is not None and reader.first_byte is not None else None),
                   total_s=elapsed, wall_s=elapsed, edge=edge, direction="download", family=None,
