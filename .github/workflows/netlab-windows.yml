@@ -47,5 +47,5 @@ jobs:
       - name: Check native counters under a restricted non-admin token
         shell: pwsh
         run: |
-          python netlab/tests/windows_nonadmin.py (Join-Path $env:RUNNER_TEMP 'netlab-nonadmin.json')
+          python netlab/tests/windows_nonadmin.py
           exit $LASTEXITCODE
