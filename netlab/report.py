@@ -166,7 +166,9 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
     diagnostics = []
     for query in details["windows_queries"]:
         values = (query["query"], query["phase"], query["method"], status_text(query["status"]),
-                  number(query["seconds"]), query["exit"], query["system_code"], query["attempts"], query["reason"])
+                  number(query["seconds"]), query["system_code"], query["attempts"],
+                  query.get("stage"), " / ".join(number(query.get("timings", {}).get(key)) for key in
+                                               ("dll_s", "api_s", "decode_s")), query["reason"])
         diagnostics.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
     html = f"""{header}
 <h2>{escape(status_text(status))}</h2><p>{escape(summary_text(status, samples, details))}</p>
@@ -177,7 +179,7 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
 <p>接口值包含同一窗口的后台与协议封装流量。各接口分别展示。</p>
 <div class="scroll"><table><thead><tr>{interface_columns}</tr></thead><tbody>{''.join(interfaces)}</tbody></table></div>
 <h2>Windows 查询证据</h2>
-<div class="scroll"><table><thead><tr><th>子项</th><th>阶段</th><th>来源</th><th>状态</th><th>秒</th><th>退出码</th><th>系统错误码</th><th>尝试</th><th>原因</th></tr></thead>
+<div class="scroll"><table><thead><tr><th>子项</th><th>阶段</th><th>来源</th><th>状态</th><th>秒</th><th>系统错误码</th><th>尝试</th><th>阶段进度</th><th>DLL／API／解析 秒</th><th>原因</th></tr></thead>
 <tbody>{''.join(diagnostics)}</tbody></table></div>
 <h2>同一配置的历史</h2><p>{prior}</p></main></body></html>
 """

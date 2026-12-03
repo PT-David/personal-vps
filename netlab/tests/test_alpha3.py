@@ -1,5 +1,6 @@
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -53,7 +54,8 @@ class WindowsNativeTests(unittest.TestCase):
         from windows_metrics import query_windows
         from probes import ProcessGroup
 
-        with socket.create_server(("127.0.0.1", 0)) as listener:
+        with socket.create_server(("127.0.0.1", 0)) as listener, \
+                patch("probes.subprocess.Popen", side_effect=OSError("simulated child startup failure")):
             port = listener.getsockname()[1]
             counts = query_windows("counters", port, ProcessGroup(), seconds=3)
             gateways = query_windows("gateways", port, ProcessGroup(), seconds=3)

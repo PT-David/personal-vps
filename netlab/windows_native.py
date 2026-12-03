@@ -1,10 +1,16 @@
 """Read-only IP Helper calls. NetLab runs each call in a deadline-bound child."""
+import sys
+import time
+
+ENTRY_NS = time.monotonic_ns()
+TRACE_CHILD = __name__ == "__main__" and "--trace" in sys.argv
+if TRACE_CHILD:
+    print(f'{{"event":"entry","ns":{ENTRY_NS}}}', flush=True)
+
 import ctypes as c
 import ipaddress
 import json
 import socket
-import sys
-import time
 from uuid import UUID
 
 
@@ -90,13 +96,13 @@ def function(api, name, args, result=U32):
     return call
 
 
-def counters(api, _port):
+def counters(api, _port, mark=None):
     get_table = function(api, "GetIfTable2", [c.POINTER(c.POINTER(IfTable))])
     free = function(api, "FreeMibTable", [PVOID], None)
     pointer = c.POINTER(IfTable)()
-    started = time.monotonic_ns()
+    started = mark("api_begin") if mark else time.monotonic_ns()
     code = get_table(c.byref(pointer))
-    ended = time.monotonic_ns()
+    ended = mark("api_end") if mark else time.monotonic_ns()
     if code:
         raise NativeError(code)
     try:
@@ -132,10 +138,12 @@ def socket_address(address):
     return str(ipaddress.IPv6Address(raw[8:24])) + (f"%{scope}" if scope else "")
 
 
-def gateways(api, _port):
+def gateways(api, _port, mark=None):
     get = function(api, "GetAdaptersAddresses", [U32, U32, PVOID, PVOID, c.POINTER(U32)])
     size = U32(15_000)
     code = 111
+    if mark:
+        mark("api_begin")
     for _ in range(3):
         if not 0 < size.value <= 4 * 1024 * 1024:
             break
@@ -144,6 +152,8 @@ def gateways(api, _port):
         code = get(socket.AF_UNSPEC, 0x80 | 0x0F, None, buffer, c.byref(size))
         if code != 111:
             break
+    if mark:
+        mark("api_end")
     if code == 232:  # ERROR_NO_DATA
         return {"rows": []}
     if code:
@@ -168,17 +178,23 @@ def gateways(api, _port):
     return {"rows": result}
 
 
-def owners(api, port):
+def owners(api, port, mark=None):
     get = function(api, "GetExtendedTcpTable", [PVOID, c.POINTER(U32), c.c_int, U32, U32, U32])
     size = U32(0)
+    if mark:
+        mark("api_begin")
     code = get(None, c.byref(size), False, socket.AF_INET, 3, 0)  # OWNER_PID_LISTENER
     if code == 0:
+        if mark:
+            mark("api_end")
         return {"rows": []}
     for _ in range(3):
         if code != 122 or not 0 < size.value <= 8 * 1024 * 1024:
             break
         buffer = c.create_string_buffer(size.value)
         code = get(buffer, c.byref(size), False, socket.AF_INET, 3, 0)
+    if mark:
+        mark("api_end")
     if code:
         raise NativeError(code)
     count = U32.from_buffer(buffer).value
@@ -190,19 +206,38 @@ def owners(api, port):
                             and socket.ntohs(row.local_port & 0xFFFF) == port})}
 
 
-def main():
+def read_native(kind, port, mark):
+    """Run the verified ABI in the calling process; callers supervise deadlines."""
     try:
         if sys.platform != "win32" or c.sizeof(PVOID) != 8:
             raise ValueError("a 64-bit Windows Python is required for IP Helper queries")
+        mark("dll_begin")
         api = c.WinDLL("iphlpapi.dll", winmode=0x0800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
-        kind, port = sys.argv[1:]
-        result = {"status": "ok", **{"counters": counters, "gateways": gateways, "owners": owners}[kind](api, int(port))}
+        mark("dll_end")
+        result = {"status": "ok", **{"counters": counters, "gateways": gateways, "owners": owners}[kind](api, port, mark)}
+        mark("decode_end")
+        return result
     except NativeError as error:
-        result = {"status": "failed", "reason": "ip_helper_error", "system_code": error.code}
+        return {"status": "failed", "reason": "ip_helper_error", "system_code": error.code}
     except (OSError, AttributeError, KeyError, ValueError) as error:
-        result = {"status": "unavailable", "reason": type(error).__name__,
-                  "system_code": getattr(error, "winerror", None)}
-    print(json.dumps(result, ensure_ascii=True))
+        return {"status": "unavailable", "reason": type(error).__name__,
+                "system_code": getattr(error, "winerror", None)}
+
+
+def main():
+    def mark(phase):
+        stamp = time.monotonic_ns()
+        if TRACE_CHILD:
+            print(json.dumps({"event": phase, "ns": stamp}), flush=True)
+        return stamp
+
+    args = [argument for argument in sys.argv[1:] if argument != "--trace"]
+    kind, port = args
+    result = read_native(kind, int(port), mark)
+    if TRACE_CHILD:
+        print(json.dumps({"event": "return", "ns": time.monotonic_ns(), "result": result}), flush=True)
+    else:
+        print(json.dumps(result, ensure_ascii=True))
 
 
 if __name__ == "__main__":

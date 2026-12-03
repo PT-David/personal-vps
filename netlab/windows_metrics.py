@@ -1,50 +1,64 @@
-"""Isolated Windows queries and same-source, full-window interface deltas."""
-import json
-from pathlib import Path
+"""In-process IP Helper queries and same-source, full-window interface deltas."""
 import sys
 import time
 
 
 METHODS = {"counters": "GetIfTable2", "gateways": "GetAdaptersAddresses",
            "owners": "GetExtendedTcpTable/IPv4"}
-NATIVE_HELPER = Path(__file__).with_name("windows_native.py")
 START_SECONDS = 1.75
 END_SECONDS = 1.75
 METADATA_SECONDS = 2.5
 
 
-def unavailable_query(kind, status, *, seconds=None, reason=None, attempts=0):
-    return {"query": kind, "status": status, "method": METHODS[kind], "seconds": seconds,
-            "exit": None, "reason": reason, "system_code": None, "attempts": attempts, "rows": []}
+def trace_details(trace):
+    events = dict(trace or {})
+    intervals = (
+        ("dll_s", "dll_begin", "dll_end"), ("api_s", "api_begin", "api_end"),
+        ("decode_s", "api_end", "decode_end"),
+    )
+    return {"stage": next(reversed(events), "not_started"), "events_ns": events,
+            "timings": {name: (events[end] - events[begin]) / 1e9 if begin in events and end in events else None
+                        for name, begin, end in intervals}}
 
 
-def query_windows(kind, port, processes, *, seconds=METADATA_SECONDS, deadline=None):
+def unavailable_query(kind, status, *, seconds=None, reason=None, attempts=0, trace=None):
+    return {"query": kind, "status": status, "method": METHODS[kind], "execution": "in_process",
+            "seconds": seconds, "exit": None, "reason": reason, "system_code": None,
+            "attempts": attempts, "rows": [], **trace_details(trace)}
+
+
+def query_windows(kind, port, processes, *, seconds=METADATA_SECONDS, deadline=None, trace=None):
     if sys.platform != "win32":
         return unavailable_query(kind, "not_applicable")
     clock = time.monotonic()
-    if deadline is not None:
-        seconds = min(seconds, deadline - clock)
-    if seconds <= 0:
-        return unavailable_query(kind, "timeout", reason="query_deadline")
-    command = [sys.executable, "-B", str(NATIVE_HELPER), kind, str(port)]
-    code, output, stopped = processes.run(command, seconds)
+    end = min(clock + seconds, deadline) if deadline is not None else clock + seconds
+    if processes.cancelled.is_set() or end <= clock:
+        status = "cancelled" if processes.cancelled.is_set() else "timeout"
+        return unavailable_query(kind, status, reason="query_deadline")
+    if trace is None:
+        trace = {}
+
+    def mark(event):
+        stamp = time.monotonic_ns()
+        trace[event] = stamp
+        return stamp
+
+    mark("entered")
+    from windows_native import read_native
+    result = read_native(kind, port, mark)
     elapsed = time.monotonic() - clock
-    note = unavailable_query(kind, stopped or "failed", seconds=elapsed, attempts=1)
-    note["exit"] = code
-    if stopped or code != 0:
-        note["reason"] = stopped or "helper_exit"
-        if stopped == "unavailable" and output.isdigit():
-            note["system_code"] = int(output)
-        return note
+    if processes.cancelled.is_set() or time.monotonic() > end:
+        status = "cancelled" if processes.cancelled.is_set() else "timeout"
+        return unavailable_query(kind, status, seconds=elapsed, reason="query_deadline", attempts=1, trace=trace)
+    note = unavailable_query(kind, "failed", seconds=elapsed, attempts=1, trace=trace)
     try:
-        result = json.loads(output)
         if result["status"] == "ok":
             if not isinstance(result["rows"], list):
                 raise ValueError
-            if kind == "counters" and not (0 < result["started_ns"] <= result["ended_ns"]):
+            if kind == "counters" and not 0 < result["started_ns"] <= result["ended_ns"]:
                 raise ValueError
-    except (KeyError, TypeError, ValueError, UnicodeError):
-        note["reason"] = "invalid_helper_output"
+    except (KeyError, TypeError, ValueError):
+        note["reason"] = "invalid_native_result"
         return note
     return {**note, **result}
 

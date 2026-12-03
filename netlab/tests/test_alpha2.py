@@ -105,15 +105,15 @@ class Alpha2Tests(unittest.TestCase):
         from probes import ProcessGroup
         from windows_metrics import query_windows
         processes = ProcessGroup()
-        replies = {
-            "counters": (0, b'{"status":"ok","started_ns":12,"ended_ns":13,"rows":[{"id":"a","rx":17}]}', None),
-            "gateways": (0, b"invalid", None),
-            "owners": (None, b"", "timeout"),
+        results = {
+            "counters": {"status": "ok", "started_ns": 12, "ended_ns": 13, "rows": [{"id": "a", "rx": 17}]},
+            "gateways": {},
+            "owners": {"status": "failed", "reason": "ip_helper_error", "system_code": 5},
         }
 
-        with patch("windows_metrics.sys.platform", "win32"), patch.object(
-                processes, "run", side_effect=lambda args, seconds: replies[args[-2]]):
-            collected = {kind: query_windows(kind, 10808, processes) for kind in replies}
+        with patch("windows_metrics.sys.platform", "win32"), patch(
+                "windows_native.read_native", side_effect=lambda kind, port, mark: results[kind]):
+            collected = {kind: query_windows(kind, 10808, processes) for kind in results}
         self.assertEqual(collected["counters"]["rows"][0]["rx"], 17)
-        self.assertEqual(collected["gateways"]["reason"], "invalid_helper_output")
-        self.assertEqual(collected["owners"]["reason"], "timeout")
+        self.assertEqual(collected["gateways"]["reason"], "invalid_native_result")
+        self.assertEqual(collected["owners"]["system_code"], 5)

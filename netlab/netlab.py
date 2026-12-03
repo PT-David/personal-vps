@@ -31,7 +31,7 @@ from windows_metrics import (END_SECONDS, METADATA_SECONDS, START_SECONDS, compa
                              query_windows, unavailable_query)
 
 
-VERSION = "0.1.0-alpha.3"
+VERSION = "0.1.0-alpha.4"
 
 
 def data_directory():
@@ -237,23 +237,28 @@ def run_quick(store, profile, show):
         except JobTimeout:
             pass
 
-    def receive_query(job, kind, deadline):
+    def receive_query(job, kind, deadline, trace):
         try:
             result = job.result(timeout=max(0, deadline - time.monotonic()))
             if kind == "counters" and result.get("ended_ns", 0) > int(deadline * 1_000_000_000):
-                return unavailable_query(kind, "timeout", reason="sampling_deadline", attempts=1)
+                return unavailable_query(kind, "timeout", reason="sampling_deadline", attempts=1, trace=trace)
             return result
         except JobTimeout:
-            return unavailable_query(kind, "timeout", reason="parent_deadline", attempts=1)
+            observation = trace.copy()
+            elapsed = (time.monotonic_ns() - observation["entered"]) / 1e9 if "entered" in observation else None
+            return unavailable_query(kind, "timeout", seconds=elapsed, reason="parent_deadline",
+                                     attempts=int(bool(observation)), trace=observation)
         except (OSError, ValueError) as error:
-            return unavailable_query(kind, "unavailable", reason=type(error).__name__, attempts=1)
+            return unavailable_query(kind, "unavailable", reason=type(error).__name__, attempts=1, trace=trace)
 
     port = settings["port"]
     start_deadline = time.monotonic() + START_SECONDS
     metadata_deadline = time.monotonic() + METADATA_SECONDS
-    first = background(query_windows, "counters", port, processes, seconds=START_SECONDS, deadline=start_deadline)
-    metadata_jobs = {kind: background(query_windows, kind, port, processes, deadline=metadata_deadline)
-                     for kind in ("gateways", "owners")}
+    timelines = {key: {} for key in ("start", "end", "gateways", "owners")}
+    first = background(query_windows, "counters", port, processes, seconds=START_SECONDS, deadline=start_deadline,
+                       trace=timelines["start"])
+    metadata_jobs = {kind: background(query_windows, kind, port, processes, deadline=metadata_deadline,
+                                      trace=timelines[kind]) for kind in ("gateways", "owners")}
     first_counts = unavailable_query("counters", "not_measured")
     last_counts = unavailable_query("counters", "not_measured")
     metadata = {kind: unavailable_query(kind, "not_measured") for kind in metadata_jobs}
@@ -279,7 +284,7 @@ def run_quick(store, profile, show):
     try:
         local_socks = socket_probe("socks_port", "127.0.0.1", port)
         record(local_socks)
-        first_counts = receive_query(first, "counters", start_deadline)
+        first_counts = receive_query(first, "counters", start_deadline, timelines["start"])
         if first_counts["status"] == "ok":
             show(f"起始网卡计数 · {len(first_counts['rows'])} 个活动接口")
         elif first_counts["status"] != "not_applicable":
@@ -321,10 +326,10 @@ def run_quick(store, profile, show):
                 if first_counts["status"] == "ok":
                     end_deadline = min(stop_probes, time.monotonic() + END_SECONDS)
                     last = background(query_windows, "counters", port, processes, seconds=END_SECONDS,
-                                      deadline=end_deadline)
-                    last_counts = receive_query(last, "counters", end_deadline)
+                                      deadline=end_deadline, trace=timelines["end"])
+                    last_counts = receive_query(last, "counters", end_deadline, timelines["end"])
 
-        metadata = {kind: receive_query(job, kind, metadata_deadline) for kind, job in metadata_jobs.items()}
+        metadata = {kind: receive_query(job, kind, metadata_deadline, timelines[kind]) for kind, job in metadata_jobs.items()}
         gateways = [address for row in metadata["gateways"]["rows"] for address in row.get("gateways", [])]
         ipv4_gateway = next((address for address in gateways if "." in address), None)
         if ipv4_gateway and time.monotonic() < stop_probes:

@@ -73,12 +73,14 @@ class ProcessGroup:
             for process in self.children:
                 self._kill(process)
 
-    def run(self, arguments, seconds):
+    def run(self, arguments, seconds, *, trace=None):
         end = time.monotonic() + seconds
         if self.deadline is not None:
             end = min(end, self.deadline)
         if self.cancelled.is_set() or end <= time.monotonic():
             return None, b"", "cancelled" if self.cancelled.is_set() else "timeout"
+        if trace is not None:
+            trace["spawn_begin"] = time.monotonic_ns()
         try:
             process = subprocess.Popen(
                 arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -87,6 +89,8 @@ class ProcessGroup:
         except OSError as error:
             code = getattr(error, "winerror", None) or error.errno
             return None, str(code).encode("ascii") if code is not None else b"", "unavailable"
+        if trace is not None:
+            trace["spawn_return"] = time.monotonic_ns()
         with self.lock:
             self.children.add(process)
         try:

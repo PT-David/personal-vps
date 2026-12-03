@@ -34,16 +34,20 @@ jobs:
           Write-Host ("Elevated administrator token: " + $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
           python -m unittest discover -s netlab/tests -v
           exit $LASTEXITCODE
-      - name: Collect native and PowerShell timing evidence
+      - name: Verify direct timing, child timing and interface counter reference
         shell: pwsh
         run: |
           $directory = Join-Path $env:RUNNER_TEMP 'netlab-evidence'
           python netlab/netlab.py --data-dir $directory --plain --compare-powershell self-check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $data = Get-Content (Get-ChildItem (Join-Path $directory 'logs') -Filter 'self-check-*.json')[0].FullName -Encoding UTF8 | ConvertFrom-Json
-          $data.counters | ForEach-Object { Write-Host ("Native {0}: {1} {2:N3}s {3} interfaces" -f $_.attempt,$_.status,$_.seconds,$_.rows.Count) }
-          $data.powershell_serial | Select-Object query,status,seconds,exit,reason | Format-Table
-          $data.powershell_parallel | Select-Object query,status,seconds,exit,reason | Format-Table
+          $data.direct_counters | ForEach-Object { Write-Host ("Direct {0}: {1} {2:N3}s {3} interfaces" -f $_.attempt,$_.status,$_.seconds,$_.interface_or_result_count) }
+          Write-Host ("Direct counter change: " + ($data.direct_change | ConvertTo-Json -Compress))
+          Write-Host ("Empty child: " + ($data.empty_python | ConvertTo-Json -Compress -Depth 5))
+          Write-Host ("Serial helpers: " + ($data.helper_serial | ConvertTo-Json -Compress -Depth 5))
+          Write-Host ("Parallel helpers: " + ($data.helper_parallel | ConvertTo-Json -Compress -Depth 5))
+          Write-Host ("Counter reference: " + ($data.adapter_reference | ConvertTo-Json -Compress))
+          if ($data.adapter_reference.status -ne 'ok') { throw 'No comparable interface for Get-NetAdapterStatistics' }
       - name: Check native counters under a restricted non-admin token
         shell: pwsh
         run: |

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent
 FILES = {
     "Start.cmd": "Start.cmd",
     "Quick.cmd": "Quick.cmd",
+    "Self-Check.cmd": "Self-Check.cmd",
     "README.txt": "docs/Windows-README.txt",
     "docs/runtime.md": "docs/runtime.md",
     **{f"app/{name}": name for name in (
