@@ -20,8 +20,10 @@ import webbrowser
 if sys.version_info < (3, 10):
     sys.exit("VPS NetLab requires Python 3.10 or newer.")
 
+from analysis_ui import actions, edit_thresholds
 from backup import create_backup
 from data_menu import history_menu, report_menu
+from diagnostics import read_analysis
 from history import observations, partition_interfaces
 from https_probe import READ_BLOCK, transfer
 from local_check import local_check
@@ -306,6 +308,13 @@ def run_quick(store, profile, show, *, concise=False):
         "path_verification": "unknown", "mode": "explicit_socks", "timing_target_exceeded": elapsed > 45,
         "persistence": persistence,
     }
+    try:
+        details["diagnostic"] = read_analysis(store, {
+            "id": run_id, "revision": profile["revision"], "settings": settings, "details": details,
+            "start_utc": started, "mode": "quick", "status": status,
+        }, samples)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        details["diagnostic_error"] = type(error).__name__
     report = None
     try:
         recent = observations(store, profile["revision"], settings.get("line_id"), run_id)
@@ -380,6 +389,18 @@ def open_path(path):
 
 
 def application(store, ui, command, notice=None):
+    def history_actions(item, samples):
+        return actions(store, ui, item, samples, VERSION)
+
+    def result_actions(result):
+        if result.run_id is None:
+            return {}
+        item = store.details(result.run_id)
+        return history_actions(item, result.samples) if item else {}
+
+    def run_interactive(profile):
+        return run_session(store, ui, profile, run_quick, open_path, result_actions, history_actions)
+
     if command == "quick":
         profile = store.latest_profile()
         if profile is None:
@@ -389,7 +410,7 @@ def application(store, ui, command, notice=None):
                 return 1
         elif not ui.interactive:
             return run_quick(store, profile, ui.write).exit_code
-        elif run_session(store, ui, profile, run_quick, open_path) == "0":
+        elif run_interactive(profile) == "0":
             return 0
     while True:
         action, selected = main_menu(store, ui, notice)
@@ -404,7 +425,7 @@ def application(store, ui, command, notice=None):
                     notice = "请先选择或启用一个档案。"
                 elif not ui.interactive:
                     return run_quick(store, selected, ui.write).exit_code
-                elif run_session(store, ui, selected, run_quick, open_path) == "0":
+                elif run_interactive(selected) == "0":
                     return 0
             elif action == "2":
                 profile = select_line(store, ui)
@@ -412,9 +433,9 @@ def application(store, ui, command, notice=None):
             elif action == "3":
                 manage_profiles(store, ui)
             elif action == "4":
-                report_menu(store, ui, open_path)
+                report_menu(store, ui, open_path, history_actions)
             elif action == "5":
-                tools_menu(store, ui, local_check)
+                tools_menu(store, ui, local_check, lambda: edit_thresholds(store, ui))
         except Back:
             continue
         except (OSError, ValueError, sqlite3.Error) as error:
@@ -451,7 +472,7 @@ def main():
         if args.command in ("start", "quick"):
             return application(store, ui, args.command, notice)
         if args.command == "history":
-            history_menu(store, ui, open_path)
+            history_menu(store, ui, open_path, lambda item, samples: actions(store, ui, item, samples, VERSION))
         elif args.command == "backup":
             ui.write(f"备份已保存 {create_backup(store.root, store.db)}")
         else:

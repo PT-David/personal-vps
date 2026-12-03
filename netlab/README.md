@@ -1,18 +1,16 @@
 # VPS NetLab V0.1 · Windows 日常快测
 
-当前版本 `0.1.0-beta.1`。Windows x64 的便携快测支持本地档案、历史筛选、离线报告和私人备份。 [下载独立 Windows ZIP](https://raw.githubusercontent.com/PT-David/personal-vps/netlab-v0.1.0-beta.1-windows/netlab/dist/VPS-NetLab-0.1.0-beta.1-windows-x64.zip) · [安装与回退](docs/Windows-README.txt)
+当前版本 `0.1.0-beta.2`。使用配有 Python 3.10+ 的 Windows x64 电脑运行便携式快测。 [下载 Windows ZIP](https://raw.githubusercontent.com/PT-David/personal-vps/netlab-v0.1.0-beta.2-windows/netlab/dist/VPS-NetLab-0.1.0-beta.2-windows-x64.zip) · [安装、字段、恢复与回退](docs/Windows-README.txt)
 
-## 升级与日常用法
+## 日常使用
 
-1. 关闭旧程序，把 ZIP 中的程序文件覆盖到原目录，保留 `data/`、`reports/`、`logs/` 和 `backups/`。双击 `Start.cmd`，第一次打开旧库时自动创建迁移前备份。已有 Windows x64 Python 3.10+ 或 venv 可用。
-2. **2 档案**可以选择、新建、修改、停用和启用。设备、接入网络、节点和套餐的可选字段放在高级设置。切换代理节点由用户完成。**Quick.cmd** 复用最后选中的启用档案。
-3. **3 历史与报告**可按设备、线路、节点、协议、日期、状态和配置版本筛选。选择运行记录查看详情，输入 `o` 打开离线报告。
-4. **4 备份与恢复**可创建私人 ZIP，并可恢复到独立新目录。用于回退时恢复 `pre-v2-*.zip` 到新目录，用 alpha.4 程序打开新目录。
+- 关闭旧版，覆盖程序文件，保留 `data/`、`reports/`、`logs/` 和 `backups/`。双击 **Start.cmd** 进入主菜单，或用 **Quick.cmd** 测最近明确选中的启用档案。
+- 主菜单按快测、切换线路、管理档案、历史与报告、工具与设置分区。完成后留在该次结果页，可开本次报告、再测、查历史或返回主菜单。选择切换时先确认代理客户端的实际线路。
+- 快捷建档只填线路名、协议和 SOCKS 端口。编辑时按基本线路、VPS、客户端接入、节点或套餐分组，保存前预览。回车保留，选填项用 `-` 清空，`:q` 返回。
+- Windows 控制台和支持 VT 的终端使用颜色辅助阅读，`NO_COLOR` 或 `Start.cmd --plain` 可关闭颜色。脚本可用 `Quick.cmd --once`，输入重定向时默认一次退出。
 
-数据和备份只在本地。SQLite 保存私有档案、配置快照、运行和逐请求样本。历史报告引用使用相对路径，可以移动整个便携目录。报告缺失时仍可查看 SQLite 记录。
+## 诊断与数据
 
-## 测量与证据
+报告分别显示应用吞吐、TTFB、套餐参考比、历史保持率、网卡窗口、ICMP RTT 和调用耗时。已核验且至少有五个同条件有效历史样本时，才参考配置阈值。路径未核验的记录可查看声明路径参考。缺重要条件时保留原值。历史详情可以审阅纳入依据、标记异常并重新计算。
 
-HTTPS、TLS 校验、显式 SOCKS 和原生网卡采样沿用 alpha.4。报告按配置、设备、线路、节点、接入网络、协议、传输、TUN、目标、方向、方法、载荷和地址族对照，未知或不同时浏览原值。节点声明和核验状态分别展示。网卡报告默认显示有效接口，其他接口可展开。
-
-诊断基线、健康判定和脱敏分享导出留待 Beta.2。本批 Windows x64 测试与真实线路验收分别记录。 [开发回报](results/V0.1.md) · [运行时与打包](docs/runtime.md)
+本次结果和历史详情均可生成脱敏分享 ZIP。它只保存选定数字和结构化证据。工具与设置中的私人备份用于保全数据库和报告，恢复到独立目录。旧报告和现有 schema 3 数据可继续使用。 [运行时与数据结构](docs/runtime.md) · [开发回报](results/V0.1.md)

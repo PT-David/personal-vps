@@ -129,8 +129,11 @@ def update_field(ui, config, field):
         return value
 
     hint = "回车保留" if field in ("name", "port") else "回车保留，- 清空"
-    config[field] = ui.ask(f"{label}（{hint}）", str(old) if old not in (None, "") else "", parse, back=True)
-    if field == "entry" and config["entry"] != old:
+    updated = ui.ask(f"{label}（{hint}）", str(old) if old not in (None, "") else "", parse, back=True)
+    if updated == old or old is None and updated == "":
+        return
+    config[field] = updated
+    if field == "entry":
         config["entry_allowed"] = False
 
 

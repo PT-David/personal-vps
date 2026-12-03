@@ -19,3 +19,11 @@ Windows 网卡计数、网关和 IPv4 SOCKS 监听 PID 来自系统 IP Helper AP
 Beta.1 继续使用 Python 标准库和 Windows 系统 API。备份 ZIP、SVG 与 SQLite 均可离线使用，现有可选 Rich 和外部工具无需安装。Windows CI 对 Python 3.10／3.13 x64 分别验证。ARM64 留待实测。
 
 Windows IPv4 网关的单次 ICMP 探针使用 `IcmpSendEcho`。本地回环与失败状态先在 Windows CI 验证，再接入快测。网关探针有独立短期限，未应答不会改变 HTTPS 结果，也不表示业务丢包。入口 ICMP 的既有路径不变。 [Microsoft IcmpSendEcho](https://learn.microsoft.com/en-us/windows/win32/api/icmpapi/nf-icmpapi-icmpsendecho)
+
+## Beta.2 终端与参考基线
+
+终端层使用 Python 标准库、Windows 控制台 API 和 VT 控制码。VT 可用时刷新页面并用颜色辅助状态，旧控制台使用原生清屏，重定向输出按顺序保留文本。NO_COLOR 及 --plain 关闭颜色。中文宽度按 Unicode 字符计算，窄屏按列换行。无新增需下载、固定或随包分发的第三方依赖。
+
+参考窗口为同一配置的最近 30 次历史运行。条件匹配后保留完整成功样本，排除部分、取消、失败和用户标记异常。路径核验不足时只给声明路径参考，字段未知或变化则显示原值。高位参考锚点为窗口内吞吐最高三项的中位，至少五项时展示。默认历史保持率参考阈值为 50% 和 80%，工具与设置可修改。旧 HTML 保留生成时依据，历史页可重算。异常标记和参考阈值使用现有 SQLite app_state，仍为 schema 3。
+
+分享 ZIP 包含 CSV、JSON、必要的结构化本地证据和带 SHA-256 的口径清单，由显式允许字段生成。运行、样本、参考历史和网卡编号仅在包内有效。生成结果留在 exports/，用户自行决定是否分享。私人备份含原始数据，存于 backups/。

@@ -250,7 +250,7 @@ class HttpsTests(unittest.TestCase):
             commands = (
                 ("Start.cmd", f"3\n1\nCS fixture\n2\n{self.port}\n1\n0\n1\n4\n1\n0\n0\n0\n",
                  ["--interactive", "--plain"]),
-                ("Quick.cmd", "0\n", ["--interactive", "--plain"]),
+                ("Quick.cmd", "e\n1\n0\n", ["--interactive", "--plain"]),
                 ("Start.cmd", "5\n1\n1\n0\n0\n", ["--plain"]),
             )
             evidence = []
@@ -274,6 +274,12 @@ class HttpsTests(unittest.TestCase):
             self.assertTrue((root / "reports/quick/2026-12-03/old.html").is_file())
             self.assertEqual(len(list((root / "backups").glob("pre-v2-*.zip"))), 1)
             self.assertEqual(len(list((root / "backups").glob("netlab-*.zip"))), 1)
+            exported = list((root / "exports").glob("netlab-share-*.zip"))
+            self.assertEqual(len(exported), 1)
+            with zipfile.ZipFile(exported[0]) as archive:
+                payload = archive.read("run.json")
+                self.assertNotIn(b"CS fixture", payload)
+                self.assertIn(b"4000000", payload)
             self.assertEqual(len(rows), 2)
             for details_json, report_path in rows:
                 details = json.loads(details_json)

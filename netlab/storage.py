@@ -294,6 +294,55 @@ class Store:
                 choices[row["value"]] = label or "未命名"
         return choices
 
+    def run_excluded(self, run_id):
+        with closing(self.connect()) as conn:
+            return conn.execute("SELECT 1 FROM app_state WHERE key = ?", ("exclude:" + run_id,)).fetchone() is not None
+
+    def set_run_excluded(self, run_id, excluded):
+        key = "exclude:" + run_id
+        with closing(self.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone():
+                raise ValueError("找不到此运行。")
+            if excluded:
+                conn.execute("INSERT OR IGNORE INTO app_state VALUES (?, '1')", (key,))
+            else:
+                conn.execute("DELETE FROM app_state WHERE key = ?", (key,))
+
+    def reference_thresholds(self):
+        with closing(self.connect()) as conn:
+            row = conn.execute("SELECT value FROM app_state WHERE key='reference_thresholds'").fetchone()
+        if row:
+            try:
+                severe, degraded = json.loads(row["value"])
+                if 0 < severe < degraded <= 100:
+                    return severe, degraded
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    def set_reference_thresholds(self, severe, degraded):
+        if not 0 < severe < degraded <= 100:
+            raise ValueError("严重退化阈值应小于退化阈值，两者均需大于 0 且不超过 100。")
+        with closing(self.connect()) as conn, conn:
+            conn.execute("INSERT INTO app_state VALUES ('reference_thresholds', ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                         (json.dumps([severe, degraded]),))
+
+    def reference_runs(self, current):
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                "SELECT r.id, r.start_utc, r.revision, r.status, r.mode, r.details, s.details AS sample, "
+                "a.key IS NOT NULL AS excluded FROM runs r "
+                "LEFT JOIN app_state a ON a.key = 'exclude:' || r.id "
+                "LEFT JOIN samples s ON s.id = (SELECT id FROM samples WHERE run_id=r.id "
+                "AND target='https_download' ORDER BY id DESC LIMIT 1) "
+                "WHERE r.revision=? AND r.start_utc < ? ORDER BY r.start_utc DESC, r.rowid DESC LIMIT 30",
+                (current["revision"], current["start_utc"]),
+            )
+            return [{**dict(row), "settings": current["settings"], "details": json.loads(row["details"]),
+                     "sample": json.loads(row["sample"]) if row["sample"] else {}} for row in rows]
+
     def report_file(self, name):
         if name:
             try:

@@ -4,6 +4,7 @@ from hashlib import sha256
 from html import escape
 
 from backup import report_path
+from diagnostics import render_analysis
 from history import download_sample, partition_interfaces, render_observations
 from profiles import TRANSPORTS, protocol_label
 
@@ -130,6 +131,9 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
     current = {"revision": profile["revision"], "mode": "quick", "start_utc": started, "settings": settings,
                "details": details, "sample": download_sample(samples)}
     history = render_observations(root, path, current, recent)
+    diagnosis = render_analysis(details["diagnostic"]) if details.get("diagnostic") else (
+        "<h2>诊断与参考基线</h2><p>暂无法计算参考，逐请求证据已保留。</p>"
+    )
     runtime = details["runtime"]
     conditions = [
         ("运行 ID", run_id), ("工具版本", details["tool_version"]), ("HTTPS 实现", runtime["backend"]),
@@ -199,7 +203,7 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
 <h2>Windows 查询证据</h2>
 <div class="scroll"><table><thead><tr><th>子项</th><th>阶段</th><th>来源</th><th>状态</th><th>秒</th><th>系统错误码</th><th>尝试</th><th>阶段进度</th><th>DLL／API／解析 秒</th><th>原因</th></tr></thead>
 <tbody>{''.join(diagnostics)}</tbody></table></div>
-<h2>历史与对照</h2>{history}</main></body></html>
+{diagnosis}<h2>历史与对照</h2>{history}</main></body></html>
 """
     pending = path.with_suffix(".tmp")
     pending.write_text(html, encoding="utf-8")

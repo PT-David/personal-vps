@@ -3,7 +3,8 @@ from pathlib import Path
 import os
 import sqlite3
 
-from data_menu import backup_menu, history_menu, open_report, report_menu
+from data_menu import backup_menu, open_report, report_menu
+from diagnostics import short_summary
 from history import download_sample, local_stamp, metric, partition_interfaces
 from profile_ui import choose_profile, edit_profile, new_profile
 from profiles import protocol_label
@@ -128,6 +129,9 @@ def result_screen(ui, profile, result, notice):
     ui.field("有效下载", f"{metric(download.get('mbps'))} Mbps · {status_text(download.get('status', 'not_measured'))}")
     ui.field("TTFB／总耗时", f"{metric(download.get('ttfb_s'), 3)}／{metric(download.get('total_s'), 3)} 秒")
     ui.field("应用载荷", f"{details['application_bytes']:,} / {details['budget_bytes']:,} B")
+    data = details.get("diagnostic")
+    if data:
+        ui.field("套餐参考比", f"{metric(data['nominal_percent'], 1)} %")
     ui.section("本地观察")
     usage = details["interface_usage"]
     gateways = details.get("gateways") or []
@@ -144,9 +148,11 @@ def result_screen(ui, profile, result, notice):
     ui.field("网关 ICMP", gateway_text)
     ui.section("下一步")
     ui.write(summary_text(result.status, result.samples, details), indent=2)
+    if data:
+        ui.write(short_summary(data), indent=2)
 
 
-def run_session(store, ui, profile, run, open_path, extra=None):
+def run_session(store, ui, profile, run, open_path, extra=None, history_extra=None):
     while True:
         ui.screen("正在快测", context(profile))
         progress = lambda text: ui.write(text, indent=2)
@@ -178,6 +184,6 @@ def run_session(store, ui, profile, run, open_path, extra=None):
                 except ValueError as error:
                     notice = str(error)
             elif action == "4":
-                report_menu(store, ui, open_path)
+                report_menu(store, ui, open_path, history_extra)
             else:
                 notice = actions[action][1]()
