@@ -44,3 +44,8 @@ jobs:
           $data.counters | ForEach-Object { Write-Host ("Native {0}: {1} {2:N3}s {3} interfaces" -f $_.attempt,$_.status,$_.seconds,$_.rows.Count) }
           $data.powershell_serial | Select-Object query,status,seconds,exit,reason | Format-Table
           $data.powershell_parallel | Select-Object query,status,seconds,exit,reason | Format-Table
+      - name: Check native counters under a restricted non-admin token
+        shell: pwsh
+        run: |
+          python netlab/tests/windows_nonadmin.py (Join-Path $env:RUNNER_TEMP 'netlab-nonadmin.json')
+          exit $LASTEXITCODE
