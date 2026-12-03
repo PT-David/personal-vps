@@ -7,3 +7,10 @@ __pycache__/
 *.log
 /private/
 /reports/
+/data/
+/config/
+/logs/
+/exports/
+/backups/
+/.netlab-import-*/
+/dist/

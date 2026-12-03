@@ -1,22 +1,16 @@
 # VPS NetLab V0.1 · Windows 日常快测
 
-阶段一版本 `0.1.0-alpha.1`。在 Windows 本地测量已选好的 SOCKS 线路，自动保存离线 HTML 和逐请求历史。
+当前版本 `0.1.0-alpha.2`。在 Windows 本地经已选好的 SOCKS 路径测量，保存离线 HTML、SQLite 历史和运行诊断。下载安装请使用 [独立 Windows 试用包](https://github.com/PT-David/personal-vps/releases/tag/netlab-v0.1.0-alpha.2)。使用说明随包附带。 [Windows 使用说明](docs/Windows-README.txt)
 
-## 开始使用
+## 使用和数据
 
-1. 安装 Python 3.10 或更新版本，已有 venv 也可用。选择安装器的当前用户安装即可。阶段一没有必须安装的 Python 第三方依赖。环境已有 Rich 时可直接使用。
-2. 在命令提示符运行 `curl.exe --version`，确认 curl 为 8.4 或更新版本。系统版本较旧时可选用 curl 官方 Windows 发行版，使其目录在当前用户的 PATH 中优先于系统旧版。 [Python Windows 文档](https://docs.python.org/3/using/windows.html) · [curl Windows 发行版](https://curl.se/windows/)
-3. 启动已有代理客户端并选好线路，例如 CS。双击 `Start.cmd`，回车选快测。首次输入线路名称和本地 SOCKS 端口，协议和入口可留空。TUN 填当前状态，无法确认时保留未知。入口 IP 和 TCP 端口只在你希望直接探测该入口时填写。
-4. 后续双击 `Quick.cmd` 复用档案。已手动换节点、端口或 TUN 状态时，可先在 `Start.cmd` 选择 **2 编辑档案**。选择 **3 打开最新报告** 或 **4 打开数据目录**。运行中可按 Ctrl+C 结束并保存已取得的数据。
+- 准备 Python 3.10+，已有 venv 可复用。解压到可写目录，双击 `Start.cmd` 建档，之后双击 `Quick.cmd` 快测。菜单可选当前档案、打开最新报告和文件目录。
+- 源码可用 `python netlab/netlab.py --data-dir <可写目录> --plain quick` 启动。安装包默认数据位于包根目录，`reports/` 是离线 HTML，`data/` 存 SQLite 和私有档案，`logs/` 存运行诊断。整目录可移动。升级只覆盖程序文件。
+- 通过菜单 **7 导入 alpha.1** 可迁移旧库和报告。默认来源是 `%LOCALAPPDATA%\VPS-NetLab`。先在全新目录操作，导入保留旧库、旧配置快照和相对报告链接。HTML 和日志包含本机信息。
+- `python netlab/netlab.py curl-info` 可单独检查旧版本使用的系统 curl。alpha.2 快测使用 Python 标准库 HTTPS。
 
-文件放在 `%LOCALAPPDATA%\VPS-NetLab`，报告按 `reports/quick/日期/运行ID.html` 保存。断网时可照常打开。HTML 和数据库含本机测量信息，当前阶段应留在本地。
+## 探针和证据
 
-需要纯文本时，可在本目录运行 `py -3 netlab.py --plain quick`。
+档案提供 VLESS、Hysteria 2、AnyTLS 和其他／未知。探针根据明确选择的底层传输分派。TCP 型入口可测 TCP 建连，QUIC／UDP 入口在缺乏应答证据时显示未测。用户单独授权后才探测入口。相同 HTTPS 目标用于跨线路比较，节点和协议会话的核验结果保持未知。
 
-## 测量口径
-
-快测使用显式 SOCKS，外部目标为固定 Cloudflare HTTPS 出口观察和小对象，限量下载沿用 R07B 的 4,000,000 B／12 秒口径。两个小对象用来比较响应时间，使用同一服务。每条线路的应用层预算为 10,000,000 B。后台与封装流量包含在网卡窗口内，各网卡分别显示。
-
-报告区分档案声明与观察结果。SOCKS 端口和出口可以观测，实际节点身份显示为未知。外部直连未启用。限量下载展示本次应用吞吐，线路容量为未测。默认配置快照与逐请求结果都保存在 SQLite。阶段一历史给出同一配置的上次报告链接。
-
-后续检查点包括多线路管理、诊断基线、备份恢复、脱敏导出和正式验收。见 [开发记录](results/V0.1.md)。
+快测使用固定出口观察、16／32 KiB 小对象以及 4 MB／12 秒限量下载，默认每线应用层预算 10 MB。网卡计数按接口分别展示。诊断基线、完整历史筛选、备份恢复、脱敏导出仍在原 V0.1 后续范围内。 [运行时与打包](docs/runtime.md) · [开发回报](results/V0.1.md)

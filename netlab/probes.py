@@ -1,4 +1,5 @@
 """Bounded curl and read-only Windows measurements for NetLab Quick."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import ipaddress
@@ -7,11 +8,8 @@ import re
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-from pathlib import Path
-from urllib.parse import urlsplit
 
 
 LINE_BUDGET = 10_000_000
@@ -77,14 +75,20 @@ class ProcessGroup:
             process.stdout.close()
 
 
-def curl_version(executable, processes):
+def curl_diagnostics(executable, processes):
     if not executable:
-        return None, ()
-    code, output, _ = processes.run([executable, "--disable", "--version"], 2)
-    match = re.match(rb"curl (\d+)\.(\d+)\.(\d+)", output) if code == 0 else None
-    if not match:
-        return None, ()
-    return match[0].decode(), tuple(int(part) for part in match.groups())
+        return {"status": "curl_missing", "version": None, "path": None}
+    code, output, stopped = processes.run([executable, "--disable", "--version"], 4)
+    match = re.search(rb"(?m)^curl (\d+)\.(\d+)\.(\d+)\b", output) if code == 0 else None
+    if stopped == "timeout":
+        status = "curl_startup_timeout"
+    elif stopped or code != 0:
+        status = "curl_start_failed"
+    elif not match:
+        status = "curl_bad_version"
+    else:
+        status = "ok" if tuple(int(part) for part in match.groups()) >= MIN_CURL else "curl_unsupported"
+    return {"status": status, "version": match[0].decode() if match else None, "path": executable, "exit": code}
 
 
 def socket_probe(key, host, port, seconds=1):
@@ -123,130 +127,6 @@ def skipped(target, status):
             "actual_bytes": None, "method": "HTTPS / SOCKS5h"}
 
 
-def transfer(executable, socks_port, target, processes):
-    parsed = urlsplit(target.url)
-    if parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname == "127.0.0.1"):
-        raise ValueError("HTTPS is required for external probes")
-    sample = skipped(target, "not_measured")
-    sample["method"] = parsed.scheme.upper() + " / SOCKS5h"
-    with tempfile.TemporaryDirectory(prefix="vps-netlab-") as folder:
-        body = Path(folder) / "body"
-        headers = Path(folder) / "headers"
-        command = [
-            executable, "--disable", "--proxy", f"socks5h://127.0.0.1:{socks_port}", "--noproxy", "",
-            "--proto", "=" + parsed.scheme, "--http1.1", "--silent", "--connect-timeout", "4",
-            "--max-time", str(target.seconds), "--max-filesize", str(target.limit),
-            "--header", "Accept-Encoding: identity", "--dump-header", str(headers),
-            "--output", str(body), "--write-out", "%{json}", "--url", target.url,
-        ]
-        clock = time.monotonic()
-        code, output, stopped = processes.run(command, target.seconds + 1)
-        elapsed = time.monotonic() - clock
-        try:
-            values = json.loads(output)
-        except (ValueError, UnicodeError):
-            values = {}
-        http = values.get("http_code") or None
-        body_size = body.stat().st_size if body.exists() else 0
-        actual = max(body_size, int(values.get("size_download") or 0))
-        ttfb = values.get("time_starttransfer") or None
-        transfer_time = values.get("time_total") or elapsed
-        header = headers.read_bytes() if headers.exists() else b""
-        edge = re.findall(rb"(?im)^cf-ray:[^\r\n]*-([A-Z]{3})[ \t]*\r?$", header)
-        html = re.search(rb"(?im)^content-type:\s*(text/html|application/xhtml\+xml)", header)
-        encoding = re.search(rb"(?im)^content-encoding:[ \t]*([^\r\n]+)", header)
-        if stopped == "cancelled":
-            status = "cancelled"
-        elif stopped == "unavailable":
-            status = "unavailable"
-        elif code == 63 or actual > target.limit:
-            status = "budget_limit"
-        elif http is not None and (http != 200 or html or (encoding and encoding[1].strip().lower() != b"identity")):
-            status = "invalid_response"
-        elif stopped == "timeout" or code == 28:
-            status = "timeout_partial" if actual else "timeout"
-        elif code == 0 and http == 200 and actual == body_size and (
-            target.expected == body_size or target.expected is None and body_size > 0
-        ):
-            status = "ok"
-        elif actual:
-            status = "partial"
-        else:
-            status = "failed"
-
-        sample.update(status=status, actual_bytes=actual if stopped != "unavailable" else None,
-                      http=http, curl_exit=code, ttfb_s=ttfb, total_s=transfer_time, wall_s=elapsed,
-                      edge=edge[-1].decode().upper() if edge else None, direction="download",
-                      family=None, country=None)
-        if http == 200 and status in {"ok", "partial", "timeout_partial", "cancelled"} and actual and transfer_time > 0:
-            sample["mbps"] = actual * 8 / transfer_time / 1_000_000
-        if status == "ok" and target.key == "exit_trace":
-            trace = dict(line.split("=", 1) for line in body.read_text(errors="replace").splitlines() if "=" in line)
-            try:
-                address = ipaddress.ip_address(trace.get("ip", ""))
-            except ValueError:
-                sample["status"] = "invalid_response"
-                sample.pop("mbps", None)
-            else:
-                mapped = address.ipv4_mapped if address.version == 6 else None
-                sample["family"] = f"IPv{(mapped or address).version}"
-                country = trace.get("loc", "")
-                if re.fullmatch("[A-Z]{2}", country):
-                    sample["country"] = country
-                colo = trace.get("colo", "")
-                if re.fullmatch("[A-Z]{3}", colo):
-                    sample["edge"] = colo
-    return sample
-
-
-WINDOWS_SNAPSHOT = r"""
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$ErrorActionPreference = 'Stop'
-$gateways = @{}
-foreach ($cfg in @(Get-NetIPConfiguration -ErrorAction SilentlyContinue)) {
-    $gateways[[int]$cfg.InterfaceIndex] = @(
-        $cfg.IPv4DefaultGateway.NextHop
-        $cfg.IPv6DefaultGateway.NextHop
-    ) | Where-Object { $_ }
-}
-$interfaces = @(foreach ($a in @(Get-NetAdapter -IncludeHidden | Where-Object Status -eq 'Up')) {
-    $s = $a | Get-NetAdapterStatistics -ErrorAction SilentlyContinue
-    [pscustomobject]@{
-        id = [string]$a.InterfaceGuid
-        name = $a.Name
-        hardware = $a.HardwareInterface
-        gateways = @($gateways[[int]$a.ifIndex] | Where-Object { $_ })
-        rx = $s.ReceivedBytes
-        tx = $s.SentBytes
-    }
-})
-$owners = @(foreach ($connection in @(Get-NetTCPConnection -State Listen -LocalPort PORT -ErrorAction SilentlyContinue)) {
-    if ($connection.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::')) {
-        (Get-Process -Id $connection.OwningProcess -ErrorAction SilentlyContinue).ProcessName
-    }
-})
-[pscustomobject]@{ interfaces = $interfaces; owners = @($owners | Sort-Object -Unique) } |
-    ConvertTo-Json -Depth 4 -Compress
-"""
-
-
-def windows_snapshot(socks_port, processes):
-    if sys.platform != "win32":
-        return {"status": "not_applicable", "interfaces": [], "owners": []}
-    code, output, stopped = processes.run(
-        ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-         WINDOWS_SNAPSHOT.replace("PORT", str(socks_port))],
-        5,
-    )
-    try:
-        result = json.loads(output.decode("utf-8-sig")) if code == 0 else None
-    except (ValueError, UnicodeError):
-        result = None
-    if not result:
-        return {"status": stopped or "unknown", "interfaces": [], "owners": []}
-    return {**result, "status": "ok", "clock": time.monotonic()}
-
-
 def interface_usage(start, end):
     if "clock" not in start or "clock" not in end:
         return []
@@ -255,7 +135,7 @@ def interface_usage(start, end):
     rows = []
     for adapter in end["interfaces"]:
         before = prior.get(adapter["id"])
-        row = {"name": adapter["name"], "hardware": adapter.get("hardware"), "seconds": elapsed}
+        row = {"id": adapter["id"], "name": adapter["name"], "hardware": adapter.get("hardware"), "seconds": elapsed}
         for direction in ("rx", "tx"):
             first = before.get(direction) if before else None
             last = adapter.get(direction)
@@ -264,3 +144,98 @@ def interface_usage(start, end):
                 row["reset"] = True
         rows.append(row)
     return rows
+
+
+WINDOWS_QUERIES = {
+    "counters": r"""
+$rows = @(foreach ($a in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+    if ($a.OperationalStatus -ne 'Up') { continue }
+    $s = $null
+    $source = 'GetIPStatistics'
+    try { $s = $a.GetIPStatistics() }
+    catch {
+        $source = 'GetIPv4Statistics'
+        try { $s = $a.GetIPv4Statistics() } catch { $source = 'unknown' }
+    }
+    [pscustomobject]@{
+        id = $a.Id.Trim('{}').ToUpperInvariant()
+        name = $a.Name
+        hardware = $null
+        type = [string]$a.NetworkInterfaceType
+        counter_source = $source
+        rx = $s.BytesReceived
+        tx = $s.BytesSent
+    }
+})
+[pscustomobject]@{ rows = $rows } | ConvertTo-Json -Depth 4 -Compress
+""",
+    "gateways": r"""
+$rows = @(foreach ($a in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+    if ($a.OperationalStatus -ne 'Up') { continue }
+    try {
+        $gateways = @($a.GetIPProperties().GatewayAddresses | ForEach-Object { $_.Address.ToString() })
+        [pscustomobject]@{id = $a.Id.Trim('{}').ToUpperInvariant(); gateways = $gateways}
+    } catch {
+        [pscustomobject]@{id = $a.Id.Trim('{}').ToUpperInvariant(); gateways = $null}
+    }
+})
+[pscustomobject]@{ rows = $rows } | ConvertTo-Json -Depth 4 -Compress
+""",
+    "owners": r"""
+$connections = @(Get-NetTCPConnection -State Listen -LocalPort PORT -ErrorAction SilentlyContinue -ErrorVariable listenErrors)
+$unexpected = @($listenErrors | Where-Object { $_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound' })
+if ($unexpected.Count) { throw $unexpected[0] }
+$rows = @($connections |
+    Where-Object LocalAddress -in @('127.0.0.1', '0.0.0.0', '::') |
+    ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } |
+    Sort-Object -Unique)
+[pscustomobject]@{ rows = $rows } | ConvertTo-Json -Depth 4 -Compress
+""",
+}
+
+
+def windows_query(kind, port, processes):
+    clock = time.monotonic()
+    script = (
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+        "$ErrorActionPreference = 'Stop'; try {" + WINDOWS_QUERIES[kind].replace("PORT", str(port)) +
+        "} catch { [Console]::WriteLine($_.Exception.GetType().Name); exit 3 }"
+    )
+    code, output, stopped = processes.run(
+        ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+        6 if kind != "counters" else 5,
+    )
+    end = time.monotonic()
+    diagnostic = {"query": kind, "seconds": end - clock, "exit": code, "status": stopped or "failed", "reason": stopped}
+    if code == 0:
+        try:
+            rows = json.loads(output.decode("utf-8-sig"))["rows"]
+            if not isinstance(rows, list):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            diagnostic["reason"] = "invalid_json"
+        else:
+            diagnostic["status"] = "ok"
+            return rows, end, diagnostic
+    elif code is not None:
+        text = output.decode("utf-8", errors="replace").strip()
+        diagnostic["reason"] = text if re.fullmatch("[A-Za-z0-9]+Exception", text) else "powershell_exit"
+    return [], end, diagnostic
+
+
+def windows_snapshot(socks_port, processes, *, counters_only=False):
+    kinds = ("counters",) if counters_only else tuple(WINDOWS_QUERIES)
+    if sys.platform != "win32":
+        return {"status": "not_applicable", "interfaces": [], "owners": [], "queries": []}
+    with ThreadPoolExecutor(max_workers=len(kinds)) as pool:
+        futures = {kind: pool.submit(windows_query, kind, socks_port, processes) for kind in kinds}
+        collected = {kind: future.result() for kind, future in futures.items()}
+    interfaces, clock, diagnostic = collected["counters"]
+    gateways = {item["id"]: item["gateways"] for item in collected.get("gateways", ([],))[0]}
+    for item in interfaces:
+        item["gateways"] = gateways.get(item["id"])
+    result = {"status": diagnostic["status"], "interfaces": interfaces, "owners": collected.get("owners", ([],))[0],
+              "queries": [entry[2] for entry in collected.values()]}
+    if diagnostic["status"] == "ok":
+        result["clock"] = clock
+    return result
