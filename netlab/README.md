@@ -1,6 +1,6 @@
 # VPS NetLab V0.1 · Windows 日常快测
 
-当前版本 `0.1.0-alpha.2`。在 Windows 本地经已选好的 SOCKS 路径测量，保存离线 HTML、SQLite 历史和运行诊断。下载安装请使用 [独立 Windows 试用包](https://github.com/PT-David/personal-vps/releases/tag/netlab-v0.1.0-alpha.2)。使用说明随包附带。 [Windows 使用说明](docs/Windows-README.txt)
+当前版本 `0.1.0-alpha.2`。在 Windows 本地经已选好的 SOCKS 路径测量，保存离线 HTML、SQLite 历史和运行诊断。下载安装请使用 [独立 Windows 试用包](https://raw.githubusercontent.com/PT-David/personal-vps/netlab-v0.1.0-alpha.2-windows/netlab/dist/VPS-NetLab-0.1.0-alpha.2-windows-x64-arm64.zip)。使用说明随包附带。 [Windows 使用说明](docs/Windows-README.txt)
 
 ## 使用和数据
 
