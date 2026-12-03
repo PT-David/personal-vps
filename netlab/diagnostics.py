@@ -91,6 +91,7 @@ def analysis(current, history, thresholds=THRESHOLDS):
                        "max_mbps": max(speeds) if speeds else None, "ttfb_median_s": median(ttfbs) if ttfbs else None,
                        "first_mbps": speeds[-1] if speeds else None,
                        "high_anchor_mbps": median(sorted(speeds, reverse=True)[:3]) if len(speeds) >= MIN_SAMPLES else None},
+        "current_reason": evidence_row(current, key, declared=mode == "declared")["reason"],
         "reference_samples": rows,
     }
 

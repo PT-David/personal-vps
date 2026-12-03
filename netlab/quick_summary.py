@@ -1,8 +1,8 @@
 """A quick run's facts presented consistently in the terminal and local dashboard."""
 from diagnostics import short_summary
-from history import display_bytes, display_number, display_ttfb, local_stamp, partition_interfaces
+from history import display_bytes, display_number, display_ttfb, local_stamp
 from profiles import protocol_label
-from report import status_text, target_text
+from report import gateway_reason_text, status_text, target_text
 from run_context import effective_environment, tun_label
 
 
@@ -26,13 +26,18 @@ def quick_summary(profile, details, samples, status, *, started=None):
     pathway = "显式 SOCKS5" if details.get("mode") == "explicit_socks" else "未记录"
     network = environment.get("network_name") or "未知"
     successes = sum(by_target.get(key, {}).get("status") == "ok" for key in HTTPS_KEYS)
-    count_text = f"{successes} / 4 项成功" if samples else "未测"
+    count_text = f"四项中成功{successes}项" if any(by_target.get(key) for key in HTTPS_KEYS) else "未测"
     failure_details = [
         f"{target_text(key)}：{status_text(row.get('status', 'not_measured'))}"
+        + (f"（{row['failure_stage_label']}）" if row.get("failure_stage_label") else "")
         for key in HTTPS_KEYS if (row := by_target.get(key, {})).get("status") != "ok"
     ]
     evidence = [by_target.get(key, {}) for key in HTTPS_KEYS]
-    if any(row.get("socks_handshake") == "ok" or row.get("http") or row.get("status") == "tls_verify_failed"
+    handshake_stages = [stage for row in evidence for stage in row.get("stages", [])
+                        if stage.get("key") == "socks_handshake"]
+    if any(stage.get("status") == "ok" for stage in handshake_stages):
+        handshake = "成功，至少一项完成握手"
+    elif any(row.get("socks_handshake") == "ok" or row.get("http") or row.get("status") == "tls_verify_failed"
            for row in evidence):
         handshake = "成功，至少一项获得代理接受"
     elif any(row.get("status") == "socks_handshake_failed" for row in evidence):
@@ -58,10 +63,9 @@ def quick_summary(profile, details, samples, status, *, started=None):
         verdict = "本次代理路径可达，部分 HTTPS 请求未成功，可查看失败项目。"
     else:
         verdict = "未取得成功的 HTTPS 样本，请从代理握手和逐请求证据检查。"
+    selection = details.get("gateway_selection") or {}
     usage = details.get("interface_usage") or {}
-    gateways = details.get("gateways") or []
-    physical, _ = partition_interfaces(usage.get("rows") or [], {r["id"] for r in gateways},
-                                       {r["index"] for r in gateways if r["index"]})
+    physical = [row for row in usage.get("rows") or [] if row.get("scope") == "physical"]
     interface_fields = fields(("采样窗", display_number(usage.get("seconds"), "秒")),
                               ("应用载荷", display_bytes(details.get("application_bytes"))),
                               ("应用载荷预算", display_bytes(details.get("budget_bytes"))))
@@ -92,11 +96,14 @@ def quick_summary(profile, details, samples, status, *, started=None):
     route = f"127.0.0.1:{port}" if port else "未设置"
     tun = tun_label(environment.get("tun"))
     rate = display_number(download.get("mbps"), "Mbps")
+    download_complete = download.get("status") == "ok"
+    if not download_complete and download.get("mbps") is not None:
+        rate += "（部分样本）"
     ttfb = display_ttfb(download)
     return {
         "headline": f"检测{status_text(status)}" if status in {"complete", "failed"} else status_text(status),
         "verdict": verdict,
-        "scope": "单次快测只反映当时的应用路径。上传、线路容量、业务丢包、抖动、分段故障与实际节点身份未测。",
+        "scope": "检测走显式 SOCKS5。TUN 开启可能影响本机路由或代理核心，TUN 转发能力、线路容量和故障位置未核验。",
         "overview": fields(("检测时间", time_text), ("整次耗时", elapsed), ("声明线路", current_route),
                            ("代理协议", protocol), ("本地代理", f"{route}（{pathway}）"),
                            ("接入网络", network), ("TUN 声明", tun), ("HTTPS 检测", count_text),
@@ -108,6 +115,7 @@ def quick_summary(profile, details, samples, status, *, started=None):
                 ("接入网络", network), ("TUN 声明", tun))},
             {"id": "local", "title": "本地连接", "fields": fields(
                 ("代理 TCP 端口", proxy_status), ("本地网关 RTT", gateway_text),
+                ("网关选择", gateway_reason_text(selection.get("reason"))),
                 ("网关指标", "单次 ICMP 响应，只反映本地网关对这次请求的应答。"))},
             {"id": "proxy", "title": "代理与外部可达", "fields": fields(
                 ("SOCKS5 握手", handshake), ("HTTPS 检测", count_text),
@@ -123,6 +131,8 @@ def quick_summary(profile, details, samples, status, *, started=None):
                 ("32 KiB 请求总耗时", display_number(medium.get("total_s"), "秒", 3)))},
             {"id": "download", "title": "限量下载体验", "fields": fields(
                 ("目标服务", "Cloudflare"), ("下载结果", status_text(download.get("status", "not_measured"))),
+                ("失败阶段", download.get("failure_stage_label") or ("无" if download_complete else "未记录")),
+                ("预期实收", display_bytes(download.get("expected_bytes"))),
                 ("实收数据", display_bytes(download.get("actual_bytes"))),
                 ("请求总耗时", display_number(download.get("total_s"), "秒", 3)), ("首字节", ttfb),
                 ("应用吞吐", rate))},
@@ -131,6 +141,8 @@ def quick_summary(profile, details, samples, status, *, started=None):
             {"id": "history", "title": "历史性能参考", "fields": history_fields},
         ],
         "facts": {"https_ok": successes, "https_total": len(HTTPS_KEYS), "download_mbps": download.get("mbps"),
+                  "download_status": download.get("status"), "download_expected_bytes": download.get("expected_bytes"),
+                  "download_actual_bytes": download.get("actual_bytes"), "download_failure_stage": download.get("failure_stage_label"),
                   "download_ttfb_ms": download["ttfb_s"] * 1000 if download.get("ttfb_s") is not None else None,
                   "gateway_ms": gateway.get("rtt_ms")},
     }

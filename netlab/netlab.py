@@ -30,9 +30,10 @@ from backup import create_backup
 from data_menu import history_menu, report_menu
 from diagnostics import read_analysis
 from environment_ui import edit_environment
+from gateway import select_gateway
 from history import observations, partition_interfaces
 from https_probe import READ_BLOCK, transfer
-from local_check import local_check
+from local_check import local_check, shareable
 from local_lock import Busy, FileLease
 from probes import (LINE_BUDGET, QUICK_DOWNLOAD, QUICK_LIGHT, ProcessGroup, curl_diagnostics,
                     background, icmp_probe, skipped, socket_probe, utc_now)
@@ -97,11 +98,12 @@ class QuickResult:
 
 
 def run_quick(store, profile, show, *, concise=False, environment=None, cancel=None):
+    wall_start = time.monotonic()
     try:
         with FileLease(store.root, "quick"):
             probe = FileLease(store.root, "active-probe").acquire(seconds=1.5)
             try:
-                return _run_quick(store, profile, show, concise=concise, environment=environment, cancel=cancel)
+                return _run_quick(store, profile, show, wall_start, concise=concise, environment=environment, cancel=cancel)
             finally:
                 probe.close()
     except Busy as error:
@@ -109,8 +111,7 @@ def run_quick(store, profile, show, *, concise=False, environment=None, cancel=N
         return QuickResult(None, "failed", None, {}, [], str(error))
 
 
-def _run_quick(store, profile, show, *, concise=False, environment=None, cancel=None):
-    wall_start = time.monotonic()
+def _run_quick(store, profile, show, wall_start, *, concise=False, environment=None, cancel=None):
     stop_probes = wall_start + 41
     settings = profile["settings"]
     environment = store.environment() if environment is None else environment
@@ -205,11 +206,18 @@ def _run_quick(store, profile, show, *, concise=False, environment=None, cancel=
     timelines = {key: {} for key in ("start", "end", "gateways", "owners")}
     first = background(query_windows, "counters", port, processes, seconds=START_SECONDS, deadline=start_deadline,
                        trace=timelines["start"])
-    metadata_jobs = {kind: background(query_windows, kind, port, processes, deadline=metadata_deadline,
-                                      trace=timelines[kind]) for kind in ("gateways", "owners")}
+    owners_job = background(query_windows, "owners", port, processes, deadline=metadata_deadline, trace=timelines["owners"])
+    gateway_job = None
+    gateway_deadline = stop_probes
+
+    def read_gateways():
+        deadline = min(stop_probes, time.monotonic() + METADATA_SECONDS)
+        worker = background(query_windows, "gateways", port, processes, deadline=deadline, trace=timelines["gateways"])
+        return worker, deadline
     first_counts = unavailable_query("counters", "not_measured")
     last_counts = unavailable_query("counters", "not_measured")
-    metadata = {kind: unavailable_query(kind, "not_measured") for kind in metadata_jobs}
+    metadata = {kind: unavailable_query(kind, "not_measured") for kind in ("gateways", "owners")}
+    gateway_selection = None
     quick_targets = (*QUICK_LIGHT, QUICK_DOWNLOAD)
     https_jobs = []
     load_start = None
@@ -271,6 +279,7 @@ def _run_quick(store, profile, show, *, concise=False, environment=None, cancel=
                 if (bulk := submit_https(QUICK_DOWNLOAD)) is not None:
                     collect((bulk,))
             if load_start is not None and all(job.done() for job in https_jobs):
+                gateway_job, gateway_deadline = read_gateways()
                 workload = load_start, time.monotonic_ns()
                 if first_counts["status"] == "ok":
                     end_deadline = min(stop_probes, time.monotonic() + END_SECONDS)
@@ -278,17 +287,24 @@ def _run_quick(store, profile, show, *, concise=False, environment=None, cancel=
                                       deadline=end_deadline, trace=timelines["end"])
                     last_counts = receive_query(last, "counters", end_deadline, timelines["end"])
 
-        metadata = {kind: receive_query(job, kind, metadata_deadline, timelines[kind]) for kind, job in metadata_jobs.items()}
-        gateways = [address for row in metadata["gateways"]["rows"] for address in row.get("gateways", [])]
-        ipv4_gateway = next((address for address in gateways if "." in address), None)
-        if ipv4_gateway and time.monotonic() < stop_probes:
-            gateway_job = submit("gateway_icmp", icmp_probe, "gateway_icmp", ipv4_gateway, processes)
-            collect((gateway_job,), min(stop_probes, time.monotonic() + 1.2))
-            if pending.pop(gateway_job, None):
+        if gateway_job is None and time.monotonic() < stop_probes:
+            gateway_job, gateway_deadline = read_gateways()
+        if gateway_job is not None:
+            metadata["gateways"] = receive_query(gateway_job, "gateways", gateway_deadline, timelines["gateways"])
+        metadata["owners"] = receive_query(owners_job, "owners", metadata_deadline, timelines["owners"])
+        check_cancel()
+        gateway_selection = select_gateway(metadata["gateways"], last_counts if load_start is not None else first_counts)
+        if gateway_selection["status"] == "selected" and time.monotonic() < stop_probes:
+            echo_job = submit("gateway_icmp", icmp_probe, "gateway_icmp", gateway_selection["address"], processes)
+            collect((echo_job,), min(stop_probes, time.monotonic() + 1.2))
+            if pending.pop(echo_job, None):
                 record({"target": "gateway_icmp", "status": "timeout", "utc": utc_now(),
                         "method": "ICMP / IcmpSendEcho", "family": "IPv4", "error": "parent_deadline"})
         else:
-            record({"target": "gateway_icmp", "status": "not_measured", "utc": utc_now()})
+            record({"target": "gateway_icmp",
+                    "status": "not_applicable" if gateway_selection["status"] == "not_applicable" else "not_measured",
+                    "utc": utc_now(),
+                    "error": "parent_deadline" if gateway_selection["status"] == "selected" else gateway_selection["reason"]})
         collect(tuple(pending))
     except KeyboardInterrupt:
         interrupted = True
@@ -327,7 +343,9 @@ def _run_quick(store, profile, show, *, concise=False, environment=None, cancel=
         "gateways": metadata["gateways"]["status"],
         "owners": metadata["owners"]["status"],
     }
-    if local_states["gateways"] == "ok" and not gateway_rows:
+    if gateway_selection is None:
+        gateway_selection = select_gateway(metadata["gateways"], first_counts)
+    if local_states["gateways"] == "ok" and gateway_selection["status"] != "selected":
         local_states["gateways"] = "unknown"
     if local_states["owners"] == "ok" and not sock_owners and saved.get("socks_port", {}).get("status") == "ok":
         local_states["owners"] = "unknown"
@@ -336,12 +354,13 @@ def _run_quick(store, profile, show, *, concise=False, environment=None, cancel=
 
     checks = [("start", first_counts), ("end", last_counts), ("metadata", metadata["gateways"]),
               ("metadata", metadata["owners"])]
-    queries = [{**{k: v for k, v in item.items() if k != "rows"}, "phase": phase} for phase, item in checks]
+    queries = [{**shareable(item), "phase": phase} for phase, item in checks]
     used = sum(sample.get("actual_bytes") or 0 for sample in samples)
     elapsed = time.monotonic() - wall_start
     details = {
         "tool_version": VERSION, "runtime": runtime_info(), "socks_owners": sock_owners,
-        "gateways": gateway_rows, "interface_usage": usage, "modules": {"https": https_state, **local_states},
+        "gateways": gateway_rows, "gateway_selection": gateway_selection, "interface_usage": usage,
+        "modules": {"https": https_state, **local_states},
         "windows_queries": queries, "application_bytes": used, "budget_bytes": LINE_BUDGET,
         "elapsed_seconds": elapsed, "local_time": datetime.fromisoformat(started).astimezone().isoformat(),
         "path_verification": "unknown", "mode": "explicit_socks", "environment": environment,
@@ -366,10 +385,10 @@ def _run_quick(store, profile, show, *, concise=False, environment=None, cancel=
         logs.mkdir(exist_ok=True)
         (logs / f"{run_id}.json").write_text(json.dumps({
             "utc": started, "status": status, "elapsed_seconds": elapsed, "modules": details["modules"],
-            "windows_queries": queries, "window": {k: v for k, v in usage.items() if k != "rows"},
+            "windows_queries": queries, "gateway_selection": gateway_selection, "window": {k: v for k, v in usage.items() if k != "rows"},
             "persistence": persistence,
-            "samples": [{"target": sample["target"], "status": sample["status"], "error": sample.get("error")}
-                        for sample in samples],
+            "samples": [{key: sample[key] for key in ("target", "status", "error", "failure_stage", "stages")
+                         if key in sample} for sample in samples],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError as error:
         persistence["log"] = type(error).__name__

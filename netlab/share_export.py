@@ -10,7 +10,8 @@ from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from diagnostics import value
-from report import STATUSES, TARGETS
+from https_probe import STAGE_LABELS
+from report import GATEWAY_REASONS, STATUSES, TARGETS
 from run_context import effective_environment
 
 
@@ -45,6 +46,7 @@ def share_sample(sample, index):
         "status": allowed(sample.get("status"), STATUSES), "method": allowed(sample.get("method"), METHODS),
         "family": allowed(sample.get("family"), {"IPv4", "IPv6"}), "direction": allowed(sample.get("direction"), {"download", "upload"}),
         "http": code(sample.get("http"), 599), "icmp_code": code(sample.get("icmp_code"), 65535),
+        "failure_stage": allowed(sample.get("failure_stage"), STAGE_LABELS),
         **{key: value(sample.get(key)) for key in METRICS},
     }
 
@@ -83,8 +85,13 @@ def runtime_evidence(run):
                         "phase": allowed(row.get("phase"), {"start", "end", "metadata"}),
                         "status": allowed(row.get("status"), STATUSES),
                         "seconds": value(row.get("seconds")), "system_code": code(row.get("system_code"), 65535)})
+    gateway = details.get("gateway_selection") or {}
     return {
         "run": "R1", "status": allowed(run.get("status"), STATUSES),
+        "gateway_choice": {
+            "status": allowed(gateway.get("status"), {"selected", "unknown", "not_found", "not_applicable", "unavailable"}),
+            "reason": allowed(gateway.get("reason"), GATEWAY_REASONS),
+        },
         "protocol_declared": allowed(run["settings"].get("protocol"), PROTOCOLS),
         "tun_declared": allowed(effective_environment(run).get("tun"), {"on", "off"}),
         "runtime_seconds": value(details.get("elapsed_seconds")), "application_bytes": value(details.get("application_bytes")),
@@ -106,7 +113,12 @@ def export_run(root, run, samples, analysis, version):
     writer.writeheader()
     writer.writerows(sample_rows)
     files = {
-        "run.json": as_json({"run": "R1", "samples": sample_rows}),
+        "run.json": as_json({"run": "R1", "samples": sample_rows, "stages": [
+            {"sample": f"S{index}", "stage": stage["key"], "status": allowed(stage.get("status"), STATUSES),
+             "elapsed_ms": value(stage.get("elapsed_ms")), "code": code(stage.get("code"), 65535)}
+            for index, sample in enumerate(samples, 1) for stage in sample.get("stages", [])
+            if stage.get("key") in STAGE_LABELS
+        ]}),
         "samples.csv": stream.getvalue().encode("utf-8-sig"),
         "diagnostics.json": as_json(diagnostic_payload(analysis)),
         "local-evidence.json": as_json(runtime_evidence(run)),

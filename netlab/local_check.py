@@ -137,8 +137,12 @@ def adapter_reference(processes):
 
 
 def shareable(reading):
-    return {**{key: value for key, value in reading.items() if key != "rows"},
-            "interface_or_result_count": len(reading["rows"])}
+    output = {key: value for key, value in reading.items() if key not in {"rows", "routes"}}
+    if "routes" in reading:
+        route = reading["routes"]
+        output["default_routes"] = {key: route[key] for key in ("status", "method", "system_code") if key in route}
+        output["default_routes"]["count"] = len(route.get("rows", []))
+    return {**output, "interface_or_result_count": len(reading["rows"])}
 
 
 def local_check(root, *, compare_powershell=False):

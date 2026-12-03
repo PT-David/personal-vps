@@ -10,12 +10,14 @@ from threading import Event, Lock, Thread
 import time
 from uuid import uuid4
 
+from gateway import select_gateway
 from history import display_bytes, display_number
 from https_probe import transfer
 from local_lock import Busy, FileLease
+from report import gateway_reason_text, icmp_result_text, status_text
 from probes import ProcessGroup, QUICK_LIGHT, background, icmp_probe, socket_probe, utc_now
 from run_context import parameter_id
-from windows_metrics import START_SECONDS, compare_counters, query_windows
+from windows_metrics import START_SECONDS, compare_counters, query_windows, unavailable_query
 
 
 TARGET = next(item for item in QUICK_LIGHT if item.key == "https_small")
@@ -237,21 +239,31 @@ class Monitor:
                 or any(environment.get(key) != frozen["environment"].get(key) for key in ("tun", "network_id")))
 
     def active_probe(self, port, group, gateway):
+        gateway = gateway or {}
         try:
             with FileLease(self.store.root, "active-probe"):
                 with FileLease(self.store.root, "quick"):
                     pass
                 socket_result = socket_probe("socks_port", "127.0.0.1", port, seconds=0.7)
-                if socket_result["status"] != "ok":
-                    return {"status": "socks_unavailable", "reason": "本地代理 TCP 无法连接。", "actual_bytes": 0}
-                sample = transfer(port, TARGET, group)
+                if socket_result["status"] == "ok":
+                    sample = transfer(port, TARGET, group)
+                else:
+                    sample = {"status": socket_result["status"], "failure_stage": "local_tcp",
+                              "failure_stage_label": "本地 TCP 连接", "error": socket_result.get("error")}
         except Busy:
             return {"status": "paused", "reason": "快测或本地自检正在使用探针。", "actual_bytes": 0}
-        echo = icmp_probe("gateway_icmp", gateway, group) if gateway and not group.cancelled.is_set() else {}
+        echo = {}
+        if gateway.get("status") == "selected" and not group.cancelled.is_set():
+            # ICMP has its own short cutoff; a spent HTTPS budget or cancellation cannot extend the active lease.
+            echo = icmp_probe("gateway_icmp", gateway["address"], group)
         return {"status": sample["status"], "actual_bytes": sample.get("actual_bytes"),
                 "ttfb_ms": millis(sample.get("ttfb_s")), "total_ms": millis(sample.get("total_s")),
                 "rtt_ms": echo.get("rtt_ms"), "reason": sample.get("error"),
-                "http": sample.get("http"), "method": sample.get("method"), "request_target": TARGET.url}
+                "http": sample.get("http"), "method": sample.get("method"), "request_target": TARGET.url,
+                "failure_stage": sample.get("failure_stage"), "failure_stage_label": sample.get("failure_stage_label"),
+                "gateway_selection": {**gateway, "reason_label": gateway_reason_text(gateway.get("reason"))},
+                "gateway_status": echo.get("status", "not_measured"), "gateway_result_label": icmp_result_text(echo),
+                "gateway_code": echo.get("icmp_code"), "gateway_evidence": echo.get("icmp_evidence")}
 
     def write(self, identifier, batch, summary, *, status=None):
         with closing(self.store.connect()) as connection, connection:
@@ -274,7 +286,7 @@ class Monitor:
         start = last = time.monotonic()
         last_wall = time.time()
         end = start + data["duration"]
-        passive_at = active_at = start
+        passive_at, active_at = start, start + 0.45
         passive = active = before = primary = None
         budget_seen = False
         port = data["settings"]["port"]
@@ -283,8 +295,11 @@ class Monitor:
         sample_cancel_reason = None
         passive_started = 0
         passive_late = False
-        gateway = None
+        gateway_data = unavailable_query("gateways", "not_measured")
+        latest_counters = unavailable_query("counters", "not_measured")
         gateway_task = background(query_windows, "gateways", port, ProcessGroup(), seconds=1.0)
+        gateway_refresh = start + max(2, data["interval"] - 2)
+        gateway_task_stale = False
         context_at = start
 
         def event(kind, detail):
@@ -307,6 +322,10 @@ class Monitor:
                         break
                 if gap(now, last, wall, last_wall, data["passive_interval"]):
                     before = None
+                    latest_counters = unavailable_query("counters", "not_measured")
+                    gateway_data = unavailable_query("gateways", "not_measured")
+                    gateway_refresh = now
+                    gateway_task_stale = gateway_task is not None
                     passive_at, active_at = now, now + min(5, data["interval"])
                     if self.active:
                         sample_cancel_reason = "时间中断，探针未纳入连续失败"
@@ -321,14 +340,21 @@ class Monitor:
                     break
                 if gateway_task and gateway_task.done():
                     try:
-                        gateway = next((addr for row in gateway_task.result()["rows"] for addr in row["gateways"]
-                                        if "." in addr), None)
+                        reading = gateway_task.result()
+                        if not gateway_task_stale:
+                            gateway_data = reading
                     except (ValueError, OSError):
-                        pass
+                        gateway_data = unavailable_query("gateways", "failed")
                     gateway_task = None
+                if gateway_task is None and now >= gateway_refresh and not budget_seen:
+                    gateway_refresh = now + data["interval"]
+                    gateway_data = unavailable_query("gateways", "not_measured")
+                    gateway_task_stale = False
+                    gateway_task = background(query_windows, "gateways", port, ProcessGroup(), seconds=1.0)
                 if passive and passive.done():
                     current = passive.result()
                     passive = None
+                    latest_counters = current if not passive_late else unavailable_query("counters", "not_measured")
                     if passive_late:
                         before = None
                     elif current["status"] == "ok":
@@ -342,6 +368,7 @@ class Monitor:
                     passive_late = False
                 if passive and now - passive_started > START_SECONDS and not passive_late:
                     passive_late = True
+                    latest_counters = unavailable_query("counters", "timeout")
                     before = None
                     point("passive", {"status": "not_measured", "reason": "网卡读取超出截止。"})
                 if now >= passive_at:
@@ -377,6 +404,7 @@ class Monitor:
                 if now >= active_at and active is None:
                     active_at = now + data["interval"]
                     if not budget_seen:
+                        gateway = select_gateway(gateway_data, latest_counters)
                         with self.gate:
                             self.active = ProcessGroup(now + TARGET.seconds)
                             active = background(self.active_probe, port, self.active, gateway)
@@ -419,7 +447,9 @@ def render_report(data):
     fields = (
         ("开始时间", selected["started_utc"]),
         ("结束时间", selected.get("ended_utc") or "仍在监测"),
-        ("结束状态", selected["status"]), ("实际探针方式", "显式 SOCKS5"),
+        ("结束状态", {"running": "进行中", "stopped": "已停止", "complete": "完成",
+                       "context_changed": "环境变化后停止", "interrupted": "已中断"}.get(selected["status"], "未知")),
+        ("实际探针方式", "显式 SOCKS5"),
         ("应用探针载荷", display_bytes(summary.get("used"))),
         ("接收字节", display_bytes(summary.get("rx_bytes"))),
         ("发送字节", display_bytes(summary.get("tx_bytes"))),
@@ -428,19 +458,28 @@ def render_report(data):
     )
     choices = "".join(f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>" for label, value in fields)
     rows = "".join("<tr>" + "".join(f"<td>{escape(str(value))}</td>" for value in (
-        slot["utc"], slot["kind"], slot["status"], display_number(slot.get("rx_mbps"), "Mbps"),
+        slot["utc"], {"active": "轻量 HTTPS", "passive": "网卡"}.get(slot["kind"], "未知"),
+        status_text(slot["status"]), display_number(slot.get("rx_mbps"), "Mbps"),
         display_number(slot.get("tx_mbps"), "Mbps"), display_number(slot.get("ttfb_ms"), "ms"),
         display_number(slot.get("total_ms"), "ms"), display_number(slot.get("rtt_ms"), "ms"),
-        display_bytes(slot.get("actual_bytes")))) + "</tr>" for slot in data["points"])
+        display_bytes(slot.get("actual_bytes")), slot.get("failure_stage_label") or "未记录",
+        status_text(slot.get("gateway_status", "not_measured")),
+        gateway_reason_text((slot.get("gateway_selection") or {}).get("reason"))
+        if slot.get("gateway_selection") else "未记录")) + "</tr>" for slot in data["points"])
     events = "".join(f"<li>{escape(item['utc'])} {escape(item['detail'])}</li>" for item in data["events"])
     return ("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>NetLab 监测报告</title>"
-            "<style>body{max-width:80rem;margin:2rem auto;padding:1rem;font:16px system-ui}td,th{padding:.4rem;"
-            "border-bottom:1px solid #ccc;text-align:left}dl{display:grid;grid-template-columns:12em 1fr}"
-            "dd{margin:0}table{border-collapse:collapse}</style>"
+            "<meta name='viewport' content='width=device-width, initial-scale=1'><style>"
+            "body{max-width:74rem;margin:24px auto;padding:16px;font:16px/1.5 system-ui,sans-serif;color:#17303b}"
+            "h1{font-size:28px}h2{font-size:20px;margin:24px 0 8px}td,th{padding:8px;font-size:15px;"
+            "border-bottom:1px solid #d3e1e2;text-align:left;min-width:5em}th{background:#eaf1f1}"
+            "dl{display:grid;grid-template-columns:minmax(9em,12em) minmax(0,1fr);gap:8px 16px}"
+            "dd{margin:0}table{border-collapse:collapse}.scroll{overflow-x:auto}"
+            "@media(max-width:480px){dl{grid-template-columns:1fr}}</style>"
             f"<h1>NetLab 监测报告</h1><h2>{escape(heading)}</h2><dl>{choices}</dl>"
             f"<p>{escape(summary.get('comparison', '尚无对照样本。'))}</p>"
             "<p>网卡显示本机全部流量。代理轻量 HTTPS 使用 Cloudflare 16 KiB 目标。"
             "未采样的间隔留空。请求失败率只针对探针，线路容量、业务丢包和根因未测。</p>"
-            f"<h2>事件</h2><ul>{events}</ul><h2>最近可显示样本</h2><table><thead><tr>"
+            f"<h2>事件</h2><ul>{events}</ul><h2>最近可显示样本</h2><div class='scroll'><table><thead><tr>"
             "<th>UTC</th><th>类型</th><th>结果</th><th>接收</th><th>发送</th><th>首字节</th><th>总耗时</th>"
-            f"<th>网关 RTT</th><th>探针实收</th></tr></thead><tbody>{rows}</tbody></table></html>")
+            f"<th>网关 RTT</th><th>探针实收</th><th>失败阶段</th><th>网关结果</th><th>网关依据</th>"
+            f"</tr></thead><tbody>{rows}</tbody></table></div></html>")

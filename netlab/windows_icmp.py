@@ -13,10 +13,11 @@ def classify_reply(count, buffer, last_error):
     else:
         status, measured_ms = last_error, None
     if count and status == 0:
-        return {"status": "ok", "rtt_ms": measured_ms, "icmp_code": 0}
+        return {"status": "ok", "rtt_ms": measured_ms, "icmp_code": 0, "icmp_evidence": "echo_reply"}
     if status == 11010:  # IP_REQ_TIMED_OUT
-        return {"status": "no_reply", "icmp_code": status}
-    return {"status": "failed", "icmp_code": status, "error": f"IP Helper {status}"}
+        return {"status": "no_reply", "icmp_code": status, "icmp_evidence": "no_reply"}
+    return {"status": "failed", "icmp_code": status, "error": f"IP Helper {status}",
+            "icmp_evidence": "icmp_error_reply" if count else "api_error"}
 
 
 def echo_ipv4(address, timeout_ms=800):
@@ -34,9 +35,10 @@ def echo_ipv4(address, timeout_ms=800):
         data = c.create_string_buffer(b"NetLab")
         handle = open_handle()
     except (AttributeError, OSError) as error:
-        return {"status": "unavailable", "error": type(error).__name__}
+        return {"status": "unavailable", "error": type(error).__name__, "icmp_evidence": "api_error"}
     if handle is None or handle == c.c_void_p(-1).value:
-        return {"status": "unavailable", "error": f"IP Helper {c.get_last_error()}"}
+        code = c.get_last_error()
+        return {"status": "unavailable", "error": f"IP Helper {code}", "icmp_code": code, "icmp_evidence": "api_error"}
     try:
         c.set_last_error(0)
         count = send(handle, int.from_bytes(ip.packed, "little"), data, len(data) - 1,

@@ -18,6 +18,7 @@ U8, U16, U32, U64 = c.c_uint8, c.c_uint16, c.c_uint32, c.c_uint64
 PVOID = c.c_void_p
 UP = 1
 SOFTWARE_LOOPBACK = 24
+INDIRECT_ROUTE = 4  # MIB_IPROUTE_TYPE_INDIRECT
 
 
 class Guid(c.Structure):
@@ -83,6 +84,17 @@ class TcpTable(c.Structure):
     _fields_ = [("count", U32), ("rows", TcpRow * 1)]
 
 
+class IpForwardRow(c.Structure):
+    # Windows SDK MIB_IPFORWARDROW, including all five metric DWORDs.
+    _fields_ = [("destination", U32), ("mask", U32), ("policy", U32), ("next_hop", U32),
+                ("index", U32), ("type", U32), ("protocol", U32), ("age", U32),
+                ("next_hop_as", U32), ("metrics", U32 * 5)]
+
+
+class IpForwardTable(c.Structure):
+    _fields_ = [("count", U32), ("rows", IpForwardRow * 1)]
+
+
 class NativeError(Exception):
     def __init__(self, code):
         super().__init__(code)
@@ -138,6 +150,41 @@ def socket_address(address):
     return str(ipaddress.IPv6Address(raw[8:24])) + (f"%{scope}" if scope else "")
 
 
+def ipv4_default_routes(api):
+    result = {"status": "ok", "method": "GetIpForwardTable/IPv4", "rows": []}
+    try:
+        get = function(api, "GetIpForwardTable", [PVOID, c.POINTER(U32), c.c_int])
+        size = U32(16_384)
+        code = 122  # ERROR_INSUFFICIENT_BUFFER
+        for _ in range(3):
+            if not 0 < size.value <= 4 * 1024 * 1024:
+                break
+            buffer = c.create_string_buffer(size.value)
+            code = get(buffer, c.byref(size), False)
+            if code != 122:
+                break
+        if code == 232:  # ERROR_NO_DATA
+            return result
+        if code:
+            return {**result, "status": "failed", "reason": "ip_helper_error", "system_code": code}
+        table_bytes = min(c.sizeof(buffer), size.value)
+        offset = IpForwardTable.rows.offset
+        if table_bytes < offset:
+            raise ValueError("invalid route table header")
+        count = U32.from_buffer(buffer).value
+        if offset + count * c.sizeof(IpForwardRow) > table_bytes:
+            raise ValueError("invalid route table size")
+        rows = (IpForwardRow * count).from_buffer(buffer, offset)
+        # Default destinations have a /0 prefix. Indirect routes have an explicit next hop.
+        result["rows"] = [{"index": row.index, "address": socket.inet_ntoa(row.next_hop.to_bytes(4, "little"))}
+                          for row in rows if row.destination == row.mask == 0 and row.type == INDIRECT_ROUTE
+                          and row.index and row.next_hop]
+        return result
+    except (OSError, AttributeError, ValueError) as error:
+        return {**result, "status": "unavailable", "reason": type(error).__name__,
+                "system_code": getattr(error, "winerror", None)}
+
+
 def gateways(api, _port, mark=None):
     get = function(api, "GetAdaptersAddresses", [U32, U32, PVOID, PVOID, c.POINTER(U32)])
     size = U32(15_000)
@@ -152,10 +199,11 @@ def gateways(api, _port, mark=None):
         code = get(socket.AF_UNSPEC, 0x80 | 0x0F, None, buffer, c.byref(size))
         if code != 111:
             break
+    routes = ipv4_default_routes(api) if code in (0, 232) else None
     if mark:
         mark("api_end")
     if code == 232:  # ERROR_NO_DATA
-        return {"rows": []}
+        return {"rows": [], "routes": routes}
     if code:
         raise NativeError(code)
     pointer = c.cast(buffer, c.POINTER(Adapter))
@@ -175,7 +223,7 @@ def gateways(api, _port, mark=None):
                 name = (row.name or b"").decode("ascii", errors="replace").strip("{}").lower()
                 result.append({"id": name, "index": row.index or row.ipv6_index, "gateways": addresses})
         pointer = row.next
-    return {"rows": result}
+    return {"rows": result, "routes": routes}
 
 
 def owners(api, port, mark=None):

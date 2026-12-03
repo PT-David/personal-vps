@@ -14,8 +14,8 @@ TRANSPORTS = {
     "raw_tcp": ("RAW / TCP", "tcp"),
     "ws_tcp": ("WebSocket / TCP", "tcp"),
     "xhttp_tcp": ("XHTTP / TCP", "tcp"),
-    "xhttp_quic": ("XHTTP / QUIC / UDP", "quic"),
-    "quic_udp": ("QUIC / UDP", "quic"),
+    "xhttp_quic": ("XHTTP（QUIC 基于 UDP）", "quic"),
+    "quic_udp": ("QUIC（基于 UDP）", "quic"),
     "tcp_tls": ("TCP / TLS", "tcp"),
     "udp": ("UDP", "udp"),
 }
@@ -23,7 +23,7 @@ PROTOCOLS = {
     "vless": Protocol("VLESS", ("vless",), ("unknown", "raw_tcp", "ws_tcp", "xhttp_tcp", "xhttp_quic")),
     "hysteria2": Protocol("Hysteria 2（HY2）", ("hy2", "hysteria2"), ("quic_udp",)),
     "anytls": Protocol("AnyTLS", ("anytls",), ("unknown", "tcp_tls", "raw_tcp")),
-    "other": Protocol("其他／未知", ("other",), tuple(TRANSPORTS)),
+    "other": Protocol("其他或未知", ("other",), tuple(TRANSPORTS)),
 }
 
 

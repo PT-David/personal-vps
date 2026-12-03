@@ -138,15 +138,18 @@ def curl_diagnostics(executable, processes):
 def socket_probe(key, host, port, seconds=1):
     started = utc_now()
     clock = time.monotonic()
+    error_data = {}
     try:
         with socket.create_connection((host, port), timeout=seconds):
             status = "ok"
     except TimeoutError:
         status = "timeout"
-    except OSError:
+        error_data = {"error": "deadline"}
+    except OSError as error:
         status = "socks_unavailable" if key == "socks_port" else "failed"
+        error_data = {"error": type(error).__name__, "system_code": getattr(error, "winerror", None) or error.errno}
     return {"target": key, "status": status, "utc": started, "wall_s": time.monotonic() - clock,
-            "method": "local TCP" if key == "socks_port" else "TCP"}
+            "method": "local TCP" if key == "socks_port" else "TCP", **error_data}
 
 
 def icmp_probe(key, address, processes):

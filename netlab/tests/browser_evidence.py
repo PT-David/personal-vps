@@ -84,9 +84,30 @@ def run_checks(output, folder, fixture):
                 page.get_by_role("link", name="打开本次报告").click()
             expect(popup.value.get_by_role("heading", name="VPS NetLab 快测")).to_be_visible()
             popup.value.close()
-            evidence = page.locator("summary").filter(has_text="限量下载 · 4 MB · 具体证据").first
+            evidence = page.locator("summary").filter(has_text="限量下载（4 MB）请求证据").first
             evidence.click()
             expect(evidence.locator("..").get_by_text("HTTP 响应码")).to_be_visible()
+            expect(evidence.locator("..").get_by_role("cell", name="SOCKS5 CONNECT", exact=True)).to_be_visible()
+            completed = store.history({"profile": profile["id"]}, limit=1)[0]
+            assert completed["details"]["modules"]["https"] == "complete"
+            assert completed["application_bytes"] >= 4_000_000
+            page.get_by_role("link", name="概览").click()
+            page.locator("#current-tun").select_option("on")
+            page.get_by_role("button", name="保存当前网络").click()
+            expect(page.get_by_text("当前网络设置已保存。")).to_be_visible()
+            fixture.server.scenario = "incomplete_download"
+            try:
+                page.get_by_role("button", name="立即快测").click()
+                expect(page.get_by_text("部分速率", exact=True).first).to_be_visible(timeout=18000)
+                expect(page.get_by_role("cell", name="接收响应载荷", exact=True).first).to_be_visible()
+                page.screenshot(path=output / "05-partial-1280x720.png")
+                partial = store.history({"profile": profile["id"]}, limit=1)[0]
+                assert partial["details"]["environment"]["tun"] == "on"
+                assert partial["details"]["modules"]["https"] == "partial"
+                outcome = next(s for s in store.samples(partial["id"]) if s["target"] == "https_download")
+                assert outcome["failure_stage"] == "payload" and outcome["actual_bytes"] == 8192
+            finally:
+                fixture.server.scenario = ""
             page.get_by_role("link", name="历史与报告").click()
             page.get_by_role("button", name="应用筛选").click()
             page.get_by_role("button", name="查看详情").first.click()
@@ -99,6 +120,12 @@ def run_checks(output, folder, fixture):
             page.get_by_label("搜索字段").fill("带宽")
             page.screenshot(path=output / "02-profile-1280x720.png")
             page.get_by_role("button", name="复制为变体").click()
+            expect(page.locator("#copy-vps-same")).to_be_checked()
+            page.locator("#copy-vps-other").check()
+            page.get_by_role("button", name="预览差异").click()
+            expect(page.get_by_role("heading", name="VPS 字段与授权")).to_be_visible()
+            expect(page.get_by_text("新 VPS 使用独立身份。", exact=False)).to_be_visible()
+            page.locator("#dialog-close").click()
             page.get_by_role("button", name="取消编辑").click()
             page.get_by_role("button", name="复制为变体").click()
             page.locator("#edit-name").fill("可以删除的演示档案")
@@ -115,7 +142,14 @@ def run_checks(output, folder, fixture):
             page.get_by_label("新目录名称").fill("演示独立恢复")
             page.get_by_role("button", name="确认恢复").click()
             expect(page.get_by_text("备份已恢复到独立目录", exact=False)).to_be_visible()
+            page.get_by_role("link", name="使用指南").click()
+            expect(page.get_by_role("heading", name="使用指南", exact=True)).to_be_visible()
+            page.screenshot(path=output / "06-guide-1280x720.png")
             page.set_viewport_size({"width": 800, "height": 720})
+            for view in ("概览", "即时检测", "监测", "档案", "历史与报告", "设置", "使用指南"):
+                page.get_by_role("link", name=view, exact=True).first.click()
+                expect(page.get_by_role("heading", name=view, exact=True).first).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
             page.get_by_role("link", name="概览").click()
             expect(page.get_by_role("heading", name="概览")).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
@@ -147,11 +181,26 @@ def run_checks(output, folder, fixture):
                 page.get_by_role("link", name="打开离线报告").click()
             expect(monitor_report.value.get_by_role("heading", name="NetLab 监测报告")).to_be_visible()
             monitor_report.value.close()
+            # Model 125% browser zoom on a 1280×720 viewport by giving Edge 1024×576
+            # CSS pixels and using 1.25 device pixels per CSS pixel.
+            zoomed = browser.new_page(viewport={"width": 1024, "height": 576}, device_scale_factor=1.25, locale="zh-CN")
+            try:
+                zoomed.context.route("**/*", local_only)
+                zoomed.goto(f"{origin}/#key={instance['key']}")
+                expect(zoomed.get_by_text("本机服务已连接")).to_be_visible()
+                for name in ("概览", "即时检测", "监测", "档案", "历史与报告", "设置", "使用指南"):
+                    zoomed.get_by_role("link", name=name, exact=True).first.click()
+                    expect(zoomed.get_by_role("heading", name=name, exact=True).first).to_be_visible()
+                    assert zoomed.evaluate("document.documentElement.scrollWidth <= innerWidth && devicePixelRatio === 1.25"), name
+                    assert zoomed.evaluate("parseFloat(getComputedStyle(document.body).fontSize) >= 16")
+                zoomed.screenshot(path=output / "07-guide-125pct-1280x720.png")
+                zoomed.get_by_role("link", name="档案", exact=True).first.click()
+                zoomed.screenshot(path=output / "08-profile-125pct-1280x720.png")
+            finally:
+                zoomed.close()
             assert not non_local, non_local
-            latest = store.history({"profile": profile["id"]}, limit=1)[0]
-            assert latest["details"]["modules"]["https"] == "complete"
-            assert latest["application_bytes"] >= 4_000_000
-            print("Extracted local package: one instance, Chromium dashboard, quick, report, history, export and backup")
+            print("Extracted dashboard: normal and partial SOCKS/TLS, profile/backup/history, guide and native monitoring")
+            print("Layout: all 7 views at 800px and at 1024 CSS px rendered at 1.25 DPR (1280 px)")
         finally:
             if page.evaluate("sessionStorage.getItem('netlab-csrf')"):
                 page.evaluate("""() => fetch('/api/shutdown', {

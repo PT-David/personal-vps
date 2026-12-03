@@ -24,7 +24,7 @@ FILES = {
         "windows_native.py", "windows_metrics.py", "local_check.py", "backup.py", "history.py", "data_menu.py", "windows_icmp.py",
         "terminal.py", "profile_ui.py", "session_ui.py", "diagnostics.py", "analysis_ui.py", "share_export.py",
         "run_context.py", "profile_delete.py", "environment_ui.py", "version.py",
-        "quick_summary.py", "profile_service.py", "local_lock.py", "app_service.py", "web_server.py", "monitor.py",
+        "quick_summary.py", "profile_service.py", "local_lock.py", "app_service.py", "web_server.py", "monitor.py", "gateway.py",
     )},
 }
 

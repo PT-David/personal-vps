@@ -94,7 +94,7 @@ def apply_fields(config, updates):
     for field, raw in updates.items():
         if field not in {"protocol", "entry_allowed"}:
             result[field] = validate_field(field, raw, result)
-    if any(result.get(key) != config.get(key) for key in ("entry", "entry_port")):
+    if any(result.get(key) != config.get(key) for key in ("protocol", "entry", "entry_port")):
         result["entry_allowed"] = False
     if "entry_allowed" in updates:
         result["entry_allowed"] = validate_field("entry_allowed", updates["entry_allowed"], result)

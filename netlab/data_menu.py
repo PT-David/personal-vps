@@ -84,6 +84,8 @@ def sample_detail(ui, sample):
                    ("代理入口方式", ENTRY_METHOD if "SOCKS5" in (sample.get("method") or "") else "未知")))
     family_label = "出口观察 IP 版本" if sample["target"] == "exit_trace" else "目标 IP 版本"
     ui.field(family_label, sample.get("family") or "未知")
+    if sample.get("failure_stage_label"):
+        ui.field("未完成阶段", sample["failure_stage_label"])
     if sample.get("error"):
         ui.field("原因", sample["error"])
     if ui.menu({"e": "原始证据", "0": "返回"}, compact=True) == "e":

@@ -7,7 +7,9 @@ from threading import Event, Lock, Thread
 from uuid import uuid4
 
 from backup import create_backup, restore_backup
-from diagnostics import THRESHOLDS, read_analysis
+from diagnostics import REASON, THRESHOLDS, read_analysis
+from https_probe import STAGE_LABELS
+from report import gateway_reason_text, icmp_result_text
 from history import download_sample
 from local_check import local_check
 from local_lock import Busy, FileLease
@@ -60,14 +62,19 @@ def fields_catalog():
 
 def public_profile(profile):
     return {**profile, "settings": {key: value for key, value in profile["settings"].items() if key in EDITABLE},
-            "parameter_id": parameter_id(profile["settings"])}
+            "parameter_id": parameter_id(profile["settings"]), "device_id": profile["settings"].get("device_id")}
 
 
 def public_sample(sample):
     keys = ("target", "status", "sample_id", "utc", "http", "error", "socks_handshake", "expected_bytes",
             "actual_bytes", "ttfb_s", "total_s", "wall_s", "rtt_ms", "mbps", "icmp_code", "method",
-            "family", "country", "edge")
+            "family", "country", "edge", "system_code", "failure_stage", "failure_stage_label", "icmp_evidence")
     public = {key: sample[key] for key in keys if key in sample}
+    if sample["target"] == "gateway_icmp":
+        public["icmp_result_label"] = icmp_result_text(sample)
+    if sample.get("stages"):
+        public["stages"] = [{key: stage[key] for key in ("key", "label", "status", "elapsed_ms", "code", "error")
+                             if key in stage} for stage in sample["stages"] if stage.get("key") in STAGE_LABELS]
     from quick_summary import HTTPS_KEYS
     from probes import QUICK_DOWNLOAD, QUICK_LIGHT
     targets = {item.key: item.url for item in (*QUICK_LIGHT, QUICK_DOWNLOAD)}
@@ -169,7 +176,7 @@ class Services:
             require_flag(payload, "confirm_entry", "请明确确认此入口的探测授权。")
         changed = apply_fields(config, updates)
         if changed.get("entry_allowed") and any(changed.get(field) != original.get(field)
-                                                for field in ("entry", "entry_port")):
+                                                for field in ("protocol", "entry", "entry_port")):
             require_flag(payload, "confirm_entry", "请重新确认更换后入口的探测授权。")
         changed = node_snapshot(changed, original)
         saved = self.store.save_profile(changed, previous if operation == "edit" else None,
@@ -237,8 +244,25 @@ class Services:
         samples = self.store.samples(identifier)
         reference = read_analysis(self.store, run, samples)
         details = {**run["details"], "diagnostic": reference}
+        gateway = details.get("gateway_selection")
+        if gateway:
+            gateway = {**gateway, "reason_label": gateway_reason_text(gateway.get("reason")),
+                       "candidates": [{**candidate, "reason_label": gateway_reason_text(candidate.get("reason"))}
+                                      for candidate in gateway.get("candidates", [])]}
+        usage = details.get("interface_usage") or {}
+        interfaces = [{"name": row.get("name"), "scope": row.get("scope"), "rx": row.get("rx"), "tx": row.get("tx"),
+                       "rx_mbps": row.get("rx_mbps"), "tx_mbps": row.get("tx_mbps"), "reason": row.get("reason")}
+                      for row in usage.get("rows", [])]
+        basis = {key: reference[key] for key in ("mode", "historical", "retention_percent", "minimum_samples",
+                                                "confidence", "current_reason")}
+        basis["current_reason_label"] = REASON[reference["current_reason"]]
+        basis["reference_samples"] = [{"start_utc": row["start_utc"], "reason": row["reason"],
+                                       "reason_label": REASON[row["reason"]], "included": row["included"]}
+                                      for row in reference["reference_samples"]]
         return {"run": self.run_card(run), "samples": [public_sample(row) for row in samples],
-                "reference": {key: reference[key] for key in ("mode", "historical", "retention_percent", "minimum_samples")},
+                "reference": basis, "gateway_selection": gateway,
+                "interface_usage": {"status": usage.get("status"), "seconds": usage.get("seconds"), "rows": interfaces},
+                "socks_owners": [pid for pid in details.get("socks_owners", []) if type(pid) is int],
                 "summary": quick_summary(run, details, samples, run["status"], started=run["start_utc"])}
 
     def state(self):

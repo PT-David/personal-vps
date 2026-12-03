@@ -164,11 +164,13 @@ def result_screen(ui, profile, result, notice):
         # Keep useful actions in the viewport. The complete summary remains under Details.
         essential = [("应用下载", overview["应用下载"]), ("首字节响应", overview["首字节响应"]),
                      ("本地网关 RTT", overview["本地网关 RTT"]),
-                     ("代理与 HTTPS", f"TCP {sections['local']['代理 TCP 端口']} / HTTPS {overview['HTTPS 检测']}")]
+                     ("代理 TCP", sections["local"]["代理 TCP 端口"]), ("HTTPS 检测", overview["HTTPS 检测"])]
+        if summary["facts"].get("download_failure_stage"):
+            essential.append(("下载失败阶段", summary["facts"]["download_failure_stage"]))
         optional = [
-            ("历史性能参考", history), ("声明线路", f"{overview['声明线路']} / {overview['代理协议']}"),
-            ("检测时间", f"{overview['检测时间']} / {overview['整次耗时']}"),
-            ("接入环境", f"{overview['接入网络']} / TUN {overview['TUN 声明']}"),
+            ("历史性能参考", history), ("声明线路", overview["声明线路"]), ("代理协议", overview["代理协议"]),
+            ("检测时间", overview["检测时间"]), ("整次耗时", overview["整次耗时"]),
+            ("接入网络", overview["接入网络"]), ("TUN 声明", overview["TUN 声明"]),
             ("本地代理", overview["本地代理"]),
         ]
         scope = "单次快测反映该时刻。高峰表现需持续观察。"

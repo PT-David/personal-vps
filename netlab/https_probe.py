@@ -14,6 +14,43 @@ from probes import skipped
 
 # The bounded HTTP reader may prefetch at most one block of socket data.
 READ_BLOCK = 8192
+STAGE_LABELS = {
+    "local_tcp": "本地 TCP 连接", "socks_handshake": "SOCKS5 握手", "socks_connect": "SOCKS5 CONNECT",
+    "tls": "TLS 握手", "request": "发送 HTTPS 请求", "first_byte": "等待首字节",
+    "headers": "读取 HTTP 响应头", "payload": "接收响应载荷", "finish": "检查响应完整性",
+}
+
+
+def stage_label(key):
+    return STAGE_LABELS.get(key, "阶段未记录")
+
+
+class Stages:
+    def __init__(self, started):
+        self.rows = {key: {"key": key, "label": label, "status": "not_measured", "elapsed_ms": None}
+                     for key, label in STAGE_LABELS.items()}
+        self.key = "local_tcp"
+        self.started = started
+
+    def finish(self, status="ok", *, code=None, error=None, now=None):
+        elapsed = (time.monotonic() if now is None else now) - self.started
+        self.rows[self.key].update(status=status, elapsed_ms=round(max(0, elapsed) * 1000, 3))
+        if code is not None:
+            self.rows[self.key]["code"] = code
+        if error:
+            self.rows[self.key]["error"] = error
+
+    def advance(self, key, status="ok", *, code=None, error=None, now=None):
+        moment = time.monotonic() if now is None else now
+        self.finish(status, code=code, error=error, now=moment)
+        self.key, self.started = key, moment
+
+
+def error_code(error):
+    for field in ("verify_code", "winerror", "errno"):
+        if type(number := getattr(error, field, None)) is int:
+            return number
+    return None
 
 
 class Cancelled(Exception):
@@ -21,7 +58,10 @@ class Cancelled(Exception):
 
 
 class SocksError(OSError):
-    pass
+    def __init__(self, reason, code=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.reply_code = code
 
 
 class Deadline:
@@ -53,7 +93,7 @@ def receive(stream, size, deadline):
     while len(data) < size:
         segment = deadline.io(stream, stream.recv, size - len(data))
         if not segment:
-            raise SocksError("SOCKS closed before sending its reply")
+            raise SocksError("socks_reply_eof")
         data.extend(segment)
     return data
 
@@ -67,24 +107,32 @@ def send(stream, data, deadline):
         pending = pending[sent:]
 
 
-def connect_socks(stream, host, port, deadline):
+def connect_socks(stream, host, port, deadline, stages):
     send(stream, b"\x05\x01\x00", deadline)
-    if receive(stream, 2, deadline) != b"\x05\x00":
-        raise SocksError("SOCKS listener rejected unauthenticated SOCKS5")
+    version, method = receive(stream, 2, deadline)
+    if version != 5 or method != 0:
+        raise SocksError("socks_method_rejected" if version == 5 else "socks_invalid_version",
+                         method if version == 5 else version)
+    stages.advance("socks_connect", code=method)
     encoded = host.encode("idna")
     send(stream, b"\x05\x01\x00\x03" + bytes([len(encoded)]) + encoded + port.to_bytes(2, "big"), deadline)
     version, status, _, kind = receive(stream, 4, deadline)
-    if version != 5 or status != 0 or kind not in (1, 3, 4):
-        raise SocksError("SOCKS CONNECT was rejected")
+    if version != 5 or kind not in (1, 3, 4):
+        raise SocksError("socks_invalid_connect_reply", status)
+    if status:
+        raise SocksError("socks_connect_rejected", status)
+    stages.rows["socks_connect"]["code"] = status
     size = receive(stream, 1, deadline)[0] if kind == 3 else {1: 4, 4: 16}[kind]
     receive(stream, size + 2, deadline)
+    stages.advance("tls", code=status)
 
 
 class ResponseSocket(io.RawIOBase):
-    def __init__(self, tls, deadline):
+    def __init__(self, tls, deadline, stages):
         super().__init__()
         self.tls = tls
         self.deadline = deadline
+        self.stages = stages
         self.first_byte = None
 
     def readable(self):
@@ -94,6 +142,7 @@ class ResponseSocket(io.RawIOBase):
         count = self.deadline.io(self.tls, self.tls.recv_into, buffer)
         if count and self.first_byte is None:
             self.first_byte = time.monotonic()
+            self.stages.advance("headers", now=self.first_byte)
         return count
 
     def makefile(self, mode):
@@ -113,6 +162,7 @@ def transfer(socks_port, target, processes, *, context=None):
                "User-Agent: VPS-NetLab\r\nConnection: close\r\n\r\n").encode("ascii")
     started = time.monotonic()
     deadline = Deadline(processes, target.seconds)
+    stages = Stages(started)
     sample = skipped(target, "not_measured")
     received = 0
     http_status = None
@@ -120,15 +170,19 @@ def transfer(socks_port, target, processes, *, context=None):
     reader = None
     trace = bytearray()
     reason = None
+    failure_stage = None
     valid = False
     try:
         with socket.create_connection(("127.0.0.1", socks_port), timeout=min(2, deadline.remaining())) as proxy:
-            connect_socks(proxy, host, port, deadline)
+            stages.advance("socks_handshake")
+            connect_socks(proxy, host, port, deadline, stages)
             sample["socks_handshake"] = "ok"
             with context.wrap_socket(proxy, server_hostname=host, do_handshake_on_connect=False) as tls:
                 deadline.io(tls, tls.do_handshake)
+                stages.advance("request")
                 send(tls, request, deadline)
-                reader = ResponseSocket(tls, deadline)
+                stages.advance("first_byte")
+                reader = ResponseSocket(tls, deadline, stages)
                 with closing(http.client.HTTPResponse(reader)) as response:
                     response.begin()
                     http_status = response.status
@@ -137,6 +191,8 @@ def transfer(socks_port, target, processes, *, context=None):
                     content_type = response.getheader("Content-Type", "").partition(";")[0].strip().lower()
                     valid = (http_status == 200 and response.getheader("Content-Encoding", "identity").lower() == "identity"
                              and content_type not in {"text/html", "application/xhtml+xml"})
+                    stages.advance("payload", "ok" if valid else "invalid_response", code=http_status,
+                                   error=None if valid else "http_response_unexpected")
                     while received < target.limit:
                         chunk = response.read1(min(READ_BLOCK, target.limit - received))
                         if not chunk:
@@ -146,24 +202,41 @@ def transfer(socks_port, target, processes, *, context=None):
                             trace.extend(chunk)
                     complete = response.length in (0, None)
         if received == target.limit:
-            status = "budget_limit"
+            status, reason = "budget_limit", "response_limit_reached"
         elif not valid:
-            status = "invalid_response"
+            status, reason, failure_stage = "invalid_response", "http_response_unexpected", "headers"
         elif complete and (target.expected is None and bool(received) or target.expected == received):
             status = "ok"
         else:
-            status = "partial" if received else "failed"
+            status, reason = ("partial" if received else "failed"), "response_incomplete"
+        stages.advance("finish", status if status in {"partial", "failed", "budget_limit"} else "ok",
+                       error=reason if status in {"partial", "failed", "budget_limit"} else None)
+        stages.finish("ok" if status == "ok" else status, error=reason)
+        if status in {"partial", "failed", "budget_limit"}:
+            failure_stage = "payload"
     except Cancelled:
-        status = "cancelled"
+        status, reason = "cancelled", "user_cancelled"
+        failure_stage = stages.key
+        stages.finish("cancelled", error=reason)
     except TimeoutError:
-        status = "timeout_partial" if received else "timeout"
-    except SocksError:
-        status = "socks_handshake_failed"
-    except ssl.SSLCertVerificationError:
-        status = "tls_verify_failed"
+        status, reason = ("timeout_partial" if received else "timeout"), "deadline"
+        failure_stage = stages.key
+        stages.finish("timeout", error=reason)
+    except SocksError as error:
+        status, reason = "socks_handshake_failed", error.reason
+        failure_stage = stages.key
+        stages.finish("failed", code=error.reply_code, error=reason)
+    except ssl.SSLCertVerificationError as error:
+        status, reason = "tls_verify_failed", "certificate_verification"
+        failure_stage = stages.key
+        stages.finish("failed", code=error_code(error), error=reason)
     except (OSError, http.client.HTTPException) as error:
-        status = "partial" if received else "failed"
-        reason = type(error).__name__
+        status, reason = ("partial" if received else "failed"), type(error).__name__
+        ssl_reason = getattr(error, "reason", None)
+        if isinstance(error, ssl.SSLError) and isinstance(ssl_reason, str) and re.fullmatch(r"[A-Z0-9_]+", ssl_reason):
+            reason = ssl_reason
+        failure_stage = stages.key
+        stages.finish("failed", code=error_code(error), error=reason)
 
     elapsed = time.monotonic() - started
     sample.update(status=status, actual_bytes=received, http=http_status, curl_exit=None,
@@ -178,6 +251,9 @@ def transfer(socks_port, target, processes, *, context=None):
             address = ipaddress.ip_address(fields.get("ip", ""))
         except ValueError:
             sample["status"] = "invalid_response"
+            sample["error"] = "trace_response_invalid"
+            failure_stage = "finish"
+            stages.finish("invalid_response", error=sample["error"])
             sample.pop("mbps", None)
         else:
             mapped = address.ipv4_mapped if address.version == 6 else None
@@ -185,4 +261,8 @@ def transfer(socks_port, target, processes, *, context=None):
             for field, key, pattern in (("loc", "country", "[A-Z]{2}"), ("colo", "edge", "[A-Z]{3}")):
                 if re.fullmatch(pattern, fields.get(field, "")):
                     sample[key] = fields[field]
+    # A stage timeline is local diagnostic evidence, independent of route verification.
+    sample["stages"] = list(stages.rows.values())
+    if failure_stage:
+        sample.update(failure_stage=failure_stage, failure_stage_label=stage_label(failure_stage))
     return sample

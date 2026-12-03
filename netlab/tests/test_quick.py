@@ -25,6 +25,13 @@ class FixtureHandler(socketserver.StreamRequestHandler):
         if not greeting:
             return  # Line availability check opens and closes without a SOCKS message.
         self.rfile.read(greeting[1])
+        scenario = getattr(self.server, "scenario", "")
+        if scenario == "handshake_rejected":
+            self.wfile.write(b"\x05\xff")
+            return
+        if scenario == "handshake_timeout":
+            self.request.recv(1)
+            return
         self.wfile.write(b"\x05\x00")
         version, command, _, address_type = self.rfile.read(4)
         if (version, command, address_type) != (5, 1, 3):
@@ -33,16 +40,31 @@ class FixtureHandler(socketserver.StreamRequestHandler):
         port = int.from_bytes(self.rfile.read(2), "big")
         if host != b"speed.cloudflare.com" or port != 443:
             return
+        if scenario == "connect_rejected":
+            self.wfile.write(b"\x05\x05\x00\x01")
+            return
         self.wfile.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+        if scenario == "tls_eof":
+            return
+        if scenario == "tls_timeout":
+            while self.request.recv(4096):
+                pass
+            return
         try:
             with self.server.context.wrap_socket(self.request, server_side=True) as tls, tls.makefile("rb") as request:
                 _, path, _ = request.readline().split()
                 while request.readline() not in (b"\r\n", b""):
                     pass
                 self.server.requests.append(path)
+                if scenario == "no_first_byte":
+                    tls.recv(1)
+                    return
                 head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
                 if path == b"/cdn-cgi/trace":
                     contents = b"ip=203.0.113.21\nloc=TW\ncolo=HKG\n"
+                elif scenario == "incomplete_download" and path == b"/__down?bytes=4000000":
+                    tls.sendall(head + b"Content-Length: 4000000\r\n\r\n" + b"x" * 8192)
+                    return
                 elif path.startswith(b"/__down?bytes="):
                     contents = b"x" * int(path.partition(b"=")[2])
                 elif path == b"/slow":
@@ -127,6 +149,64 @@ class HttpsTests(unittest.TestCase):
         sample = transfer(self.port, Target("bad", "https://speed.cloudflare.com/slow", 4, 8, 2),
                           ProcessGroup(), context=untrusted)
         self.assertEqual(sample["status"], "tls_verify_failed")
+
+    def test_records_protocol_phases_without_guessing_target_or_losing_partial_metrics(self):
+        from https_probe import STAGE_LABELS, transfer
+        from probes import ProcessGroup, Target
+
+        context = ssl.create_default_context(cafile=str(self.certificate))
+        values = [
+            ("handshake_rejected", "socks_handshake", "socks_handshake_failed", 255),
+            ("handshake_timeout", "socks_handshake", "timeout", None),
+            ("connect_rejected", "socks_connect", "socks_handshake_failed", 5),
+            ("tls_eof", "tls", "failed", None),
+            ("tls_timeout", "tls", "timeout", None),
+            ("no_first_byte", "first_byte", "timeout", None),
+        ]
+        try:
+            for scenario, expected_stage, status, code in values:
+                with self.subTest(scenario=scenario):
+                    self.server.scenario = scenario
+                    sample = transfer(self.port, Target("sample", "https://speed.cloudflare.com/partial", 4, 32, 0.65),
+                                      ProcessGroup(), context=context)
+                    self.assertEqual(sample["status"], status)
+                    self.assertEqual(sample["failure_stage"], expected_stage)
+                    self.assertEqual(sample["failure_stage_label"], STAGE_LABELS[expected_stage])
+                    rows = {stage["key"]: stage for stage in sample["stages"]}
+                    self.assertEqual(list(rows), list(STAGE_LABELS))
+                    self.assertEqual(rows["local_tcp"]["status"], "ok")
+                    self.assertIsNotNone(rows[expected_stage]["elapsed_ms"])
+                    self.assertIsNone(rows["payload"]["elapsed_ms"])
+                    if code is not None:
+                        self.assertEqual(rows[expected_stage]["code"], code)
+                    self.assertIsNone(sample["family"])
+            self.server.scenario = ""
+            for path, seconds, status, received in (("partial", 2, "partial", 2), ("slow", 0.3, "timeout_partial", 2)):
+                sample = transfer(self.port, Target("sample", f"https://speed.cloudflare.com/{path}", 4, 8, seconds),
+                                  ProcessGroup(), context=context)
+                self.assertEqual((sample["status"], sample["actual_bytes"], sample["failure_stage"]),
+                                 (status, received, "payload"))
+                self.assertGreater(sample["mbps"], 0)
+                self.assertIsNotNone(sample["ttfb_s"])
+            sample = transfer(self.port, Target("sample", "https://speed.cloudflare.com/__down?bytes=4", 4, 8, 2),
+                              ProcessGroup(), context=context)
+            self.assertEqual(sample["status"], "ok")
+            self.assertNotIn("failure_stage", sample)
+            self.assertEqual([stage["status"] for stage in sample["stages"]], ["ok"] * len(STAGE_LABELS))
+            group = ProcessGroup()
+            self.server.scenario = "no_first_byte"
+            timer = threading.Timer(0.45, group.stop)
+            timer.start()
+            try:
+                cancelled = transfer(self.port, Target("sample", "https://speed.cloudflare.com/partial", 4, 8, 3),
+                                     group, context=context)
+                self.assertEqual(cancelled["status"], "cancelled")
+                self.assertEqual(cancelled["failure_stage"], "first_byte")
+            finally:
+                timer.cancel()
+                timer.join()
+        finally:
+            self.server.scenario = ""
 
     def test_budget_skips_unreserved_requests_even_with_a_listening_proxy(self):
         import netlab

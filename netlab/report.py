@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from backup import report_path
 from diagnostics import render_analysis
-from history import display_bytes, display_number, display_ttfb, download_sample, partition_interfaces, render_observations
+from history import display_bytes, display_number, display_ttfb, download_sample, render_observations
 from run_context import effective_environment, tun_label
 from profiles import TRANSPORTS, protocol_label
 
@@ -44,6 +44,33 @@ REASONS = {
 }
 
 
+GATEWAY_REASONS = {
+    "verified_physical_default_route": "活动物理网卡的网关与 IPv4 默认路由一致",
+    "platform_not_applicable": "当前平台不支持 Windows 网关采样",
+    "gateway_query_unavailable": "本机网关列表未取得",
+    "interface_query_unavailable": "活动物理网卡未取得",
+    "route_query_unavailable": "IPv4 默认路由证据未取得",
+    "no_valid_ipv4_gateway": "未发现有效 IPv4 网关",
+    "no_physical_gateway": "未发现物理网卡的有效网关",
+    "interface_unverified": "无法核对候选属于活动物理网卡",
+    "default_route_unverified": "无法与 IPv4 默认路由核对",
+    "multiple_physical_default_routes": "多个物理默认路由，网关保持未知",
+    "non_physical_interface": "候选不在活动物理网卡上",
+}
+
+
+ICMP_EVIDENCE = {"echo_reply": "收到 ICMP 应答", "no_reply": "期限内未收到应答",
+                 "api_error": "Windows ICMP API 失败", "icmp_error_reply": "收到 ICMP 错误报文"}
+
+
+def icmp_result_text(sample):
+    return ICMP_EVIDENCE.get(sample.get("icmp_evidence"), status_text(sample.get("status", "not_measured")))
+
+
+def gateway_reason_text(reason):
+    return GATEWAY_REASONS.get(reason, "选择依据未记录")
+
+
 def reason_text(reason):
     return REASONS.get(reason, reason)
 
@@ -69,8 +96,10 @@ def summary_text(status, samples, details):
         return "运行已取消，已保存可用样本。"
     if any(s["status"] == "socks_unavailable" for s in samples):
         return "本地代理端口无法连接。请确认代理客户端已启动并核对端口。"
+    if any(s.get("failure_stage") == "socks_connect" for s in samples):
+        return "有请求未通过 SOCKS5 CONNECT。可查看代理应答码和其余请求的独立结果。"
     if any(s["status"] == "socks_handshake_failed" for s in samples):
-        return "本地端口可连接，SOCKS5 握手失败。请选择提供 SOCKS5 的 Mixed 或 SOCKS5 端口。"
+        return "本地端口可连接，有请求未通过 SOCKS5 握手。可核对端口类型和应答码。"
     if any(s["status"] == "tls_verify_failed" for s in samples):
         return "HTTPS 证书校验失败。请核对系统时间和受信任证书。"
     if any(s["status"] in {"timeout", "timeout_partial", "partial", "invalid_response", "failed", "budget_limit"}
@@ -97,10 +126,30 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
         return "<td>" + escape(str(value) if value is not None else "—") + "</td>"
 
     settings = profile["settings"]
-    download = next((s for s in samples if s["target"] == "https_download" and s["status"] == "ok"), {})
+    download = download_sample(samples)
+    gateway = next((s for s in samples if s["target"] == "gateway_icmp"), {})
+    selection = details.get("gateway_selection") or {}
+    chosen_interface = selection.get("interface") or {}
     trace = next((s for s in samples if s["target"] == "exit_trace" and s["status"] == "ok"), {})
     rows = []
+    sample_summary = []
+    request_evidence = []
     for sample in samples:
+        sample_summary.append("<tr>" + "".join(cell(value) for value in (
+            target_text(sample["target"]), status_text(sample["status"]),
+            sample.get("failure_stage_label") or ("无" if sample["status"] == "ok" else "未记录"),
+            display_bytes(sample.get("actual_bytes"), missing="未测" if sample.get("target_url") else "不适用"),
+            display_number(sample.get("total_s"), "秒", 3), display_ttfb(sample),
+            display_number(sample.get("mbps"), "Mbps"))) + "</tr>")
+        if stages := sample.get("stages"):
+            phase_rows = []
+            for stage in stages:
+                phase_rows.append("<tr>" + "".join(cell(value) for value in (
+                    stage["label"], status_text(stage["status"]), display_number(stage.get("elapsed_ms"), "ms", 3),
+                    stage.get("code"), stage.get("error"))) + "</tr>")
+            request_evidence.append(f"<details><summary>{escape(target_text(sample['target']))}各阶段</summary>"
+                "<div class='scroll'><table><thead><tr><th>阶段</th><th>结果</th><th>用时</th><th>应答或错误码</th>"
+                f"<th>原因</th></tr></thead><tbody>{''.join(phase_rows)}</tbody></table></div></details>")
         url = sample.get("target_url")
         domain = urlsplit(url).hostname if url else None
         family = sample.get("family") or "未知"
@@ -119,7 +168,6 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
     usage = details["interface_usage"]
     by_guid = {item["id"]: item["gateways"] for item in details["gateways"]}
     by_index = {item["index"]: item["gateways"] for item in details["gateways"] if item["index"]}
-    primary, folded = partition_interfaces(usage["rows"], by_guid, by_index)
 
     def interface_rows(adapters):
         rows = []
@@ -147,6 +195,36 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
     )
     runtime = details["runtime"]
     environment = effective_environment(current)
+    summary_fields = [
+        ("声明线路", settings["name"]), ("代理协议", protocol_label(settings)),
+        ("本地代理地址", f'127.0.0.1:{settings["port"]}'), ("检测方式", "显式 SOCKS5"),
+        ("接入网络", environment.get("network_name") or "未知"), ("TUN 声明", tun_label(environment.get("tun"))),
+        ("HTTPS 成功数", f"四项中成功{sum(sample['status'] == 'ok' for sample in samples if sample.get('target_url'))}项"),
+        ("限量下载", status_text(download.get("status", "not_measured"))),
+        ("下载失败阶段", download.get("failure_stage_label", "无" if download.get("status") == "ok" else "未记录")),
+        ("下载实收", display_bytes(download.get("actual_bytes"))),
+        ("下载实测速率" if download.get("status") == "ok" else "部分样本速率",
+         display_number(download.get("mbps"), "Mbps")),
+        ("下载首字节响应", display_ttfb(download)),
+        ("本地网关响应", display_number(gateway.get("rtt_ms"), "ms", 1,
+                                        missing=status_text(gateway.get("status", "not_measured")))),
+        ("整次耗时", display_number(details.get("elapsed_seconds"), "秒")),
+    ]
+    top = "".join(f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>" for label, value in summary_fields)
+    gateway_fields = [
+        ("选取依据", gateway_reason_text(selection.get("reason"))),
+        ("选中网卡", chosen_interface.get("name") or "未确定"),
+        ("目标 IPv4", selection.get("address") or "未确定"),
+        ("ICMP 结果", icmp_result_text(gateway)),
+        ("ICMP 系统码", gateway.get("icmp_code", "未取得")),
+    ]
+    gateway_metadata = "".join(f"<dt>{escape(label)}</dt><dd>{escape(str(value))}</dd>" for label, value in gateway_fields)
+    candidates = "".join("<tr>" + "".join(cell(value) for value in (
+        (row.get("interface") or {}).get("name"), row.get("address"), gateway_reason_text(row.get("reason"))))
+        + "</tr>" for row in selection.get("candidates", []))
+    candidate_table = ("<details><summary>本机网关候选</summary><div class='scroll'><table><thead><tr>"
+                       "<th>网卡</th><th>候选地址</th><th>选择依据</th></tr></thead><tbody>" + candidates
+                       + "</tbody></table></div></details>") if candidates else ""
     conditions = [
         ("运行 ID", run_id), ("工具版本", details["tool_version"]), ("HTTPS 实现", runtime["backend"]),
         ("Python", runtime["python"]), ("运行时架构", runtime["architecture"]), ("TLS", runtime["tls"]),
@@ -191,10 +269,14 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
     header = """<!doctype html><html lang="zh-Hans"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VPS NetLab 快测</title><style>
-body{font:16px system-ui,sans-serif;max-width:95rem;margin:auto;padding:1rem;color:#1f2937}
-dt{font-weight:600}dd{margin:0 0 .55rem}table{border-collapse:collapse;width:100%}
-td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf2f7}
-.scroll{overflow-x:auto}a{color:#2454a4}
+body{font:16px/1.5 system-ui,"Microsoft YaHei UI",sans-serif;max-width:74rem;margin:auto;padding:16px;color:#17303b;background:#f2f6f6}
+h1{font-size:28px;margin:16px 0}h2{font-size:20px;margin:0 0 8px}
+section{background:white;border:1px solid #d2dfe0;border-radius:8px;padding:16px;margin-bottom:24px;min-width:0}
+dl{display:grid;grid-template-columns:minmax(9em,14em) minmax(0,1fr);gap:8px 16px;margin:8px 0}
+dt{font-weight:650}dd{margin:0;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:15px}
+td,th{border-bottom:1px solid #d3e1e2;padding:8px;text-align:left;min-width:5em}th{background:#eaf1f1}
+.scroll{overflow-x:auto}a{color:#085750}details{margin:8px 0}summary{font-weight:650;cursor:pointer}
+@media(max-width:480px){dl{grid-template-columns:1fr}dt{margin-top:8px}dd{padding-left:8px}}
 </style><body><main><h1>VPS NetLab 快测</h1>"""
     sample_columns = "".join(f"<th>{label}</th>" for label in (
         "样本 ID", "检测项目", "结果", "目标服务", "目标域名", "预期实收", "实收数据", "HTTP 状态", "请求耗时",
@@ -206,28 +288,39 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
         return ('<div class="scroll"><table><thead><tr>' + interface_columns
                 + "</tr></thead><tbody>" + interface_rows(adapters) + "</tbody></table></div>")
 
-    physical_table = interface_table(primary) if primary else "<p>本次没有可展示的有效物理或通路接口。</p>"
-    other_table = (f"<details><summary>其他接口原始记录（{len(folded)}）</summary>"
-                   + interface_table(folded) + "</details>") if folded else ""
+    physical = [row for row in usage["rows"] if row.get("scope") == "physical"]
+    other = [row for row in usage["rows"] if row.get("scope") != "physical"]
+    physical_table = interface_table(physical) if physical else "<p>本次没有取得物理网卡窗口。</p>"
+    other_table = (f"<details><summary>虚拟和其他接口（{len(other)}）</summary>"
+                   + interface_table(other) + "</details>") if other else ""
     diagnostics = []
     for query in details["windows_queries"]:
         values = (query["query"], query["phase"], query["method"], status_text(query["status"]),
                   number(query["seconds"]), query["system_code"], query["attempts"],
-                  query.get("stage"), " / ".join(number(query.get("timings", {}).get(key)) for key in
-                                               ("dll_s", "api_s", "decode_s")), query["reason"])
+                  query.get("stage"), *(number(query.get("timings", {}).get(key)) for key in
+                                        ("dll_s", "api_s", "decode_s")), query["reason"])
         diagnostics.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
     html = f"""{header}
-<h2>{escape(status_text(status))}</h2><p>{escape(summary_text(status, samples, details))}</p>
-<dl>{metadata}</dl><h2>逐请求样本</h2>
-<p>HTTPS 请求使用 Cloudflare 的小对象和 4 MB 限量目标。下载上限 12 秒，应用吞吐按本次请求总耗时计算。首字节响应记录收到响应开头所用时间。目标 IP 版本由代理端连接决定，出口观察记录 trace 服务看到的源 IP。应用载荷预算与 VPS 计费流量口径不同。套餐只供参考。ICMP 未应答表示本次未收到回包。</p>
-<div class="scroll"><table><thead><tr>{sample_columns}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
-<h2>Windows 网卡采样</h2><p>{escape(window_note)}</p>
-<p>接口值包含后台与协议封装流量，重复接口的计数不相加。低流量本身不说明链路故障。</p>
-{physical_table}{other_table}
-<h2>Windows 查询证据</h2>
-<div class="scroll"><table><thead><tr><th>子项</th><th>阶段</th><th>来源</th><th>状态</th><th>秒</th><th>系统错误码</th><th>尝试</th><th>阶段进度</th><th>DLL／API／解析 秒</th><th>原因</th></tr></thead>
-<tbody>{''.join(diagnostics)}</tbody></table></div>
-{diagnosis}<h2>历史与对照</h2>{history}</main></body></html>
+<section><h2>本次快测：{escape(status_text(status))}</h2><p>{escape(summary_text(status, samples, details))}</p>
+<dl>{top}</dl>
+<p>TUN 是本次的用户声明。开启 TUN 可能影响系统路由或代理核心。本次经显式 SOCKS5 检测，TUN 转发能力和实际故障位置未核验。</p></section>
+<section><h2>逐请求证据</h2>
+<p>HTTPS 请求使用 Cloudflare 小对象和 4 MB 限量目标。下载上限 12 秒，应用速率按实收和请求总耗时计算。出口观察 IP 版本与实际下载目标 IP 版本分别保留。</p>
+<div class="scroll"><table><thead><tr><th>检测项目</th><th>结果</th><th>失败阶段</th><th>实收数据</th>
+<th>请求耗时</th><th>首字节响应</th><th>应用速率</th></tr></thead><tbody>{''.join(sample_summary)}</tbody></table></div>
+{''.join(request_evidence)}
+<details><summary>请求原始字段</summary><div class="scroll"><table><thead><tr>{sample_columns}</tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div></details></section>
+<section><h2>本地网关与网卡</h2>
+<dl>{gateway_metadata}</dl>{candidate_table}<p>网关未应答表示本次 ICMP 没收到回包。{escape(window_note)}</p>
+<p>网卡统计包含后台和封装流量。各接口的数值独立保留，重复接口不相加。</p>
+{physical_table}{other_table}</section>
+<section><h2>检测条件与原始查询</h2>
+<details><summary>运行参数与本机证据</summary><dl>{metadata}</dl></details>
+<details><summary>Windows 原生查询</summary>
+<div class="scroll"><table><thead><tr><th>子项</th><th>阶段</th><th>来源</th><th>状态</th><th>秒</th><th>系统错误码</th><th>尝试</th><th>进度</th>
+<th>DLL 秒</th><th>API 秒</th><th>解析 秒</th><th>原因</th></tr></thead><tbody>{''.join(diagnostics)}</tbody></table></div></details></section>
+<section>{diagnosis}</section><section><h2>历史与对照</h2>{history}</section></main></body></html>
 """
     pending = path.with_suffix(".tmp")
     pending.write_text(html, encoding="utf-8")
