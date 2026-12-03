@@ -45,3 +45,15 @@ Python + Rich（可降级纯文本）+ SQLite 标准库；复用现有 curl、Po
 - 协议别名表与选择器测试，HY2 与 TCP 型传输选不同入口探针，未知不假装协议已核验；同类公共指标保持相同口径，不能把未实现协议特定能力写成已测。保存档案重复运行并确认路径/配置版本。
 - 更新 netlab/results/V0.1.md：用户 alpha.1 反馈摘要（去用户名/实际文件路径等私有信息）、修复、实际测试命令及证据、未测项、交付链接及 SHA-256；记录 commit 和版本，提交分支后通知 Work。Work 代码/证据审核及用户 Windows 试用通过后，再安排原阶段二剩余项。当前不要合并 main，不直接进入 V0.2。
 
+
+
+## Work alpha.2 Windows 复测与 alpha.3 局部修订（2026-12-03）
+状态：alpha.2 HTTPS 实测通过，Windows 网卡采集未通过；V0.1 不合并。仅处理 Windows 本地采集、采样时序与报告状态，不新增后续阶段功能。证据为用户 12:30:31 (UTC+8) 的 alpha.2 HTML（原件私有，禁止将完整报告、路径及设备档案上传公开仓库）：Python 3.13.11 x64，HTTPS 四项 HTTP 200，出口观察 212 B、16 KiB 和 32 KiB 全量，4,000,000 B/4.971 s=6.44 Mbps，TTFB 0.357 s；总应用载荷 4,049,364 B；SOCKS 本地 TCP 成功。counters/start 5.009s、gateways/start 6.009s、owners/start 7.370s、counters/end 5.685s 均 timeout，无任何网卡行或网关/监听进程证据。协议声明 HY2，但节点未核验。不是网络故障证据。
+源码审核：alpha.2 虽拆分查询，但每项仍新启动 powershell.exe，start 三个并行，end 又启动；stderr 被丢弃，尚不能断言究竟是启动、系统 API、命令执行、并发还是其他环境原因。另 run_quick 先异步提交 windows_snapshot 而不等待有效起始计数即可开始 HTTPS，慢采集时首批乃至下载已开始，不能保证网卡窗口覆盖该流量；interface_usage 以查询返回时刻近似采样时刻，缺少覆盖检查，报告“完成”仅指 HTTPS，容易误读为全局通过。
+- P0 调查：在 Windows CI/真实 Windows 上逐层定位 powershell.exe 启动（空命令）、单独枚举/计数/网关/进程每个调用与并行对比；记录耗时、退出码、具体脱敏错误。Linux mock 不能作为 Windows 验收。查看既有 R07 系列实际 Windows 采集实现。若无法复现用户环境，提供一次性只读 self-check（无管理员、不会外发/改系统，自动记录结果）供用户按需运行，不反复让用户手工排障。
+- P0 改法：优先评估 Windows 原生 IP Helper API GetIfTable2 / MIB_IF_ROW2（64 位 InOctets/OutOctets、GUID/LUID、接口类型/状态等，正确 ABI 与 FreeMibTable）或成熟 psutil pernic（核查 Windows x64/ARM64、Python 3.10+含3.13、许可证、固定依赖、离线交付；nowrap=False/明确处理计数重置）。基于 Windows 实测选择最小可靠实现，而不是仅把 PowerShell 延时拉大；Windows 原生 API 查询失败仍有受控超时/替代方法，避免阻塞核心 HTTPS。网关与 SOCKS PID 归属单独考虑 GetAdaptersAddresses / GetExtendedTcpTable 等原生 API 或经验证方式，互不阻断。只读，不提权、不改变系统。
+- P0 采样：起始计数成功后开始负载；若起始计数在短截止内未取得，立即继续 HTTPS 并标记网卡未测/窗口不覆盖，而不是事后补一个伪起始计数。结束计数对应负载结束，记录单调时钟采样时间与负载起止，按接口稳定 ID、同一统计口径计算 RX/TX 字节和平均 Mbps；计数重置、接口消失、非正窗口/不覆盖标为不可比较。物理/虚拟/回环分列，禁止盲目相加。网卡流量含后台和封装，不是重传或独立线路容量。
+- P0 用户报告：总运行状态区分 HTTPS 成功与本地采集部分完成，突出失败项和下一步；空表显示原因/未测，不填零。保留 alpha.2 已通过 HTTPS、预算/证书/SOCKS 路径、协议别名、便携数据及独立包等回归；不回退原有体验。
+- 验收：Windows CI 或真实 Windows 非管理员采到至少一张活动网卡两次有效字节计数与采样时间，测得有流量时合理变化、可与 Get-NetAdapterStatistics 或系统工具同窗口对照，独立网关/PID 查询失败不拖累计数；自动数据测试覆盖慢起始、计数重置、接口变化、部分失败和报告一致性。Windows 用户最终复测仍必要，若 CI 不可用明确报告，不能只靠 mock 交付宣称已修复。结果追加 netlab/results/V0.1.md，交付 alpha.3 小型独立 ZIP 与 SHA-256，原分支继续，不合并、不改 network-tuning/ 或 VPS。
+官方参考：https://learn.microsoft.com/en-us/windows-hardware/drivers/network/getiftable2 、https://learn.microsoft.com/en-us/windows-hardware/drivers/network/mib-if-row2 、https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable 、https://psutil.readthedocs.io/stable/#psutil.net_io_counters 。
+
