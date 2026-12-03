@@ -1,0 +1,46 @@
+name: NetLab Windows verification
+
+on:
+  push:
+    branches: [netlab/v0.1]
+    paths:
+      - 'netlab/**.py'
+      - 'netlab/**.cmd'
+      - '.github/workflows/netlab-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Run Windows tests including the extracted package
+        shell: pwsh
+        run: |
+          $env:PATH += ";$env:ProgramFiles\Git\usr\bin"
+          openssl version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $identity = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
+          Write-Host ("Elevated administrator token: " + $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+          python -m unittest discover -s netlab/tests -v
+          exit $LASTEXITCODE
+      - name: Collect native and PowerShell timing evidence
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'netlab-evidence'
+          python netlab/netlab.py --data-dir $directory --plain --compare-powershell self-check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $data = Get-Content (Get-ChildItem (Join-Path $directory 'logs') -Filter 'self-check-*.json')[0].FullName -Encoding UTF8 | ConvertFrom-Json
+          $data.counters | ForEach-Object { Write-Host ("Native {0}: {1} {2:N3}s {3} interfaces" -f $_.attempt,$_.status,$_.seconds,$_.rows.Count) }
+          $data.powershell_serial | Select-Object query,status,seconds,exit,reason | Format-Table
+          $data.powershell_parallel | Select-Object query,status,seconds,exit,reason | Format-Table
