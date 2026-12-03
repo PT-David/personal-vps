@@ -99,7 +99,7 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
     rows = []
     for sample in samples:
         edge = " / ".join(sample[key] for key in ("country", "edge", "family") if sample.get(key))
-        values = (target_text(sample["target"]), status_text(sample["status"]), sample.get("expected_bytes"),
+        values = (sample.get("sample_id"), target_text(sample["target"]), status_text(sample["status"]), sample.get("expected_bytes"),
                   sample.get("actual_bytes"), sample.get("http"), sample.get("error"),
                   number(sample.get("ttfb_s")), number(sample.get("total_s", sample.get("wall_s"))),
                   number(sample.get("mbps")), edge or None, sample.get("method"), sample.get("utc"))
@@ -141,6 +141,8 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
         ("连接环境", settings.get("connection_environment") or "未知"),
         ("线路与协议（用户声明）", f'{settings["name"]} / {protocol_label(settings)}'),
         ("底层传输（用户声明）", TRANSPORTS[settings["transport"]][0]),
+        ("标称下行／上行 Mbps（档案）", number(settings.get("nominal_down_mbps"), 2) + " / " + number(settings.get("nominal_up_mbps"), 2)),
+        ("共享容量 Mbps／配额 GB（档案）", number(settings.get("shared_capacity_mbps"), 2) + " / " + number(settings.get("shared_quota_gb"), 2)),
         ("入口 IP／端口（档案声明）", " / ".join(str(value) for value in (settings.get("entry"), settings.get("entry_port")) if value) or "未填写"),
         ("入口探针授权", "已授权" if settings["entry_allowed"] else "未授权"),
         ("协议专属握手", "未测"),
@@ -167,7 +169,7 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
 .scroll{overflow-x:auto}a{color:#2454a4}
 </style><body><main><h1>VPS NetLab 快测</h1>"""
     sample_columns = "".join(f"<th>{label}</th>" for label in (
-        "探针", "结果", "预期 B", "实收 B", "HTTP", "原因", "TTFB 秒", "耗时 秒", "应用 Mbps",
+        "样本 ID", "探针", "结果", "预期 B", "实收 B", "HTTP", "原因", "TTFB 秒", "耗时 秒", "应用 Mbps",
         "出口／边缘／地址族", "方法", "UTC",
     ))
     interface_columns = "".join(f"<th>{label}</th>" for label in ("网卡", "范围", "网关", "RX B", "TX B", "RX Mbps", "TX Mbps", "窗口 秒", "备注"))

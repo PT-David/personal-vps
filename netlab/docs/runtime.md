@@ -9,3 +9,13 @@ HTTPS 使用标准库 TLS 的证书及主机名校验，经显式无认证 SOCKS
 Windows 网卡计数、网关和 IPv4 SOCKS 监听 PID 来自系统 IP Helper API，在当前 Python 进程内通过有限后台调用读取。采集过程不启动 Python helper 或 PowerShell。起始计数最多等 1.75 秒。只有两次同来源采样完整覆盖 HTTPS 且计数有效时，才计算各接口的增量和平均速率。网卡计数含本机后台与封装流量。 [GetIfTable2](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/getiftable2) · [MIB_IF_ROW2](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/mib-if-row2) · [GetAdaptersAddresses](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getadaptersaddresses) · [GetExtendedTcpTable](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable)
 
 双击 `Self-Check.cmd` 可对比当前进程直接查询、空 Python 进程、串行与并行 helper，并记录启动、入口、DLL、API、解析和 IPC。自检只访问本机，生成脱敏 JSON 到 logs/。Windows CI 另外启用 `--compare-powershell`，以 Get-NetAdapterStatistics 与前后直接读取的计数作同窗口对照。
+
+## Beta.1 数据结构与备份
+
+设备、网络、线路、节点和有序节点 ID 存在每个不可变的配置快照里。SQLite schema 3 只增加档案启用状态、配置快照查询索引和逐请求样本 ID。目标记录原探针键，并在新样本记录固定 HTTPS 目标 URL。旧样本的缺失条件保留为未知。结束前异常退出的旧运行在历史里标识可能中断，保留已有样本和原状态。
+
+迁移在一个 SQLite 写事务内完成。打开旧 schema 1／2 前使用 SQLite Backup API 制作独立一致性备份，并验证数据库完整性和外键。备份 ZIP 只包含私有数据库、该快照引用的报告和 SHA-256 清单。缺失报告记录在清单里。恢复逐项核对文件、清单与相对引用，验证后才把临时目录发布为独立新目录。 [SQLite Backup API](https://www.sqlite.org/backup.html)
+
+Beta.1 继续使用 Python 标准库和 Windows 系统 API。备用 ZIP、SVG 与 SQLite 均可离线使用，现有可选 Rich 和外部工具无需安装。Windows CI 对 Python 3.10／3.13 x64 分别验证。ARM64 留待实测。
+
+Windows IPv4 网关的单次 ICMP 探针使用 `IcmpSendEcho`。本地回环与失败状态先在 Windows CI 验证，再接入快测。网关探针有独立短期限，未应答不会改变 HTTPS 结果，也不表示业务丢包。入口 ICMP 的既有路径不变。 [Microsoft IcmpSendEcho](https://learn.microsoft.com/en-us/windows/win32/api/icmpapi/nf-icmpapi-icmpsendecho)

@@ -75,7 +75,7 @@ class DataTests(unittest.TestCase):
             self.assertEqual(store.history({"line": "line2", "status": "partial"})[0]["id"], "r1")
             self.assertEqual(store.history({"node": "node3", "revision": "p3-v1"})[0]["id"], "r2")
             self.assertEqual(store.history({"on_or_after": "2026-12-04T00:00:00+00:00"}), [])
-            self.assertEqual(store.latest_report(), html)
+            self.assertEqual(store.latest_report(), html.resolve())
             self.assertEqual(store.samples("r0")[0]["total_s"], 4.25)
             self.assertNotIn("total_s", store.samples("r2")[0])
             with closing(sqlite3.connect(old)) as conn:

@@ -10,7 +10,7 @@ from backup import report_path
 
 DOWNLOAD = "https_download"
 IDENTITIES = ("device_id", "line_id", "node_id", "network_id", "protocol", "transport", "tun")
-MEASUREMENT = ("target", "direction", "method", "family", "expected_bytes")
+MEASUREMENT = ("target", "target_url", "direction", "method", "family", "expected_bytes")
 
 
 def local_stamp(value):
@@ -102,7 +102,7 @@ def render_observations(root, report_file, current, recent):
                     else "条件未知 · 原值" if current_key is None or relative_key is None else "条件不同 · 原值")
         values = (local_stamp(run["start_utc"]), run["settings"].get("protocol"), run["revision"],
                   run["settings"].get("network_name") or run["settings"].get("network_id"),
-                  run["settings"].get("tun"), sample.get("target"), sample.get("method"), sample.get("family"),
+                  run["settings"].get("tun"), sample.get("target_url") or sample.get("target"), sample.get("method"), sample.get("family"),
                   sample.get("status"), sample.get("actual_bytes"), metric(sample.get("total_s", sample.get("wall_s")), 3),
                   metric(sample.get("ttfb_s"), 3), metric(value), relation)
         rows.append("<tr>" + "".join(f"<td>{label(item)}</td>" for item in values)

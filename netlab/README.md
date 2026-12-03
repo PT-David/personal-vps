@@ -1,16 +1,18 @@
 # VPS NetLab V0.1 · Windows 日常快测
 
-当前版本 `0.1.0-alpha.4`。在 Windows 本地经已选好的 SOCKS 路径测量，保存离线 HTML、SQLite 历史和运行诊断。下载安装请使用 [独立 Windows 试用包](https://raw.githubusercontent.com/PT-David/personal-vps/netlab-v0.1.0-alpha.4-windows/netlab/dist/VPS-NetLab-0.1.0-alpha.4-windows-x64-arm64.zip)。使用说明随包附带。 [Windows 使用说明](docs/Windows-README.txt)
+当前版本 `0.1.0-beta.1`。Windows x64 的便携快测支持本地档案、历史筛选、离线报告和私人备份。 [下载独立 Windows ZIP](https://raw.githubusercontent.com/PT-David/personal-vps/netlab-v0.1.0-beta.1-windows/netlab/dist/VPS-NetLab-0.1.0-beta.1-windows-x64.zip) · [安装与回退](docs/Windows-README.txt)
 
-## 使用和数据
+## 升级与日常用法
 
-- 准备 Python 3.10+，已有 venv 可复用。解压到可写目录，双击 `Start.cmd` 建档，之后双击 `Quick.cmd` 快测。菜单可选当前档案、打开最新报告和文件目录。
-- 源码可用 `python netlab/netlab.py --data-dir <可写目录> --plain quick` 启动。安装包默认数据位于包根目录，`reports/` 是离线 HTML，`data/` 存 SQLite 和私有档案，`logs/` 存运行诊断。整目录可移动。升级只覆盖程序文件。
-- 通过菜单 **7 导入 alpha.1** 可迁移旧库和报告。默认来源是 `%LOCALAPPDATA%\VPS-NetLab`。先在全新目录操作，导入保留旧库、旧配置快照和相对报告链接。HTML 和日志包含本机信息。
-- `python netlab/netlab.py curl-info` 可单独检查旧版本使用的系统 curl。alpha.2 快测使用 Python 标准库 HTTPS。
+1. 关闭旧程序，把 ZIP 中的程序文件覆盖到原目录，保留 `data/`、`reports/`、`logs/` 和 `backups/`。双击 `Start.cmd`，第一次打开旧库时自动创建迁移前备份。已有 Windows x64 Python 3.10+ 或 venv 可用。
+2. **2 档案**可以选择、新建、修改、停用和启用。设备、接入网络、节点和套餐的可选字段放在高级设置。切换代理节点由用户完成。**Quick.cmd** 复用最后选中的启用档案。
+3. **3 历史与报告**可按设备、线路、节点、协议、日期、状态和配置版本筛选。选择运行记录查看详情，输入 `o` 打开离线报告。
+4. **4 备份与恢复**可创建私人 ZIP，并可恢复到独立新目录。用于回退时恢复 `pre-v2-*.zip` 到新目录，用 alpha.4 程序打开新目录。
 
-## 探针和证据
+数据和备份只在本地。SQLite 保存私有档案、配置快照、运行和逐请求样本。历史报告引用使用相对路径，可以移动整个便携目录。报告缺失时仍可查看 SQLite 记录。
 
-档案提供 VLESS、Hysteria 2、AnyTLS 和其他／未知。探针根据明确选择的底层传输分派。TCP 型入口可测 TCP 建连，QUIC／UDP 入口在缺乏应答证据时显示未测。用户单独授权后才探测入口。相同 HTTPS 目标用于跨线路比较，节点和协议会话的核验结果保持未知。
+## 测量与证据
 
-快测使用固定出口观察、16／32 KiB 小对象以及 4 MB／12 秒限量下载，默认每线应用层预算 10 MB。原生 Windows 采样按接口分别展示，起始计数不可用时继续 HTTPS 并标明网卡未测。如需取证，双击 `Self-Check.cmd` 一次即可生成仅含脱敏计时和计数统计的报告。诊断基线、完整历史筛选、备份恢复、脱敏导出仍在原 V0.1 后续范围内。 [运行时与打包](docs/runtime.md) · [开发回报](results/V0.1.md)
+HTTPS、TLS 校验、显式 SOCKS 和原生网卡采样沿用 alpha.4。报告按配置、设备、线路、节点、接入网络、协议、传输、TUN、目标、方向、方法、载荷和地址族对照，未知或不同时浏览原值。节点声明和核验状态分别展示。网卡报告默认显示有效接口，其他接口可展开。
+
+诊断基线、健康判定和脱敏分享导出留待 Beta.2。本批 Windows x64 测试与真实线路验收分别记录。 [开发回报](results/V0.1.md) · [运行时与打包](docs/runtime.md)

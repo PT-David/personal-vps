@@ -1,23 +1,21 @@
-VPS NetLab 0.1.0-alpha.4 · Windows 日常快测
+VPS NetLab 0.1.0-beta.1 · Windows x64
 
-1. 把 ZIP 完整解压到可写目录，中文、空格和非 C 盘均可。不要从 ZIP 预览器直接运行。
-2. 需要 Python 3.10 或更新的 Windows 版。已有 Python 或 venv 可直接复用，无需安装 curl 或 Python 包。
-   从 https://www.python.org/downloads/windows/ 选择 x64 或 ARM64 的当前用户安装。
-   也可把已有 venv 放到此目录的 .venv，或从已激活 venv 的命令行调用 Start.cmd。
-3. 在现有代理客户端选好想测的线路。首次双击 Start.cmd，选 1 快测，选择协议并填写 SOCKS 端口。
-   入口可以留空。TUN 不确定时保持未知。以后双击 Quick.cmd，使用最近选中的档案。
-4. 双击 Start.cmd，选 3 打开最新报告或选 4 打开数据目录。断网也能看报告。
-   切换代理节点由你操作，然后选 5 选择对应的已保存档案。选 6 可新建档案。
+已有 alpha.4
+1. 关闭 NetLab。将 ZIP 的程序文件解压覆盖原目录，保留 data/、reports/、logs/ 和 backups/。
+2. 双击 Start.cmd。第一次会校验并迁移旧 SQLite，迁移前的私人备份保存在 backups/pre-v2-*.zip。
+3. 在「3 历史与报告」打开旧历史。到「2 档案」新建或选一个档案，手动选好对应代理，再快测一次。
+4. 回到「3 历史与报告」，用 f 筛选，选编号看详情，输入 o 打开报告。最后在「4 备份与恢复」创建备份。
 
-数据保存在解压目录。reports/ 是离线 HTML，data/ 保存 SQLite 和私有档案，logs/ 保存运行诊断。
-移动时复制整个目录。升级时在关闭 NetLab 后覆盖 Start.cmd、Quick.cmd、Self-Check.cmd、README.txt、app/ 和 docs/，
-保留 reports/、data/、logs/ 和其他私有目录。
+新用户
+将 ZIP 完整解压到可写目录。已有 Windows x64 Python 3.10+ 或 venv 可复用。
+双击 Start.cmd，选快测，按提示填写线路和本地 SOCKS 端口。入口 IP 可以留空。
+之后双击 Quick.cmd，复用最后主动选择且仍启用的档案。请在现有代理客户端手动切换线路。
 
-已有 alpha.1 数据时，请在新解压目录的 Start.cmd 选 7 导入，来源默认为
-%LOCALAPPDATA%\VPS-NetLab。导入后原文件仍可用，已有新档案或历史的目录会拒绝导入。
-报告和日志可能包含本地信息，转发前请先核对内容。
+恢复与回退
+备份包含完整私人档案、历史和相关 HTML，只用于本地恢复。
+Start.cmd 的「4 备份与恢复」可将 ZIP 恢复到独立新目录。恢复目录不能覆盖正在使用的数据。
+如需回退到 alpha.4，请恢复迁移前的 pre-v2 ZIP 至新目录，再把 alpha.4 程序解压到该目录。
+请勿用 alpha.4 打开已迁移的当前数据目录。旧报告可离线打开，迁移前后的备份都留在本机。
 
-本次快测经显式本地 SOCKS5 连接，不会自动切节点。4 MB 下载是本次应用体验测量。
-节点、协议会话与线路最大容量需要独立证据。
-
-如果网卡采集仍失败，只需双击一次 Self-Check.cmd。它不访问网络，自动在 logs/ 生成可分享的自检 JSON，其中不包含接口名、地址、进程号、文件路径或档案。
+高级档案字段可留空。历史按记录的条件分组，未知条件保留原值。物理网卡与其他接口分别保留。
+只有新出现采集异常时才需要双击 Self-Check.cmd。日志中的脱敏自检可以单独分享。

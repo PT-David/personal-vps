@@ -302,14 +302,19 @@ def run_quick(store, profile, show):
     persistence = {}
     interrupted = False
 
+    targets_by_id = {target.key: target for target in (*QUICK_LIGHT, QUICK_DOWNLOAD)}
+
     def record(sample):
         key = sample["target"]
         if key in saved:
             return
+        target = targets_by_id.get(key)
+        if target is not None:
+            sample["target_url"] = target.url
         saved[key] = sample
         if "sqlite_samples" not in persistence:
             try:
-                store.save_sample(run_id, sample)
+                sample["sample_id"] = store.save_sample(run_id, sample)
             except (OSError, sqlite3.Error) as error:
                 persistence["sqlite_samples"] = type(error).__name__
                 show("部分样本无法写入 SQLite，继续保存离线报告。")
@@ -328,9 +333,9 @@ def run_quick(store, profile, show):
             sample = {"target": key, "status": "unavailable", "utc": utc_now(), "error": type(error).__name__}
         record(sample)
 
-    def collect(jobs):
+    def collect(jobs, deadline=stop_probes + 0.35):
         try:
-            for job in as_completed(jobs, timeout=max(0, stop_probes + 0.35 - time.monotonic())):
+            for job in as_completed(jobs, timeout=max(0, deadline - time.monotonic())):
                 record_job(job)
         except JobTimeout:
             pass
@@ -431,7 +436,11 @@ def run_quick(store, profile, show):
         gateways = [address for row in metadata["gateways"]["rows"] for address in row.get("gateways", [])]
         ipv4_gateway = next((address for address in gateways if "." in address), None)
         if ipv4_gateway and time.monotonic() < stop_probes:
-            submit("gateway_icmp", icmp_probe, "gateway_icmp", ipv4_gateway, processes)
+            gateway_job = submit("gateway_icmp", icmp_probe, "gateway_icmp", ipv4_gateway, processes)
+            collect((gateway_job,), min(stop_probes, time.monotonic() + 1.2))
+            if pending.pop(gateway_job, None):
+                record({"target": "gateway_icmp", "status": "timeout", "utc": utc_now(),
+                        "method": "ICMP / IcmpSendEcho", "family": "IPv4", "error": "parent_deadline"})
         else:
             record({"target": "gateway_icmp", "status": "not_measured", "utc": utc_now()})
         collect(tuple(pending))

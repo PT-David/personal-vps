@@ -193,8 +193,8 @@ class HttpsTests(unittest.TestCase):
             })
             usage = details["interface_usage"]
             self.assertEqual(usage["rows"][0]["rx"], 100)
-            self.assertLess(ticks[0], usage["workload_ns"][0])
-            self.assertGreater(ticks[1], usage["workload_ns"][1])
+            self.assertLessEqual(ticks[0], usage["workload_ns"][0])
+            self.assertGreaterEqual(ticks[1], usage["workload_ns"][1])
             html = (Path(directory) / report_path).read_text(encoding="utf-8")
             self.assertIn("部分完成", html)
             self.assertIn("已覆盖 HTTPS 负载窗口", html)

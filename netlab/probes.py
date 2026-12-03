@@ -159,6 +159,15 @@ def icmp_probe(key, address, processes):
     ip = ipaddress.ip_address(address.partition("%")[0])
     if ip.version != 4:
         return {"target": key, "status": "not_applicable", "utc": started}
+    if key == "gateway_icmp":
+        from windows_icmp import echo_ipv4
+        remaining = 0.8 if processes.deadline is None else min(0.8, processes.deadline - time.monotonic())
+        if processes.cancelled.is_set() or remaining <= 0:
+            echo = {"status": "cancelled" if processes.cancelled.is_set() else "timeout"}
+        else:
+            echo = echo_ipv4(address, max(1, int(remaining * 1000)))
+        return {**echo, "target": key, "utc": started, "wall_s": time.monotonic() - clock,
+                "method": "ICMP / IcmpSendEcho", "family": "IPv4"}
     code, out, stopped = processes.run(["ping.exe", "-4", "-n", "1", "-w", "800", address], 2)
     return {
         "target": key, "status": stopped or ("ok" if code == 0 and re.search(rb"\bTTL\s*=", out, re.I) else "no_reply"),

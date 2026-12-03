@@ -61,7 +61,7 @@ def show_history_run(store, run_id, show, ask, open_path):
         show("没有保存逐请求样本。")
     for sample in samples:
         actual = sample.get("actual_bytes")
-        show(f"  {target_text(sample['target'])} · {status_text(sample['status'])} · "
+        show(f"  #{sample.get('sample_id', '—')} {target_text(sample['target'])} · {status_text(sample['status'])} · "
              f"{actual if actual is not None else '—'} B · "
              f"{metric(sample.get('total_s', sample.get('wall_s')), 3)} 秒 · "
              f"TTFB {metric(sample.get('ttfb_s'), 3)} 秒 · {metric(sample.get('mbps'))} Mbps · "
@@ -131,7 +131,7 @@ def backup_menu(store, show, ask):
         if choice == "1":
             show(f"备份已保存 {create_backup(store.root, store.db)}")
         elif choice == "2":
-            candidates = sorted((store.root / "backups").glob("*.zip"), reverse=True)
+            candidates = sorted((store.root / "backups").glob("*.zip"), key=lambda path: path.stat().st_mtime, reverse=True)
             source = ask("备份 ZIP 路径", str(candidates[0]) if candidates else "")
             if not source:
                 return

@@ -62,6 +62,8 @@ def main():
                     client.sendall(b"x" * 4096)
                     if len(stream.read(4096)) != 4096:
                         raise RuntimeError("loopback test did not complete")
+            # Windows Python 3.10's monotonic clock may only tick about every 16 ms.
+            time.sleep(0.035)
             ended = time.monotonic_ns()
             after = {"status": "ok", "method": "GetIfTable2", **counters(ip_helper, port)}
             gateway_data = gateways(ip_helper, port)

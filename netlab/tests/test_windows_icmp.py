@@ -3,6 +3,7 @@ import struct
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -26,4 +27,8 @@ class EchoTests(unittest.TestCase):
         self.assertGreaterEqual(result["rtt_ms"], 0)
         self.assertLess(elapsed, 2.0)
         self.assertEqual(echo_ipv4("::1")["status"], "not_applicable")
+        from probes import ProcessGroup, icmp_probe
+        with patch("probes.subprocess.Popen", side_effect=AssertionError("native gateway echo cannot spawn")):
+            result = icmp_probe("gateway_icmp", "127.0.0.1", ProcessGroup())
+        self.assertEqual((result["status"], result["method"]), ("ok", "ICMP / IcmpSendEcho"))
         print(f"Native loopback ICMP: {elapsed:.4f}s (RTT {result['rtt_ms']}ms)")

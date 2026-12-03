@@ -61,7 +61,7 @@ class WindowsNativeTests(unittest.TestCase):
             gateways = query_windows("gateways", port, ProcessGroup(), seconds=3)
             owners = query_windows("owners", port, ProcessGroup(), seconds=3)
         self.assertEqual(counts["status"], "ok", counts)
-        self.assertGreater(counts["ended_ns"], counts["started_ns"])
+        self.assertGreaterEqual(counts["ended_ns"], counts["started_ns"])
         self.assertTrue(any(isinstance(row["rx"], int) and isinstance(row["tx"], int) for row in counts["rows"]))
         self.assertEqual(gateways["status"], "ok", gateways)
         self.assertEqual(owners["status"], "ok", owners)

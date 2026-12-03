@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 def observation(**changes):
     settings = {"device_id": "dev", "line_id": "line", "node_id": "node", "network_id": "net",
                 "protocol": "hysteria2", "transport": "quic_udp", "tun": "off"}
-    sample = {"target": "https_download", "direction": "download", "method": "SOCKS", "family": "IPv4",
+    sample = {"target": "https_download", "target_url": "https://fixture.invalid/download", "direction": "download", "method": "SOCKS", "family": "IPv4",
               "expected_bytes": 4_000_000, "actual_bytes": 4_000_000, "status": "ok", "mbps": 10.0,
               "total_s": 3.2, "ttfb_s": 0.2}
     return {"settings": settings, "sample": sample, "revision": "rev", "mode": "quick",
@@ -87,3 +87,20 @@ class HistoryViewTests(unittest.TestCase):
             self.assertIn("没有选中的启用档案", result.stdout)
             with closing(store.connect()) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM runs").fetchone()[0], 5)
+
+    def test_history_menu_filters_and_opens_only_the_selected_report(self):
+        from data_menu import history_menu
+        from storage import Store
+        from test_beta1_data import old_database
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _, report = old_database(root)
+            store = Store(root)
+            answers = iter(("f", "1", "o", "q"))
+            selections = iter(("status", "complete"))
+            messages, opened = [], []
+            history_menu(store, messages.append, lambda *args: next(answers),
+                         lambda *args: next(selections), opened.append)
+            self.assertEqual(opened, [report.resolve()])
+            self.assertTrue(any("4000000 B" in item and "4.250 秒" in item for item in messages))
