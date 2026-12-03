@@ -194,6 +194,11 @@ def main():
             print(f"{name}: recorded {len(transcript)} VT bytes")
         for marker in expected:
             if marker not in found:
+                if args.classic:
+                    previews = [[row["text"][:100] for row in frame["rows"] if row["text"].strip()][:8]
+                                for frame in capture_data["frames"][:3]]
+                    print(f"{name}: console_window_visible={capture_data['console_window_visible']}; "
+                          f"synthetic rows: {previews!r}")
                 raise AssertionError(f"{name}: missing {marker!r}; see {path}")
         recordings.append({**recording, "capture": path.name})
     evidence = {

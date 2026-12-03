@@ -18,6 +18,20 @@ class BufferInfo(c.Structure):
                 ("window", Rect), ("maximum", Coord)]
 
 
+class ConsoleChar(c.Union):
+    _fields_ = [("utf16", c.c_uint16), ("ansi", c.c_char)]
+
+
+class CharInfo(c.Structure):
+    _fields_ = [("char", ConsoleChar), ("attributes", w.WORD)]
+
+
+def decode_row(cells):
+    # Trailing cells belong to the previous full-width glyph, and may repeat it.
+    characters = "".join(chr(cell.char.utf16 or 32) for cell in cells if not cell.attributes & 0x0200)
+    return characters.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace").rstrip()
+
+
 class KeyEvent(c.Structure):
     _fields_ = [("down", w.BOOL), ("repeat", w.WORD), ("virtual_key", w.WORD),
                 ("scan_code", w.WORD), ("character", w.WCHAR), ("modifiers", w.DWORD)]
@@ -68,8 +82,7 @@ class RecordingInput:
             "GetConsoleMode": (w.BOOL, w.HANDLE, c.POINTER(w.DWORD)),
             "SetConsoleScreenBufferSize": (w.BOOL, w.HANDLE, Coord),
             "SetConsoleWindowInfo": (w.BOOL, w.HANDLE, w.BOOL, c.POINTER(Rect)),
-            "ReadConsoleOutputCharacterW": (w.BOOL, w.HANDLE, w.LPWSTR, w.DWORD, Coord, c.POINTER(w.DWORD)),
-            "ReadConsoleOutputAttribute": (w.BOOL, w.HANDLE, c.POINTER(w.WORD), w.DWORD, Coord, c.POINTER(w.DWORD)),
+            "ReadConsoleOutputW": (w.BOOL, w.HANDLE, c.POINTER(CharInfo), Coord, Coord, c.POINTER(Rect)),
             "WriteConsoleInputW": (w.BOOL, w.HANDLE, c.POINTER(InputRecord), w.DWORD, c.POINTER(w.DWORD)),
         }
         for name, (result, *arguments) in signatures.items():
@@ -101,17 +114,18 @@ class RecordingInput:
         expect(self.console.GetConsoleMode(self.output, c.byref(mode)))
         window = actual.window
         width = window.right - window.left + 1
-        buffer = c.create_unicode_buffer(width)
-        attrs = (w.WORD * width)()
-        count = w.DWORD()
+        height = window.bottom - window.top + 1
+        region = Rect(window.left, window.top, window.right, window.bottom)
+        buffer = (CharInfo * (width * height))()
+        expect(self.console.ReadConsoleOutputW(self.output, buffer, Coord(width, height), Coord(0, 0),
+                                               c.byref(region)))
+        if (region.left, region.top, region.right, region.bottom) != (window.left, window.top,
+                                                                     window.right, window.bottom):
+            raise RuntimeError("Win32 clipped the captured console viewport")
         rows = []
-        for line in range(window.top, window.bottom + 1):
-            start = Coord(window.left, line)
-            expect(self.console.ReadConsoleOutputCharacterW(self.output, buffer, width, start, c.byref(count)))
-            expect(self.console.ReadConsoleOutputAttribute(self.output, attrs, width, start, c.byref(count)))
-            cells = [(char, attr) for char, attr in zip(buffer[:], attrs) if not attr & 0x0200]
-            rows.append({"text": "".join(char for char, _ in cells).rstrip(),
-                         "attributes": [attr for _, attr in cells]})
+        for index in range(height):
+            cells = buffer[index * width:(index + 1) * width]
+            rows.append({"text": decode_row(cells), "attributes": [cell.attributes for cell in cells]})
         self.frames.append({"width": width, "height": len(rows), "vt_enabled": bool(mode.value & 4), "rows": rows})
         self.path.write_text(json.dumps({"source": "Win32 console screen buffer",
                                         "console_window_visible": self.window_visible,
