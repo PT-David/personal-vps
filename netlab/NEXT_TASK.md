@@ -57,3 +57,10 @@ Python + Rich（可降级纯文本）+ SQLite 标准库；复用现有 curl、Po
 - 验收：Windows CI 或真实 Windows 非管理员采到至少一张活动网卡两次有效字节计数与采样时间，测得有流量时合理变化、可与 Get-NetAdapterStatistics 或系统工具同窗口对照，独立网关/PID 查询失败不拖累计数；自动数据测试覆盖慢起始、计数重置、接口变化、部分失败和报告一致性。Windows 用户最终复测仍必要，若 CI 不可用明确报告，不能只靠 mock 交付宣称已修复。结果追加 netlab/results/V0.1.md，交付 alpha.3 小型独立 ZIP 与 SHA-256，原分支继续，不合并、不改 network-tuning/ 或 VPS。
 官方参考：https://learn.microsoft.com/en-us/windows-hardware/drivers/network/getiftable2 、https://learn.microsoft.com/en-us/windows-hardware/drivers/network/mib-if-row2 、https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable 、https://psutil.readthedocs.io/stable/#psutil.net_io_counters 。
 
+### 用户追加对照实测（2026-12-03）
+用户在同一台 Windows PC 的已打开 PowerShell 中分别运行（单次测量）：
+- `Measure-Command { powershell.exe -NoProfile -NonInteractive -Command "Write-Output OK" }`：6.7106304 s，包含新 PowerShell 启动、简单命令和退出，已经超过 alpha.2 counters 5s / 其他查询 6s 的期限。
+- `Measure-Command { Get-NetAdapterStatistics }`：6.6955053 s。
+- `Measure-Command { [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | ForEach-Object { $_.GetIPStatistics() } }`：0.2387663 s。
+结论：新 PowerShell 进程生命周期开销足以解释 alpha.2 超时，已运行 PowerShell 内的 .NET 网卡计数查询很快；Get-NetAdapterStatistics 本身也慢（其模块加载与实际查询未分别计时）。不再将网卡自身或 Python subprocess 错误当已证实根因；确切启动慢原因尚未定位，不需要为 NetLab 修改用户系统。优先实现不依赖每次新建 PowerShell 的本地计数方案（原生 API/psutil）；如果需要 PowerShell 回退，评估一次启动持续复用，首次启动开销单列，不拖累快速测试。把 6.71 s 子进程慢启动作为回归夹具，确认计数与 HTTPS 互不拖累且采样窗口有效；不要再次要求用户重复这三项检查。保留上文其他验收门槛。
+
