@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from concurrent.futures import TimeoutError as JobTimeout, as_completed
 from dataclasses import dataclass
 from datetime import datetime
+from uuid import uuid4
 import errno
 import ipaddress
 import json
@@ -24,6 +25,7 @@ from analysis_ui import actions, edit_thresholds
 from backup import create_backup
 from data_menu import history_menu, report_menu
 from diagnostics import read_analysis
+from environment_ui import edit_environment
 from history import observations, partition_interfaces
 from https_probe import READ_BLOCK, transfer
 from local_check import local_check
@@ -31,6 +33,7 @@ from probes import (LINE_BUDGET, QUICK_DOWNLOAD, QUICK_LIGHT, ProcessGroup, curl
                     background, icmp_probe, skipped, socket_probe, utc_now)
 from profiles import TRANSPORTS, entry_checks, protocol_label
 from profile_ui import new_profile
+from run_context import parameter_id, tun_label
 from report import number, reason_text, scope_text, status_text, summary_text, target_text, write_report
 from session_ui import main_menu, manage_profiles, run_session, select_line, tools_menu
 from storage import Store
@@ -39,7 +42,7 @@ from windows_metrics import (END_SECONDS, METADATA_SECONDS, START_SECONDS, compa
                              query_windows, unavailable_query)
 
 
-VERSION = "0.1.0-beta.2"
+VERSION = "0.1.0-beta.3"
 
 
 def data_directory():
@@ -88,16 +91,25 @@ class QuickResult:
         return 130 if self.status == "cancelled" else 1 if self.run_id is None else 0
 
 
-def run_quick(store, profile, show, *, concise=False):
+def run_quick(store, profile, show, *, concise=False, environment=None):
     wall_start = time.monotonic()
     stop_probes = wall_start + 41
     settings = profile["settings"]
+    environment = store.environment() if environment is None else environment
+    variant = {**profile, "revision": uuid4().hex} if profile.get("template_revision") else None
+    if variant:
+        profile = variant
     if not concise:
         show(datetime.now().astimezone().isoformat(timespec="seconds"))
-        show(f"线路 {settings['name']} | {protocol_label(settings)} | {TRANSPORTS[settings['transport']][0]} | TUN {settings['tun']}（档案声明）")
-    show(f"[1/3] 检查网卡和 SOCKS 127.0.0.1:{settings['port']}。单次预算 10 MB。")
+        show(f"当前线路  {settings['name']}")
+        show(f"代理协议  {protocol_label(settings)}")
+        show(f"TUN 声明  {tun_label(environment.get('tun'))}")
+    show("第 1 步  检查本地网卡及代理入口")
+    show(f"本地代理  127.0.0.1:{settings['port']}（显式 SOCKS5）")
+    show("应用载荷预算  10 MB")
     try:
-        run_id, started = store.begin_run(profile["revision"])
+        run_id, started = store.begin_run(profile.get("template_revision", profile["revision"]),
+                                          environment=environment, variant=variant)
     except (OSError, ValueError, sqlite3.Error) as error:
         show(f"无法开始快测。{error}")
         return QuickResult(None, "failed", None, {}, [], str(error))
@@ -196,9 +208,9 @@ def run_quick(store, profile, show, *, concise=False):
         record(local_socks)
         first_counts = receive_query(first, "counters", start_deadline, timelines["start"])
         if first_counts["status"] == "ok":
-            show(f"起始网卡计数 · {len(first_counts['rows'])} 个活动接口")
+            show(f"起始网卡  {len(first_counts['rows'])} 个活动接口")
         elif first_counts["status"] != "not_applicable":
-            show(f"起始网卡计数 · {status_text(first_counts['status'])}，继续 HTTPS。")
+            show(f"起始网卡  {status_text(first_counts['status'])}，继续 HTTPS。")
 
         entry = settings.get("entry")
         checks = entry_checks(settings)
@@ -224,11 +236,11 @@ def run_quick(store, profile, show, *, concise=False):
             for target in quick_targets:
                 record(skipped(target, "not_measured"))
         else:
-            show("[2/3] 测量出口和 HTTPS 小对象。")
+            show("第 2 步  观察出口并请求 HTTPS 小对象")
             light = [job for target in QUICK_LIGHT if (job := submit_https(target)) is not None]
             collect(light)
             if all(job.done() for job in light) and time.monotonic() < stop_probes:
-                show("[3/3] 测量 4 MB 下载，最多 12 秒。")
+                show("第 3 步  限量下载 4 MB（最多 12 秒）")
                 if (bulk := submit_https(QUICK_DOWNLOAD)) is not None:
                     collect((bulk,))
             if load_start is not None and all(job.done() for job in https_jobs):
@@ -305,7 +317,8 @@ def run_quick(store, profile, show, *, concise=False):
         "gateways": gateway_rows, "interface_usage": usage, "modules": {"https": https_state, **local_states},
         "windows_queries": queries, "application_bytes": used, "budget_bytes": LINE_BUDGET,
         "elapsed_seconds": elapsed, "local_time": datetime.fromisoformat(started).astimezone().isoformat(),
-        "path_verification": "unknown", "mode": "explicit_socks", "timing_target_exceeded": elapsed > 45,
+        "path_verification": "unknown", "mode": "explicit_socks", "environment": environment,
+        "parameter_id": parameter_id(settings), "timing_target_exceeded": elapsed > 45,
         "persistence": persistence,
     }
     try:
@@ -398,8 +411,8 @@ def application(store, ui, command, notice=None):
         item = store.details(result.run_id)
         return history_actions(item, result.samples) if item else {}
 
-    def run_interactive(profile):
-        return run_session(store, ui, profile, run_quick, open_path, result_actions, history_actions)
+    def run_interactive(profile, environment=None):
+        return run_session(store, ui, profile, run_quick, open_path, result_actions, history_actions, environment)
 
     if command == "quick":
         profile = store.latest_profile()
@@ -430,8 +443,13 @@ def application(store, ui, command, notice=None):
             elif action == "2":
                 profile = select_line(store, ui)
                 notice = f"已选择 {profile['settings']['name']}。"
+            elif action == "e":
+                edit_environment(store, ui)
+                notice = "当前接入环境已保存。"
             elif action == "3":
-                manage_profiles(store, ui)
+                temporary = manage_profiles(store, ui)
+                if temporary is not None and run_interactive(temporary) == "0":
+                    return 0
             elif action == "4":
                 report_menu(store, ui, open_path, history_actions)
             elif action == "5":

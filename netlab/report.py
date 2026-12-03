@@ -2,10 +2,12 @@
 from datetime import datetime
 from hashlib import sha256
 from html import escape
+from urllib.parse import urlsplit
 
 from backup import report_path
 from diagnostics import render_analysis
-from history import download_sample, partition_interfaces, render_observations
+from history import display_bytes, display_number, display_ttfb, download_sample, partition_interfaces, render_observations
+from run_context import effective_environment, tun_label
 from profiles import TRANSPORTS, protocol_label
 
 
@@ -21,7 +23,7 @@ STATUSES = {
 }
 
 TARGETS = {
-    "socks_port": "本地 SOCKS 端口", "gateway_icmp": "本地网关 ICMP", "entry_icmp": "入口 ICMP",
+    "socks_port": "本地代理 TCP 端口", "gateway_icmp": "本地网关 ICMP", "entry_icmp": "入口 ICMP",
     "entry_tcp": "入口 TCP", "entry_quic": "入口 QUIC", "entry_udp": "入口 UDP",
     "entry_transport": "入口传输", "exit_trace": "出口观察", "https_small": "HTTPS 小对象 16 KiB",
     "https_small_32k": "HTTPS 小对象 32 KiB", "https_download": "HTTPS 限量下载 4 MB",
@@ -66,9 +68,9 @@ def summary_text(status, samples, details):
     if status == "cancelled":
         return "运行已取消，已保存可用样本。"
     if any(s["status"] == "socks_unavailable" for s in samples):
-        return "本地 SOCKS 端口无法连接。请确认代理客户端已启动，并核对档案中的 SOCKS 端口。"
+        return "本地代理端口无法连接。请确认代理客户端已启动并核对端口。"
     if any(s["status"] == "socks_handshake_failed" for s in samples):
-        return "本地端口可连接，但 SOCKS5 握手失败。请核对端口是否提供无需认证的 SOCKS5。"
+        return "本地端口可连接，SOCKS5 握手失败。请选择提供 SOCKS5 的 Mixed 或 SOCKS5 端口。"
     if any(s["status"] == "tls_verify_failed" for s in samples):
         return "HTTPS 证书校验失败。请核对系统时间和受信任证书。"
     if any(s["status"] in {"timeout", "timeout_partial", "partial", "invalid_response", "failed", "budget_limit"}
@@ -99,11 +101,20 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
     trace = next((s for s in samples if s["target"] == "exit_trace" and s["status"] == "ok"), {})
     rows = []
     for sample in samples:
-        edge = " / ".join(sample[key] for key in ("country", "edge", "family") if sample.get(key))
-        values = (sample.get("sample_id"), target_text(sample["target"]), status_text(sample["status"]), sample.get("expected_bytes"),
-                  sample.get("actual_bytes"), sample.get("http"), sample.get("error"), number(sample.get("rtt_ms"), 1),
-                  number(sample.get("ttfb_s")), number(sample.get("total_s", sample.get("wall_s"))),
-                  number(sample.get("mbps")), edge or None, sample.get("method"), sample.get("utc"))
+        url = sample.get("target_url")
+        domain = urlsplit(url).hostname if url else None
+        family = sample.get("family") or "未知"
+        trace_sample = sample["target"] == "exit_trace"
+        size = display_bytes(sample.get("expected_bytes"), missing="未记录" if url else "不适用")
+        values = (sample.get("sample_id"), target_text(sample["target"]), status_text(sample["status"]),
+                  "Cloudflare" if domain == "speed.cloudflare.com" else domain, domain, size,
+                  display_bytes(sample.get("actual_bytes"), missing="未测" if url else "不适用"),
+                  sample.get("http"), display_number(sample.get("total_s"), "秒", 3),
+                  display_ttfb(sample), display_number(sample.get("rtt_ms"), "ms", 1),
+                  display_number(sample.get("mbps"), "Mbps"),
+                  family if url and not trace_sample else "不适用", family if trace_sample else "不适用",
+                  sample.get("error"), sample.get("method"), url, sample.get("country"), sample.get("edge"),
+                  display_number(sample.get("wall_s"), "秒", 3), sample.get("utc"))
         rows.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
     usage = details["interface_usage"]
     by_guid = {item["id"]: item["gateways"] for item in details["gateways"]}
@@ -135,31 +146,43 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
         "<h2>诊断与参考基线</h2><p>暂无法计算参考，逐请求证据已保留。</p>"
     )
     runtime = details["runtime"]
+    environment = effective_environment(current)
     conditions = [
         ("运行 ID", run_id), ("工具版本", details["tool_version"]), ("HTTPS 实现", runtime["backend"]),
-        ("运行时", f'Python {runtime["python"]} · {runtime["architecture"]} · {runtime["tls"]}'),
+        ("Python", runtime["python"]), ("运行时架构", runtime["architecture"]), ("TLS", runtime["tls"]),
         ("运行时路径（本地）", runtime["path"]), ("能力", runtime["capabilities"]), ("curl", runtime["curl"]),
         ("本地时间", time.isoformat(timespec="seconds")), ("UTC", started), ("配置快照", profile["revision"]),
-        ("设备", settings.get("device_name") or settings.get("device_id") or "未知"),
-        ("接入网络", settings.get("network_name") or settings.get("network_id") or "未知"),
-        ("连接环境", settings.get("connection_environment") or "未知"),
-        ("线路与协议（用户声明）", f'{settings["name"]} / {protocol_label(settings)}'),
-        ("底层传输（用户声明）", TRANSPORTS[settings["transport"]][0]),
-        ("标称下行／上行 Mbps（档案）", number(settings.get("nominal_down_mbps"), 2) + " / " + number(settings.get("nominal_up_mbps"), 2)),
-        ("共享容量 Mbps／配额 GB（档案）", number(settings.get("shared_capacity_mbps"), 2) + " / " + number(settings.get("shared_quota_gb"), 2)),
-        ("入口 IP／端口（档案声明）", " / ".join(str(value) for value in (settings.get("entry"), settings.get("entry_port")) if value) or "未填写"),
+        ("参数版本备注", settings.get("variant_note") or "未设置"), ("VPS 设备", settings.get("device_name") or "未知"),
+        ("接入网络", environment.get("network_name") or "未知"), ("环境来源", environment.get("source") or "未知"),
+        ("环境确认时间", environment.get("updated_utc") or "未记录"),
+        ("线路", settings["name"]), ("代理协议声明", protocol_label(settings)),
+        ("底层传输声明", TRANSPORTS[settings["transport"]][0]),
+        ("标称下行", display_number(settings.get("nominal_down_mbps"), "Mbps", missing="未设置")),
+        ("标称上行", display_number(settings.get("nominal_up_mbps"), "Mbps", missing="未设置")),
+        ("共享容量", display_number(settings.get("shared_capacity_mbps"), "Mbps", missing="未设置")),
+        ("共享配额", display_number(settings.get("shared_quota_gb"), "GB", missing="未设置")),
+        ("入口 IP", settings.get("entry") or "未设置"), ("入口端口", settings.get("entry_port") or "未设置"),
         ("入口探针授权", "已授权" if settings["entry_allowed"] else "未授权"),
         ("协议专属握手", "未测"),
-        ("TUN（用户声明）", settings["tun"]), ("本地 SOCKS", f'127.0.0.1:{settings["port"]}'),
+        ("TUN 声明", tun_label(environment.get("tun"))), ("本地代理端口", f'127.0.0.1:{settings["port"]}'),
+        ("本地入口类型声明", {"mixed": "Mixed", "socks5": "SOCKS5", "http": "HTTP"}
+         .get(settings.get("proxy_mode"), "未知")),
+        ("实际检测路径", "显式 SOCKS5"), ("TUN 转发路径", "未测"),
         ("SOCKS 监听 PID（观察）", ", ".join(map(str, details["socks_owners"])) or "未知"),
         ("节点核验状态", "未知"), ("外部直连", "未测"),
-        ("出口国家／地址族（观察）", " / ".join(filter(None, (trace.get("country"), trace.get("family")))) or "未知"),
-        ("下载目标实际地址族", download.get("family") or "未知"),
-        ("用量", f'{details["application_bytes"]:,} / {details["budget_bytes"]:,} B'),
-        ("已测耗时", f'{details["elapsed_seconds"]:.2f} 秒'),
-        ("限量下载 TTFB", number(download.get("ttfb_s")) + " 秒" if download else "未取得完整样本"),
-        ("限量下载应用吞吐", number(download.get("mbps"), 2) + " Mbps" if download else "未取得完整样本"),
+        ("出口国家观察", trace.get("country") or "未知"),
+        ("出口观察 IP 版本", trace.get("family") or "未知"), ("下载目标 IP 版本", download.get("family") or "未知"),
+        ("实收应用载荷", display_bytes(details["application_bytes"])),
+        ("整次应用载荷预算", display_bytes(details["budget_bytes"])),
+        ("已测耗时", display_number(details["elapsed_seconds"], "秒")),
+        ("限量下载首字节响应", display_ttfb(download)),
+        ("限量下载应用吞吐", display_number(download.get("mbps"), "Mbps")),
     ]
+    if settings["protocol"] == "hysteria2":
+        conditions += [(label, "自动" if settings.get(key) == "auto" else
+                        display_number(settings.get(key), "Mbps", missing="未设置" if key in settings and settings[key] is None else "未知"))
+                       for key, label in (("hy2_up_mbps", "HY2 客户端上传声明"), ("hy2_down_mbps", "HY2 客户端下载声明"))]
+        conditions.append(("HY2 拥塞控制声明", settings.get("hy2_congestion") or "未设置"))
     labels = {"https": "HTTPS", "counters": "网卡流量", "gateways": "网关", "owners": "SOCKS 监听归属"}
     conditions += [(labels[key], status_text(value)) for key, value in details["modules"].items()]
     if details["persistence"]:
@@ -174,8 +197,9 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
 .scroll{overflow-x:auto}a{color:#2454a4}
 </style><body><main><h1>VPS NetLab 快测</h1>"""
     sample_columns = "".join(f"<th>{label}</th>" for label in (
-        "样本 ID", "探针", "结果", "预期 B", "实收 B", "HTTP", "原因", "ICMP RTT ms", "TTFB 秒", "调用／请求耗时 秒", "应用 Mbps",
-        "出口／边缘／地址族", "方法", "UTC",
+        "样本 ID", "检测项目", "结果", "目标服务", "目标域名", "预期实收", "实收数据", "HTTP 状态", "请求耗时",
+        "首字节响应", "ICMP 响应", "应用吞吐", "目标 IP 版本", "出口观察 IP 版本",
+        "原因", "方法", "完整目标 URL", "出口地区", "边缘", "调用耗时", "UTC",
     ))
     interface_columns = "".join(f"<th>{label}</th>" for label in ("网卡", "范围", "网关", "RX B", "TX B", "RX Mbps", "TX Mbps", "窗口 秒", "备注"))
     def interface_table(adapters):
@@ -195,7 +219,7 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
     html = f"""{header}
 <h2>{escape(status_text(status))}</h2><p>{escape(summary_text(status, samples, details))}</p>
 <dl>{metadata}</dl><h2>逐请求样本</h2>
-<p>部分收包的应用速率单列在对应行。ICMP 未应答只表示本次未收到回包。</p>
+<p>HTTPS 请求使用 Cloudflare 的小对象和 4 MB 限量目标。下载上限 12 秒，应用吞吐按本次请求总耗时计算。首字节响应记录收到响应开头所用时间。目标 IP 版本由代理端连接决定，出口观察记录 trace 服务看到的源 IP。应用载荷预算与 VPS 计费流量口径不同。套餐只供参考。ICMP 未应答表示本次未收到回包。</p>
 <div class="scroll"><table><thead><tr>{sample_columns}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
 <h2>Windows 网卡采样</h2><p>{escape(window_note)}</p>
 <p>接口值包含后台与协议封装流量，重复接口的计数不相加。低流量本身不说明链路故障。</p>

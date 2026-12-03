@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from diagnostics import value
 from report import STATUSES, TARGETS
+from run_context import effective_environment
 
 
 PROTOCOLS = {"hysteria2", "vless", "anytls", "other"}
@@ -85,7 +86,7 @@ def runtime_evidence(run):
     return {
         "run": "R1", "status": allowed(run.get("status"), STATUSES),
         "protocol_declared": allowed(run["settings"].get("protocol"), PROTOCOLS),
-        "tun_declared": allowed(run["settings"].get("tun"), {"on", "off"}),
+        "tun_declared": allowed(effective_environment(run).get("tun"), {"on", "off"}),
         "runtime_seconds": value(details.get("elapsed_seconds")), "application_bytes": value(details.get("application_bytes")),
         "budget_bytes": value(details.get("budget_bytes")), "interface_window_s": value(usage.get("seconds")),
         "interface_status": allowed(usage.get("status"), STATUSES), "interfaces": interfaces, "queries": queries,

@@ -6,6 +6,7 @@ from os.path import relpath
 from urllib.parse import quote
 
 from backup import report_path
+from run_context import effective_environment
 
 
 DOWNLOAD = "https_download"
@@ -30,18 +31,40 @@ def download_sample(samples):
     return candidates[-1] if candidates else {}
 
 
-def condition(run):
-    config = run["settings"]
+def condition(run, *, declared=False):
+    environment = effective_environment(run)
+    config = {**run["settings"], **{key: environment.get(key) for key in ("network_id", "tun")}}
     sample = run["sample"]
-    if (sample.get("family") not in {"IPv4", "IPv6"} or config.get("tun") not in {"on", "off"}
-            or config.get("protocol") not in {"vless", "hysteria2", "anytls"}
-            or config.get("transport") == "unknown"):
+    details = run.get("details", {})
+    family = sample.get("family")
+    parameter = details.get("parameter_id")
+    if (config.get("tun") not in {"on", "off"} or config.get("protocol") not in {"vless", "hysteria2", "anytls"}
+            or config.get("transport") in {"unknown", None}):
         return None
-    key = (run.get("revision"), run.get("mode"), *(config.get(name) for name in IDENTITIES),
-           *(sample.get(name) for name in MEASUREMENT))
+    if family not in {"IPv4", "IPv6"} and (not declared or not parameter or family not in {None, "", "unknown"}):
+        return None
+    method_fields = (sample.get(key) for key in MEASUREMENT if key != "family")
+    key = (parameter or run.get("revision"), run.get("mode"), *(config.get(name) for name in IDENTITIES),
+           *method_fields)
     if any(value is None or value == "" for value in key):
         return None
-    return (*key, run.get("details", {}).get("path_verification") or "unknown")
+    if parameter and details.get("mode") != "explicit_socks":
+        return None
+    return (*key, family or "unknown", details.get("path_verification") or "unknown")
+
+
+def display_number(value, unit, digits=2, *, missing="未测"):
+    text = metric(value, digits)
+    return f"{float(text):,.{digits}f} {unit}" if text != "—" else missing
+
+
+def display_bytes(value, *, missing="未测"):
+    return f"{value:,} B" if type(value) is int and value >= 0 else missing
+
+
+def display_ttfb(sample):
+    value = sample.get("ttfb_s")
+    return display_number(value * 1000 if isinstance(value, (int, float)) else None, "ms", 0)
 
 
 def metric(value, digits=2):

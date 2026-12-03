@@ -105,4 +105,5 @@ class HistoryViewTests(unittest.TestCase):
             history_menu(store, ui, opened.append)
             messages = stream.getvalue().splitlines()
             self.assertEqual(opened, [report.resolve()])
-            self.assertTrue(any("4000000 B" in item and "4.250 秒" in item for item in messages))
+            self.assertTrue(any("实收数据" in item and "4,000,000 B" in item for item in messages))
+            self.assertTrue(any("请求耗时" in item and "4.250 秒" in item for item in messages))

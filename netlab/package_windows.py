@@ -17,7 +17,7 @@ FILES = {
     **{f"app/{name}": name for name in (
         "netlab-launch.cmd", "netlab.py", "https_probe.py", "probes.py", "profiles.py", "report.py", "storage.py",
         "windows_native.py", "windows_metrics.py", "local_check.py", "backup.py", "history.py", "data_menu.py", "windows_icmp.py",
-        "terminal.py", "profile_ui.py", "session_ui.py", "diagnostics.py", "analysis_ui.py", "share_export.py",
+        "terminal.py", "profile_ui.py", "session_ui.py", "diagnostics.py", "analysis_ui.py", "share_export.py", "run_context.py", "profile_delete.py", "environment_ui.py",
     )},
 }
 

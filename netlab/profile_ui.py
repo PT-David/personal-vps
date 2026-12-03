@@ -10,11 +10,17 @@ from terminal import Back
 DEVICE = ("device_id", "device_name", "device_region", "device_role")
 NETWORK = ("network_id", "network_name", "connection_environment")
 NODE = ("node_id", "node_name")
+PACKAGE = ("nominal_down_mbps", "nominal_up_mbps", "shared_capacity_mbps", "shared_quota_gb")
 FIELDS = {
     "name": ("线路名称", "用于区分档案，例如 CS 日常", None),
     "protocol": ("代理协议", "代理客户端里选中的协议", None),
-    "port": ("本地 SOCKS 端口", "代理客户端在这台电脑监听的端口，例如 10808", None),
-    "tun": ("TUN 状态", "按代理客户端的实际设置选择", None),
+    "port": ("本地代理端口", "代理客户端在这台电脑监听的端口，例如 10808。可配置 Mixed、SOCKS5 或 HTTP；此版实际测 SOCKS5。", None),
+    "proxy_mode": ("本地入口类型", "代理客户端设置的监听类型，实际快测方式为 SOCKS5", None),
+    "hy2_up_mbps": ("HY2 客户端上传", "客户端参数，auto 表示自动，? 表示未知，0 按原样记录，- 表示未设置", "Mbps"),
+    "hy2_down_mbps": ("HY2 客户端下载", "客户端参数，auto 表示自动，? 表示未知，0 按原样记录，- 表示未设置", "Mbps"),
+    "hy2_congestion": ("拥塞控制声明", "记录你了解的客户端配置，例如 BBR；实际控制器未经核验", None),
+    "transport_tag": ("传输配置标签", "区分实际传输参数的简短标签，例如 XHTTP mode=auto", None),
+    "variant_note": ("参数版本备注", "供辨识的备注，例如晚间测试", None),
     "transport": ("底层传输", "TCP、WebSocket 或 QUIC 等，以节点设置为准", None),
     "entry": ("入口地址", "可获准探测的入口 IPv4／IPv6 地址", None),
     "entry_port": ("入口端口", "实际入口端口，与本地 SOCKS 端口不同", None),
@@ -31,13 +37,14 @@ FIELDS = {
     "shared_quota_gb": ("共享流量配额", "多个用户或线路共用的流量总量", "GB"),
 }
 GROUPS = {
-    "1": ("基本线路", ("name", "protocol", "port", "tun", "transport", "entry", "entry_port", "entry_allowed")),
-    "2": ("VPS／设备", DEVICE[1:]),
-    "3": ("客户端接入环境", NETWORK[1:]),
+    "1": ("基本线路", ("name", "protocol", "port", "proxy_mode", "transport", "entry", "entry_port", "entry_allowed")),
+    "2": ("VPS 设备", DEVICE[1:]),
+    "3": ("连接参数", ("variant_note", "transport_tag", "hy2_up_mbps", "hy2_down_mbps", "hy2_congestion")),
     "4": ("节点与配置", NODE[1:]),
-    "5": ("套餐参数", ("nominal_down_mbps", "nominal_up_mbps", "shared_capacity_mbps", "shared_quota_gb")),
+    "5": ("套餐参数", PACKAGE),
 }
-IDENTITIES = {"2": DEVICE, "3": NETWORK, "4": NODE}
+IDENTITIES = {"2": DEVICE, "4": NODE}
+PROXY_MODES = {"unknown": "未知", "mixed": "Mixed", "socks5": "SOCKS5", "http": "HTTP"}
 
 
 def port_number(text):
@@ -54,16 +61,48 @@ def choose_profile(store, ui, *, active_only=False):
     profiles = store.profiles(active_only=active_only)
     if not profiles:
         raise ValueError("没有可选档案。请在管理档案中创建或启用。")
-    labels = {}
-    for profile in profiles:
-        config = profile["settings"]
-        state = "" if profile["active"] else " · 停用"
-        labels[profile["id"]] = (
-            f"{config['name']} · {protocol_label(config)} · SOCKS {config['port']}{state}"
-        )
-    ui.screen("选择档案")
-    selected = ui.choose("档案", labels, profiles[0]["id"])
-    return next(profile for profile in profiles if profile["id"] == selected)
+    query = ""
+    page = 0
+    archived = False
+    while True:
+        candidates = [p for p in profiles if p["active"] != archived and
+                      query.casefold() in p["settings"]["name"].casefold()]
+        size = max(1, min(8, (ui.height - 10) // (5 if ui.width < 60 else 2)))
+        page = min(page, max(0, (len(candidates) - 1) // size))
+        visible = candidates[page * size:(page + 1) * size]
+        ui.screen("归档档案" if archived else "选择档案")
+        ui.field("名称筛选", query or "全部")
+        if visible:
+            ui.table(("编号", "档案名称", "协议", "VPS", "收藏"), [
+                (str(i), p["settings"]["name"], protocol_label(p["settings"]),
+                 p["settings"].get("device_name") or "未设置", "已收藏" if p["favorite"] else "普通")
+                for i, p in enumerate(visible, 1)], card_below=60)
+        else:
+            ui.write("没有符合条件的档案。", indent=2)
+        options = {str(i): f"选择 {i}" for i in range(1, len(visible) + 1)}
+        options["f"] = "按名称查找"
+        if not active_only:
+            options["a"] = "查看活动档案" if archived else "查看归档"
+        if page:
+            options["p"] = "上一页"
+        if (page + 1) * size < len(candidates):
+            options["n"] = "下一页"
+        options["0"] = "返回"
+        action = ui.menu(options, "1" if visible else "0", compact=True)
+        if action == "0":
+            raise Back
+        if action == "a":
+            archived, page = not archived, 0
+        elif action == "f":
+            try:
+                query = ui.ask("输入名称的一部分，留空查看全部", back=True)
+                page = 0
+            except Back:
+                continue
+        elif action in {"n", "p"}:
+            page += 1 if action == "n" else -1
+        else:
+            return visible[int(action) - 1]
 
 
 def display_value(config, field):
@@ -74,8 +113,14 @@ def display_value(config, field):
         return TRANSPORTS[value][0]
     if field == "entry_allowed":
         return "已授权" if value else "未授权"
-    if value in (None, ""):
+    if field == "proxy_mode":
+        return PROXY_MODES.get(value, "未知")
+    if value == "unknown" or field in {"hy2_up_mbps", "hy2_down_mbps"} and field not in config:
         return "未知"
+    if value in (None, ""):
+        return "未设置"
+    if value == "auto":
+        return "自动"
     unit = FIELDS[field][2]
     return f"{value} {unit}" if unit else str(value)
 
@@ -87,7 +132,8 @@ def choose_protocol(ui, current=None):
 def update_field(ui, config, field):
     label, help_text, unit = FIELDS[field]
     ui.screen("编辑 " + label, help_text + (f"（{unit}）" if unit else ""))
-    old = config.get(field)
+    bandwidth = field in {"hy2_up_mbps", "hy2_down_mbps"}
+    old = config.get(field, "unknown" if bandwidth else None)
     if field == "protocol":
         protocol = choose_protocol(ui, old)
         if protocol != old:
@@ -97,8 +143,8 @@ def update_field(ui, config, field):
         choices = {key: TRANSPORTS[key][0] for key in PROTOCOLS[config["protocol"]].transports}
         config[field] = ui.choose(label, choices, old)
         return
-    if field == "tun":
-        config[field] = ui.choose(label, {"未知": "未知", "on": "已开启", "off": "已关闭"}, old or "未知")
+    if field == "proxy_mode":
+        config[field] = ui.choose(label, PROXY_MODES, old or "unknown")
         return
     if field == "entry_allowed":
         if not config.get("entry"):
@@ -118,6 +164,11 @@ def update_field(ui, config, field):
                 return str(ipaddress.ip_address(value))
             except ValueError:
                 raise ValueError("请输入 IPv4 或 IPv6 地址。") from None
+        if bandwidth:
+            if value.lower() in {"auto", "自动"}:
+                return "auto"
+            if value in {"?", "unknown", "未知"}:
+                return "unknown"
         if unit:
             try:
                 result = float(value)
@@ -129,11 +180,11 @@ def update_field(ui, config, field):
         return value
 
     hint = "回车保留" if field in ("name", "port") else "回车保留，- 清空"
-    updated = ui.ask(f"{label}（{hint}）", str(old) if old not in (None, "") else "", parse, back=True)
+    updated = ui.ask(f"{label}（{hint}）", str(old) if old not in (None, "") else "-" if bandwidth else "", parse, back=True)
     if updated == old or old is None and updated == "":
         return
     config[field] = updated
-    if field == "entry":
+    if field in {"entry", "entry_port"}:
         config["entry_allowed"] = False
 
 
@@ -148,7 +199,7 @@ def replace_identity(store, ui, config, fields, title):
         if compatible_node and other.get(key) and other[key] != config.get(key):
             available.setdefault(other[key], other)
     options = {"new": "创建新的身份"}
-    options.update({value: snapshot.get(label) or f"未命名 · {snapshot['name']}"
+    options.update({value: snapshot.get(label) or f"未命名（{snapshot['name']}）"
                     for value, snapshot in available.items()})
     ui.screen(f"更换{title}", "历史使用原配置快照。")
     choice = ui.choose("新身份", options)
@@ -159,28 +210,31 @@ def replace_identity(store, ui, config, fields, title):
         config.update({field: available[choice].get(field) for field in fields})
     if fields in (DEVICE, NODE):
         if fields == DEVICE:
-            config.update(node_id=uuid4().hex, node_name=None)
+            config.update(line_id=uuid4().hex, node_id=uuid4().hex, node_name=None)
+            config.update({field: available[choice].get(field) if choice != "new" else None for field in PACKAGE})
         config.update(entry="", entry_port=None, entry_allowed=False, hops=[config["node_id"]])
 
 
 def edit_group(store, ui, pending, key):
     title, fields = GROUPS[key]
+    fields = tuple(field for field in fields if not field.startswith("hy2_") or pending["protocol"] == "hysteria2")
     note = None
     while True:
         explanation = {
             "2": "VPS 是这个档案关联的服务器。",
-            "3": "接入网络是运行 NetLab 的电脑所在网络。",
+            "3": "先在代理客户端应用实际参数，再在此填写声明。",
             "4": "节点是代理客户端配置的具体入口。",
             "5": "套餐单位见各字段，不确定可以留空。",
         }.get(key)
         ui.screen(title, explanation, note)
         note = None
-        options = {str(index): f"{FIELDS[field][0]} · {display_value(pending, field)}"
-                   for index, field in enumerate(fields, 1)}
+        ui.table(("编号", "字段", "当前值"), [(index, FIELDS[field][0], display_value(pending, field))
+                  for index, field in enumerate(fields, 1)])
+        options = {str(index): f"编辑 {index}" for index in range(1, len(fields) + 1)}
         if key in IDENTITIES:
             options["r"] = "更换" + {"2": " VPS", "3": "接入网络", "4": "节点"}[key]
         options["0"] = "返回"
-        choice = ui.menu(options)
+        choice = ui.menu(options, compact=True)
         try:
             if choice == "0":
                 return
@@ -199,8 +253,8 @@ def confirm_save(store, ui, config, previous):
     ui.screen("保存预览", "当前操作将在本地保存一个配置快照。")
     changed = []
     for field in FIELDS:
-        if field in config and (previous is None and field in ("name", "protocol", "port", "tun")
-                                or previous is not None and config.get(field) != old.get(field)):
+        if field in config and (previous is None and field in ("name", "protocol", "port")
+                                or previous is not None and display_value(config, field) != display_value(old, field)):
             value = display_value(config, field)
             if previous:
                 value = display_value(old, field) + " → " + value
@@ -215,33 +269,32 @@ def confirm_save(store, ui, config, previous):
     if ui.menu({"1": "保存", "0": "取消保存"}, "0") != "1":
         raise Back
     if previous and config.get("node_id") == old.get("node_id") and any(
-            config.get(key) != old.get(key) for key in ("protocol", "transport", "entry", "entry_port")):
+            config.get(key) != old.get(key) for key in ("protocol", "entry", "entry_port")):
         config["node_id"] = uuid4().hex
         config["hops"] = [config["node_id"]]
+        if any(config.get(key) != old.get(key) for key in ("entry", "entry_port")):
+            config["entry_allowed"] = False
     return store.save_profile(normalize_settings(config), previous)
 
 
 def new_profile(store, ui):
-    ui.screen("快捷建档", "只需线路名称、协议、本地 SOCKS 端口。")
+    ui.screen("快捷建档", "填写线路名称、代理协议和本地代理端口即可。")
     name = ui.ask("线路名称", "当前线路", back=True)
     protocol = choose_protocol(ui)
-    port = ui.ask("本地 SOCKS 端口", "10808", port_number, back=True)
-    selected = store.latest_profile()
-    inherited = selected["settings"] if selected else {}
-    config = {field: inherited[field] for field in (*DEVICE, *NETWORK) if field in inherited}
+    port = ui.ask("本地代理端口", "10808", port_number, back=True)
     node = uuid4().hex
-    config.update(name=name, protocol=protocol, protocol_raw=protocol, port=port, tun="未知",
-                  device_id=config.get("device_id") or uuid4().hex,
-                  network_id=config.get("network_id") or uuid4().hex,
-                  line_id=uuid4().hex, node_id=node, hops=[node], entry="", entry_port=None, entry_allowed=False)
+    config = dict(name=name, protocol=protocol, protocol_raw=protocol, port=port, tun="未知",
+                  device_id=uuid4().hex, line_id=uuid4().hex, node_id=node, hops=[node],
+                  entry="", entry_port=None, entry_allowed=False)
     return confirm_save(store, ui, normalize_settings(config), None)
 
 
 def edit_profile(store, ui, profile):
     config = dict(profile["settings"])
     while True:
-        summary = f"{config['name']} · {protocol_label(config)}\nSOCKS {config['port']} · TUN {config.get('tun') or '未知'}"
-        ui.screen("编辑档案", summary)
+        ui.screen("编辑档案")
+        ui.fields((("档案名称", config["name"]), ("代理协议", protocol_label(config)),
+                   ("本地代理端口", config["port"]), ("VPS", config.get("device_name") or "未设置")))
         options = {key: details[0] for key, details in GROUPS.items()}
         options.update({"s": "预览并保存", "0": "放弃更改"})
         action = ui.menu(options, "1")
@@ -253,3 +306,48 @@ def edit_profile(store, ui, profile):
             except Back:
                 continue
         edit_group(store, ui, config, action)
+
+
+def prepare_variant(store, ui, profile, *, temporary=False):
+    original = profile["settings"]
+    config = dict(original)
+    ui.screen("临时参数测试" if temporary else "复制已有档案")
+    ui.fields((("模板", original["name"]), ("VPS", original.get("device_name") or "未设置"),
+               ("代理协议", protocol_label(original)), ("本地代理端口", original["port"])))
+    ui.write("默认使用模板的 VPS、线路、节点和连接参数。", indent=2)
+    if not temporary:
+        config["name"] = ui.ask("档案名称", original["name"] + " 副本", back=True)
+        identity = ui.menu({"1": "沿用模板 VPS", "2": "选择或创建其他 VPS", "0": "取消"}, "1", compact=True)
+        if identity == "0":
+            raise Back
+        if identity == "2":
+            replace_identity(store, ui, config, DEVICE, "VPS")
+            if not config.get("device_name"):
+                config["device_name"] = ui.ask("VPS 名称", back=True) or None
+    while True:
+        ui.screen("参数差异预览")
+        ui.field("档案名称", config["name"])
+        for field in ("device_name", "entry", "hy2_up_mbps", "hy2_down_mbps", "hy2_congestion",
+                      "transport_tag", "variant_note"):
+            if display_value(config, field) != display_value(original, field):
+                ui.field(FIELDS[field][0], f"{display_value(original, field)} → {display_value(config, field)}")
+        if config.get("device_id") != original.get("device_id"):
+            ui.field("VPS 关联", "已更换")
+        ui.write("先在代理客户端选定线路并应用对应参数，再确认快测。", indent=2)
+        action = ui.menu({"1": "编辑连接参数", "2": "确认临时快测" if temporary else "保存为常用档案", "0": "取消"},
+                         compact=True)
+        if action == "0":
+            raise Back
+        if action == "1":
+            edit_group(store, ui, config, "3")
+            continue
+        if config.get("entry_allowed"):
+            keep = ui.menu({"1": "保留同一入口的探测许可", "2": "关闭入口探测", "0": "取消"}, "2")
+            if keep == "0":
+                raise Back
+            config["entry_allowed"] = keep == "1"
+        if temporary:
+            if config == original:
+                return profile
+            return {**profile, "settings": config, "template_revision": profile["revision"], "revision": uuid4().hex}
+        return store.save_profile(config, None, select=False)

@@ -2,7 +2,7 @@
 import sqlite3
 
 from diagnostics import REASON, THRESHOLDS, read_analysis, short_summary
-from history import metric
+from history import display_number
 from share_export import export_run
 from terminal import Back
 
@@ -10,21 +10,40 @@ from terminal import Back
 def review(store, ui, run, samples):
     data = read_analysis(store, run, samples)
     history = data["historical"]
-    ui.screen("诊断与基线", short_summary(data))
-    ui.field("套餐参考比", f"{metric(data['nominal_percent'], 1)} %")
-    ui.field("历史保持率", f"{metric(data['retention_percent'], 1)} %")
-    ui.field("同条件样本", f"{history['count']} 项 · 中位 {metric(history['median_mbps'])} Mbps")
-    ui.field("范围／TTFB 中位", f"{metric(history['min_mbps'])}–{metric(history['max_mbps'])} Mbps · "
-             f"{metric(history['ttfb_median_s'], 3)} 秒")
-    ui.field("置信度", "中" if data["confidence"] == "medium" else "低")
-    ui.write("观测范围为当前应用路径，故障段未定位。", indent=2)
-    ui.section("纳入与排除")
-    if not data["reference_samples"]:
-        ui.write("同一配置尚无可审阅的历史。", indent=2)
-    for item in data["reference_samples"]:
-        label = (item["start_utc"] or "时间未知").replace("T", " ")[:16]
-        ui.field(label, f"{REASON[item['reason']]} · {metric(item['mbps'])} Mbps")
-    ui.ask("回车返回")
+    ui.screen("历史性能参考（基线）")
+    ui.write(short_summary(data), indent=2)
+    ui.fields((("参考依据", {"raw": "历史原值", "declared": "声明条件相近", "verified": "条件已核验"}[data["mode"]]),
+               ("目标 IP 版本", data["target_family"] or "未知"),
+               ("接入网络声明", "已记录" if data["network_known"] else "未知"),
+               ("TUN 声明", "已记录" if data["tun_known"] else "未知"),
+               ("有效历史样本", history["count"]), ("参考所需样本", data["minimum_samples"]),
+               ("下载中位数", display_number(history["median_mbps"], "Mbps", missing="样本不足")),
+               ("最低下载", display_number(history["min_mbps"], "Mbps", missing="样本不足")),
+               ("最高下载", display_number(history["max_mbps"], "Mbps", missing="样本不足")),
+               ("历史保持率", display_number(data["retention_percent"], "%", 1, missing="无可用参考")),
+               ("套餐参考比", display_number(data["nominal_percent"], "%", 1, missing="无可用参考"))))
+    if ui.menu({"1": "查看纳入依据", "0": "返回"}, compact=True) == "1":
+        rows = data["reference_samples"]
+        size = max(1, min(8, (ui.height - 8) // (4 if ui.width < 72 else 1)))
+        page = 0
+        while True:
+            ui.screen("参考样本纳入依据")
+            visible = rows[page * size:(page + 1) * size]
+            ui.table(("序号", "时间", "纳入依据", "应用下载"), [
+                (index, (item["start_utc"] or "时间未知").replace("T", " ")[:16],
+                 REASON[item["reason"]], display_number(item["mbps"], "Mbps"))
+                for index, item in enumerate(visible, page * size + 1)])
+            if not rows:
+                ui.write("本线路没有可审阅的历史。", indent=2)
+            options = {"0": "返回"}
+            if (page + 1) * size < len(rows):
+                options["n"] = "下一页"
+            if page:
+                options["p"] = "上一页"
+            choice = ui.menu(options, compact=True)
+            if choice == "0":
+                break
+            page += 1 if choice == "n" else -1
     return "已按当前规则重新计算参考。"
 
 
@@ -71,7 +90,7 @@ def edit_thresholds(store, ui):
     ui.screen("诊断参考阈值", "只适用于至少五个已核验且条件相同的有效历史样本。")
     low = ui.ask("严重退化参考值（%）", f"{severe:g}", float, back=True)
     high = ui.ask("退化参考值（%）", f"{degraded:g}", float, back=True)
-    ui.field("参考阈值", f"{low:g}%／{high:g}%")
+    ui.fields((("严重退化参考值", f"{low:g}%"), ("退化参考值", f"{high:g}%")))
     if ui.menu({"1": "保存阈值", "0": "返回"}, "0") == "1":
         store.set_reference_thresholds(low, high)
         return "参考阈值已保存。"

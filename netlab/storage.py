@@ -11,6 +11,7 @@ from uuid import uuid4
 from backup import create_backup, copy_database, report_path, validate_database
 from probes import utc_now
 from profiles import normalize_settings
+from run_context import TUN, parameter_id
 
 
 VERSION = 3
@@ -104,7 +105,8 @@ def interrupted_cutoff():
 
 def profile_row(row):
     return {"id": row["profile_id"], "revision": row["id"], "active": bool(row["active"]),
-            "settings": normalize_settings(json.loads(row["settings"]))}
+            "settings": normalize_settings(json.loads(row["settings"])),
+            "favorite": bool(row["favorite"]) if "favorite" in row.keys() else False}
 
 
 def run_row(row):
@@ -150,11 +152,14 @@ class Store:
     def profiles(self, *, active_only=False):
         with closing(self.connect()) as conn:
             rows = conn.execute(
-                "SELECT c.id, c.profile_id, c.settings, p.active FROM profiles p "
+                "SELECT c.id, c.profile_id, c.settings, p.active, f.key IS NOT NULL AS favorite FROM profiles p "
                 "JOIN config_versions c ON p.current_revision = c.id "
                 "LEFT JOIN app_state s ON s.key = 'selected_profile' AND s.value = p.id "
+                "LEFT JOIN app_state f ON f.key = 'favorite:' || p.id "
                 "WHERE (? = 0 OR p.active = 1) "
-                "ORDER BY s.value IS NOT NULL DESC, c.created_utc DESC, c.rowid DESC", (int(active_only),)
+                "ORDER BY p.active DESC, s.value IS NOT NULL DESC, f.key IS NOT NULL DESC, "
+                "(SELECT MAX(r.start_utc) FROM runs r JOIN config_versions rc ON rc.id=r.revision "
+                " WHERE rc.profile_id=p.id) DESC, c.created_utc DESC, c.rowid DESC", (int(active_only),)
             )
             return [profile_row(row) for row in rows]
 
@@ -186,7 +191,7 @@ class Store:
         conn.execute("INSERT INTO app_state VALUES ('selected_profile', ?) "
                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (profile_id,))
 
-    def save_profile(self, settings, previous):
+    def save_profile(self, settings, previous, *, select=True):
         settings = normalize_settings(settings)
         if previous and settings == previous["settings"]:
             return previous
@@ -203,20 +208,74 @@ class Store:
                     raise ValueError("档案已被另一操作修改，请重新打开。")
             else:
                 conn.execute("INSERT INTO profiles(id, current_revision) VALUES (?, ?)", (profile_id, revision))
-                self._select(conn, profile_id)
+                if select:
+                    self._select(conn, profile_id)
             active = bool(conn.execute("SELECT active FROM profiles WHERE id = ?", (profile_id,)).fetchone()[0])
         return {"id": profile_id, "revision": revision, "settings": settings, "active": active}
 
-    def begin_run(self, revision):
+    def environment(self):
+        with closing(self.connect()) as conn:
+            row = conn.execute("SELECT value FROM app_state WHERE key='current_environment'").fetchone()
+        return json.loads(row[0]) if row else {"tun": "unknown", "source": "尚未声明"}
+
+    def save_environment(self, environment):
+        if environment.get("tun") not in TUN:
+            raise ValueError("TUN 声明无效。")
+        environment = {**environment, "source": "用户声明", "updated_utc": utc_now()}
+        with closing(self.connect()) as conn, conn:
+            conn.execute("INSERT INTO app_state VALUES ('current_environment', ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                         (json.dumps(environment, ensure_ascii=False),))
+        return environment
+
+    def networks(self):
+        with closing(self.connect()) as conn:
+            rows = conn.execute("SELECT details FROM runs ORDER BY start_utc DESC")
+            networks = {}
+            for row in rows:
+                environment = json.loads(row["details"]).get("environment") or {}
+                if environment.get("network_id") and environment.get("network_name"):
+                    networks.setdefault(environment["network_id"], environment["network_name"])
+        current = self.environment()
+        if current.get("network_id") and current.get("network_name"):
+            networks[current["network_id"]] = current["network_name"]
+        return networks
+
+    def toggle_favorite(self, profile):
+        key = "favorite:" + profile["id"]
+        with closing(self.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT 1 FROM profiles WHERE id=?", (profile["id"],)).fetchone():
+                raise ValueError("档案已删除。")
+            if not conn.execute("DELETE FROM app_state WHERE key=?", (key,)).rowcount:
+                conn.execute("INSERT INTO app_state VALUES (?, '1')", (key,))
+                return True
+        return False
+
+    def begin_run(self, revision, *, environment=None, variant=None):
         run_id = uuid4().hex
         start = utc_now()
         with closing(self.connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            active = conn.execute("SELECT 1 FROM profiles WHERE current_revision = ? AND active = 1", (revision,)).fetchone()
+            active = conn.execute(
+                "SELECT p.id, c.settings FROM profiles p JOIN config_versions c ON c.id=p.current_revision "
+                "WHERE c.id=? AND p.active=1", (revision,)).fetchone()
             if not active:
                 raise ValueError("档案已停用或已修改，请重新选择后快测。")
-            conn.execute("INSERT INTO runs(id, revision, mode, start_utc, status) VALUES (?, ?, 'quick', ?, 'running')",
-                         (run_id, revision, start))
+            settings = normalize_settings(json.loads(active["settings"]))
+            details = {}
+            if variant:
+                settings = normalize_settings(variant["settings"])
+                revision = variant["revision"]
+                conn.execute("INSERT INTO config_versions VALUES (?, ?, ?, ?)",
+                             (revision, active["id"], start, json.dumps(settings, ensure_ascii=False)))
+                index_revision(conn, revision, settings)
+                details["temporary_variant"] = True
+            if environment is not None:
+                details.update(environment=environment, parameter_id=parameter_id(settings), mode="explicit_socks")
+            conn.execute("INSERT INTO runs(id, revision, mode, start_utc, status, details) "
+                         "VALUES (?, ?, 'quick', ?, 'running', ?)",
+                         (run_id, revision, start, json.dumps(details, ensure_ascii=False)))
         return run_id, start
 
     def save_sample(self, run_id, sample):
@@ -236,6 +295,10 @@ class Store:
         if name:
             report_path(self.root, name)
         with closing(self.connect()) as conn, conn:
+            start = conn.execute("SELECT details FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if start is None:
+                raise ValueError("找不到运行记录。")
+            details = {**json.loads(start["details"]), **details}
             conn.execute("UPDATE runs SET end_utc = ?, status = ?, details = ?, application_bytes = ?, report = ? WHERE id = ?",
                          (utc_now(), status, json.dumps(details, ensure_ascii=False), details["application_bytes"],
                           name, run_id))
@@ -332,15 +395,18 @@ class Store:
     def reference_runs(self, current):
         with closing(self.connect()) as conn:
             rows = conn.execute(
-                "SELECT r.id, r.start_utc, r.revision, r.status, r.mode, r.details, s.details AS sample, "
+                "SELECT r.id, r.start_utc, r.revision, r.status, r.mode, r.details, c.settings, s.details AS sample, "
                 "a.key IS NOT NULL AS excluded FROM runs r "
+                "JOIN config_versions c ON c.id=r.revision JOIN revision_index v ON v.revision=r.revision "
                 "LEFT JOIN app_state a ON a.key = 'exclude:' || r.id "
                 "LEFT JOIN samples s ON s.id = (SELECT id FROM samples WHERE run_id=r.id "
                 "AND target='https_download' ORDER BY id DESC LIMIT 1) "
-                "WHERE r.revision=? AND r.start_utc < ? ORDER BY r.start_utc DESC, r.rowid DESC LIMIT 30",
-                (current["revision"], current["start_utc"]),
+                "WHERE (r.revision=? OR (? IS NOT NULL AND v.line=?)) AND r.start_utc < ? "
+                "ORDER BY r.start_utc DESC, r.rowid DESC LIMIT 30",
+                (current["revision"], current["settings"].get("line_id"), current["settings"].get("line_id"),
+                 current["start_utc"]),
             )
-            return [{**dict(row), "settings": current["settings"], "details": json.loads(row["details"]),
+            return [{**dict(row), "settings": normalize_settings(json.loads(row["settings"])), "details": json.loads(row["details"]),
                      "sample": json.loads(row["sample"]) if row["sample"] else {}} for row in rows]
 
     def report_file(self, name):
