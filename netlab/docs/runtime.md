@@ -1,6 +1,6 @@
-# Alpha.4 运行时和打包
+# Windows 运行时和打包
 
-Windows ZIP 为架构无关的 Python 源码与启动脚本，对 x64 和 ARM64 使用对应的 Windows Python 3.10+。包内没有 Python、curl、OpenSSL 或其他第三方二进制。Windows Python 的标准库 `ssl` 从系统加载信任证书，其 OpenSSL 版本、解释器路径和架构记录在本地报告中。PowerShell 和 Windows .NET 接口来自系统。已有 Rich 可选用，纯文本无需安装依赖。没有需要随包分发的第三方许可证文件。 [Python Windows 安装](https://docs.python.org/3/using/windows.html) · [Python SSL 默认信任库](https://docs.python.org/3/library/ssl.html#ssl.SSLContext.load_default_certs)
+Beta.1 Windows ZIP 包含 Python 源码与启动脚本，验收平台为 Windows x64，使用 Windows Python 3.10+。包内没有 Python、curl、OpenSSL 或其他第三方二进制。Windows Python 的标准库 `ssl` 从系统加载信任证书，其 OpenSSL 版本、解释器路径和架构记录在本地报告中。PowerShell 和 Windows .NET 接口来自系统。已有 Rich 可选用，纯文本无需安装依赖。没有需要随包分发的第三方许可证文件。 [Python Windows 安装](https://docs.python.org/3/using/windows.html) · [Python SSL 默认信任库](https://docs.python.org/3/library/ssl.html#ssl.SSLContext.load_default_certs)
 
 HTTPS 使用标准库 TLS 的证书及主机名校验，经显式无认证 SOCKS5 发送域名。默认不重试、不跟随重定向、关闭自动压缩。应用字节由有界 HTTP reader 计数，按每项上限预留预算，并为读取缓冲与 TLS 记录保留余量。四个默认请求共预留小于 4.2 MB，统一每线路 10 MB。应用吞吐用实收字节除以单调墙钟时间，包含本次连接、TLS 和 HTTP。RTT／丢包等协议专属指标留待有对应证据时测量。
 
@@ -16,6 +16,6 @@ Windows 网卡计数、网关和 IPv4 SOCKS 监听 PID 来自系统 IP Helper AP
 
 迁移在一个 SQLite 写事务内完成。打开旧 schema 1／2 前使用 SQLite Backup API 制作独立一致性备份，并验证数据库完整性和外键。备份 ZIP 只包含私有数据库、该快照引用的报告和 SHA-256 清单。缺失报告记录在清单里。恢复逐项核对文件、清单与相对引用，验证后才把临时目录发布为独立新目录。 [SQLite Backup API](https://www.sqlite.org/backup.html)
 
-Beta.1 继续使用 Python 标准库和 Windows 系统 API。备用 ZIP、SVG 与 SQLite 均可离线使用，现有可选 Rich 和外部工具无需安装。Windows CI 对 Python 3.10／3.13 x64 分别验证。ARM64 留待实测。
+Beta.1 继续使用 Python 标准库和 Windows 系统 API。备份 ZIP、SVG 与 SQLite 均可离线使用，现有可选 Rich 和外部工具无需安装。Windows CI 对 Python 3.10／3.13 x64 分别验证。ARM64 留待实测。
 
 Windows IPv4 网关的单次 ICMP 探针使用 `IcmpSendEcho`。本地回环与失败状态先在 Windows CI 验证，再接入快测。网关探针有独立短期限，未应答不会改变 HTTPS 结果，也不表示业务丢包。入口 ICMP 的既有路径不变。 [Microsoft IcmpSendEcho](https://learn.microsoft.com/en-us/windows/win32/api/icmpapi/nf-icmpapi-icmpsendecho)
