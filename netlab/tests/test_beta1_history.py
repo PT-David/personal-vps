@@ -97,10 +97,12 @@ class HistoryViewTests(unittest.TestCase):
             root = Path(folder)
             _, report = old_database(root)
             store = Store(root)
-            answers = iter(("f", "1", "o", "q"))
-            selections = iter(("status", "complete"))
-            messages, opened = [], []
-            history_menu(store, messages.append, lambda *args: next(answers),
-                         lambda *args: next(selections), opened.append)
+            from io import StringIO
+            from terminal import Terminal
+            stream = StringIO()
+            opened = []
+            ui = Terminal(StringIO("f\n6\n1\n1\no\n0\n0\n"), stream, plain=True)
+            history_menu(store, ui, opened.append)
+            messages = stream.getvalue().splitlines()
             self.assertEqual(opened, [report.resolve()])
             self.assertTrue(any("4000000 B" in item and "4.250 秒" in item for item in messages))

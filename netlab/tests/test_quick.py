@@ -91,7 +91,7 @@ class HttpsTests(unittest.TestCase):
             env = {**os.environ, "PATH": directory, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
                    "SSL_CERT_FILE": str(self.certificate), "HTTPS_PROXY": "http://127.0.0.1:1",
                    "ALL_PROXY": "http://127.0.0.1:1", "NO_PROXY": "*"}
-            answers = f"\nCS <本地>\n2\n{self.port}\noff\n\n"
+            answers = f"\nCS <本地>\n2\n{self.port}\n1\n"
             result = subprocess.run([sys.executable, str(SCRIPT), "--data-dir", directory, "--plain", "start"],
                                     input=answers, encoding="utf-8", capture_output=True, env=env, timeout=25)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -140,7 +140,7 @@ class HttpsTests(unittest.TestCase):
             )
             before = len(self.server.requests)
             with patch.object(netlab, "LINE_BUDGET", 1):
-                self.assertEqual(netlab.run_quick(store, profile, lambda message: None), 0)
+                self.assertEqual(netlab.run_quick(store, profile, lambda message: None).exit_code, 0)
             self.assertEqual(len(self.server.requests), before)
             with closing(store.connect()) as db:
                 count = db.execute("SELECT count(*) FROM samples WHERE status = 'budget_exhausted'").fetchone()[0]
@@ -180,7 +180,7 @@ class HttpsTests(unittest.TestCase):
                         patch.object(netlab, "METADATA_SECONDS", 0.12), \
                         patch.dict(os.environ, SSL_CERT_FILE=str(self.certificate)):
                     start = time.monotonic()
-                    self.assertEqual(netlab.run_quick(store, profile, lambda message: None), 0)
+                    self.assertEqual(netlab.run_quick(store, profile, lambda message: None).exit_code, 0)
                     self.assertLess(time.monotonic() - start, 4)
             finally:
                 finished.set()
@@ -247,13 +247,25 @@ class HttpsTests(unittest.TestCase):
                 package.extractall(root)
             old_database(root)
             env = {**os.environ, "PYTHONIOENCODING": "utf-8", "SSL_CERT_FILE": str(self.certificate)}
-            commands = (("Start.cmd", f"2\n1\nCS fixture\n2\n{self.port}\noff\n\n1\n\n"),
-                        ("Quick.cmd", "\n"), ("Start.cmd", "4\n1\n0\n\n"))
-            for filename, inputs in commands:
-                result = subprocess.run([os.environ["ComSpec"], "/d", "/c", "call", str(root / filename)],
+            commands = (
+                ("Start.cmd", f"3\n1\nCS fixture\n2\n{self.port}\n1\n0\n1\n4\n1\n0\n0\n0\n",
+                 ["--interactive", "--plain"]),
+                ("Quick.cmd", "0\n", ["--interactive", "--plain"]),
+                ("Start.cmd", "5\n1\n1\n0\n0\n", ["--plain"]),
+            )
+            evidence = []
+            for filename, inputs, flags in commands:
+                result = subprocess.run([os.environ["ComSpec"], "/d", "/c", "call", str(root / filename), *flags],
                                         input=inputs, text=True, encoding="utf-8", errors="replace", cwd=base,
-                                        env=env, capture_output=True, timeout=45)
+                                        env={**env, "NO_COLOR": "1", "COLUMNS": "48"}, capture_output=True, timeout=45)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                evidence.append(result.stdout)
+            console = "\n".join(evidence)
+            for title in ("主菜单", "快捷建档", "正在快测", "本次快测", "最近运行"):
+                self.assertIn("NetLab  /  " + title, console)
+            for line in console.splitlines():
+                if "NetLab  /" in line or line.lstrip().startswith(("[1]", "[2]", "[3]")) or "应用测量" in line:
+                    print(f"Windows CLI | {line.strip()}")
             with closing(sqlite3.connect(root / "data/netlab.sqlite3")) as db:
                 rows = db.execute("SELECT details, report FROM runs WHERE id NOT IN ('r0','r1','r2','r3','r4') ORDER BY start_utc").fetchall()
                 self.assertEqual(db.execute("SELECT count(*) FROM config_versions").fetchone()[0], 4)

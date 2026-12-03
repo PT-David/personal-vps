@@ -147,6 +147,8 @@ class Terminal:
                 raise
             if not line:
                 raise EOFError
+            if not self.source.isatty():
+                self.destination.write("\n")
             entered = line.strip()
             if back and entered == ":q":
                 raise Back
@@ -179,9 +181,3 @@ class Terminal:
         if index == "0":
             raise Back
         return keys[int(index) - 1]
-
-
-if __name__ == "__main__":
-    terminal = Terminal(plain=True, width=40)
-    terminal.screen("主菜单", "演示线路 · Hysteria 2 · SOCKS 10808\nTUN 未知 · 节点未核验")
-    terminal.menu({"1": "快测当前线路", "2": "切换线路", "3": "历史与报告", "0": "退出"}, "0")

@@ -248,7 +248,7 @@ class Store:
         args = []
         for key, column in {
             **{key: key for key in DIMENSIONS}, "revision": "revision", "exclude": "id",
-            "on_or_after": "start_utc", "before": "start_utc", "status": "display_status",
+            "on_or_after": "start_utc", "before": "start_utc", "status": "display_status", "profile": "profile_id",
         }.items():
             if key in filters:
                 comparison = {"exclude": "!=", "on_or_after": ">=", "before": "<"}.get(key, "=")

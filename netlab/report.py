@@ -100,7 +100,7 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
     for sample in samples:
         edge = " / ".join(sample[key] for key in ("country", "edge", "family") if sample.get(key))
         values = (sample.get("sample_id"), target_text(sample["target"]), status_text(sample["status"]), sample.get("expected_bytes"),
-                  sample.get("actual_bytes"), sample.get("http"), sample.get("error"),
+                  sample.get("actual_bytes"), sample.get("http"), sample.get("error"), number(sample.get("rtt_ms"), 1),
                   number(sample.get("ttfb_s")), number(sample.get("total_s", sample.get("wall_s"))),
                   number(sample.get("mbps")), edge or None, sample.get("method"), sample.get("utc"))
         rows.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
@@ -150,6 +150,7 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
         ("SOCKS 监听 PID（观察）", ", ".join(map(str, details["socks_owners"])) or "未知"),
         ("节点核验状态", "未知"), ("外部直连", "未测"),
         ("出口国家／地址族（观察）", " / ".join(filter(None, (trace.get("country"), trace.get("family")))) or "未知"),
+        ("下载目标实际地址族", download.get("family") or "未知"),
         ("用量", f'{details["application_bytes"]:,} / {details["budget_bytes"]:,} B'),
         ("已测耗时", f'{details["elapsed_seconds"]:.2f} 秒'),
         ("限量下载 TTFB", number(download.get("ttfb_s")) + " 秒" if download else "未取得完整样本"),
@@ -169,7 +170,7 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
 .scroll{overflow-x:auto}a{color:#2454a4}
 </style><body><main><h1>VPS NetLab 快测</h1>"""
     sample_columns = "".join(f"<th>{label}</th>" for label in (
-        "样本 ID", "探针", "结果", "预期 B", "实收 B", "HTTP", "原因", "TTFB 秒", "耗时 秒", "应用 Mbps",
+        "样本 ID", "探针", "结果", "预期 B", "实收 B", "HTTP", "原因", "ICMP RTT ms", "TTFB 秒", "调用／请求耗时 秒", "应用 Mbps",
         "出口／边缘／地址族", "方法", "UTC",
     ))
     interface_columns = "".join(f"<th>{label}</th>" for label in ("网卡", "范围", "网关", "RX B", "TX B", "RX Mbps", "TX Mbps", "窗口 秒", "备注"))
