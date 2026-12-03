@@ -16,14 +16,14 @@ FILES = {
     "docs/runtime.md": "docs/runtime.md",
     **{f"app/{name}": name for name in (
         "netlab-launch.cmd", "netlab.py", "https_probe.py", "probes.py", "profiles.py", "report.py", "storage.py",
-        "windows_native.py", "windows_metrics.py", "local_check.py",
+        "windows_native.py", "windows_metrics.py", "local_check.py", "backup.py", "history.py", "data_menu.py",
     )},
 }
 
 
 def build(destination):
     destination.mkdir(parents=True, exist_ok=True)
-    archive = destination / f"VPS-NetLab-{VERSION}-windows-x64-arm64.zip"
+    archive = destination / f"VPS-NetLab-{VERSION}-windows-x64.zip"
     temporary = archive.with_suffix(".tmp")
     with ZipFile(temporary, "w") as package:
         for name, source in sorted(FILES.items()):

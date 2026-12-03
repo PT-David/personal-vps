@@ -40,13 +40,14 @@ class Alpha2Tests(unittest.TestCase):
             refused.bind(("127.0.0.1", 0))
             port = refused.getsockname()[1]
             no_curl = {**os.environ, "PATH": str(outside), "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
-            args = [sys.executable, str(app / "netlab.py"), "--plain", "quick"]
-            run = subprocess.run(args, input=f"测试线路\n2\n{port}\noff\n\n", text=True, encoding="utf8",
+            args = [sys.executable, str(app / "netlab.py"), "--plain", "start"]
+            run = subprocess.run(args, input=f"\n测试线路\n2\n{port}\noff\n\n", text=True, encoding="utf8",
                                  cwd=outside, env=no_curl, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             old = package
             package = old.rename(outside / "移动 后")
             args[1] = str(package / "app/netlab.py")
+            args[-1] = "quick"
             run = subprocess.run(args, input="", text=True, encoding="utf8",
                                  cwd=outside, env=no_curl, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

@@ -294,10 +294,6 @@ class Store:
                 choices[row["value"]] = label or "未命名"
         return choices
 
-    def previous_run(self, revision, run_id):
-        return next((run for run in self.history({"revision": revision, "exclude": run_id})
-                     if self.report_file(run["report"])), None)
-
     def report_file(self, name):
         if name:
             try:

@@ -5,6 +5,7 @@ from datetime import datetime
 import errno
 import ipaddress
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import platform
@@ -20,6 +21,9 @@ import webbrowser
 if sys.version_info < (3, 10):
     sys.exit("VPS NetLab requires Python 3.10 or newer.")
 
+from backup import create_backup
+from data_menu import backup_menu, history_menu, report_menu
+from history import observations, partition_interfaces
 from https_probe import READ_BLOCK, transfer
 from local_check import local_check
 from probes import (LINE_BUDGET, QUICK_DOWNLOAD, QUICK_LIGHT, ProcessGroup, curl_diagnostics,
@@ -31,7 +35,7 @@ from windows_metrics import (END_SECONDS, METADATA_SECONDS, START_SECONDS, compa
                              query_windows, unavailable_query)
 
 
-VERSION = "0.1.0-alpha.4"
+VERSION = "0.1.0-beta.1"
 
 
 def data_directory():
@@ -127,6 +131,7 @@ def edit_profile(store, previous):
     old = previous["settings"] if previous else {}
     local = store.latest_profile()
     device = local["settings"] if local else {}
+    inherited = {key: device.get(key) for key in PROFILE_CONTEXT} if previous is None else old
     name = ask("线路名称", old.get("name", "当前线路"))
     protocol = choose_option("代理协议", {key: value.name for key, value in PROTOCOLS.items()},
                              old.get("protocol", "other"))
@@ -152,22 +157,115 @@ def edit_profile(store, previous):
     ))
     ids["node_id"] = (old.get("node_id") if same_node else None) or uuid4().hex
     settings = normalize_settings({
-        **ids, "name": name, "protocol": protocol, "protocol_raw": raw, "transport": transport, "port": port,
-        "tun": tun, "entry": entry, "entry_port": entry_port, "entry_allowed": entry_allowed, "hops": [ids["node_id"]],
+        **inherited, **ids, "name": name, "protocol": protocol, "protocol_raw": raw, "transport": transport, "port": port,
+        "tun": tun, "entry": entry, "entry_port": entry_port, "entry_allowed": entry_allowed,
+        "hops": old.get("hops") or [ids["node_id"]] if same_node else [ids["node_id"]],
     })
     return store.save_profile(settings, previous)
 
 
-def choose_profile(store):
-    profiles = store.profiles()
+DEVICE_FIELDS = ("device_id", "device_name", "device_region", "device_role")
+NETWORK_FIELDS = ("network_id", "network_name", "connection_environment")
+PROFILE_CONTEXT = (*DEVICE_FIELDS, *NETWORK_FIELDS)
+
+
+def choose_profile(store, *, active_only=False):
+    profiles = store.profiles(active_only=active_only)
     if not profiles:
-        return edit_profile(store, None)
+        raise ValueError("没有可选档案，请先在 Start.cmd 中新建或启用档案。")
     labels = {p["id"]: f"{p['settings']['name']} · {protocol_label(p['settings'])} · SOCKS {p['settings']['port']}"
-              for p in profiles}
-    profile_id = choose_option("选择当前代理已切换到的档案", labels, profiles[0]["id"])
-    selected = next(p for p in profiles if p["id"] == profile_id)
-    store.select_profile(selected)
-    return selected
+              + ("" if p["active"] else " · 已停用") for p in profiles}
+    profile_id = choose_option("选择档案", labels, profiles[0]["id"])
+    return next(p for p in profiles if p["id"] == profile_id)
+
+
+def optional_label(prompt, existing):
+    return ask(prompt + "（- 清空）", existing or "", lambda value: None if value in {"", "-"} else value)
+
+
+def optional_amount(prompt, existing):
+    def parse(value):
+        if value in ("", "-"):
+            return None
+        try:
+            number = float(value)
+            if number >= 0 and isfinite(number):
+                return number
+        except ValueError:
+            pass
+        raise ValueError("请输入非负数字、留空或用 - 清除。")
+
+    return ask(prompt + "（- 清空）", str(existing) if existing is not None else "", parse)
+
+
+def configure_context(store, settings, fields, kind):
+    key, label = fields[:2]
+    available = {}
+    for option in store.profiles():
+        old = option["settings"]
+        if old.get(key):
+            available.setdefault(old[key], old)
+    options = {"keep": "保留当前身份", "new": "新建身份"}
+    options.update({value: f"{snapshot.get(label) or '未命名'} · {value[:8]}"
+                    for value, snapshot in available.items() if value != settings.get(key)})
+    choice = choose_option(kind, options, "keep")
+    if choice == "new":
+        settings.update({field: None for field in fields})
+        settings[key] = uuid4().hex
+    elif choice != "keep":
+        settings.update({field: available[choice].get(field) for field in fields})
+
+
+def edit_advanced(store, previous):
+    settings = dict(previous["settings"])
+    configure_context(store, settings, DEVICE_FIELDS, "设备身份")
+    configure_context(store, settings, NETWORK_FIELDS, "接入网络身份")
+    for field, label in (
+        ("device_name", "设备名称"), ("device_region", "设备地区"), ("device_role", "设备角色"),
+        ("network_name", "接入网络名称"), ("connection_environment", "接入环境（如 Wi-Fi／移动网）"),
+        ("node_name", "节点名称"),
+    ):
+        settings[field] = optional_label(label, settings.get(field))
+    if ask("更换节点身份？输入 yes 确认", "") == "yes":
+        settings["node_id"] = uuid4().hex
+        settings["hops"] = [settings["node_id"]]
+    for field, label in (
+        ("nominal_down_mbps", "标称下行 Mbps"), ("nominal_up_mbps", "标称上行 Mbps"),
+        ("shared_capacity_mbps", "共享容量 Mbps"), ("shared_quota_gb", "共享配额 GB"),
+    ):
+        settings[field] = optional_amount(label, settings.get(field))
+    return store.save_profile(settings, previous)
+
+
+def profile_menu(store, show):
+    show("1 新建   2 编辑基本   3 选择   4 启用／停用   5 编辑高级   6 导入 alpha.1   0 返回")
+    action = ask("档案", "3")
+    try:
+        if action == "1":
+            edit_profile(store, None)
+            show("新档案已保存并选中。请确认代理已切换到对应线路。")
+        elif action == "2":
+            edit_profile(store, choose_profile(store))
+            show("基本设置已保存。")
+        elif action == "3":
+            profile = choose_profile(store, active_only=True)
+            store.select_profile(profile)
+            show(f"已选 {profile['settings']['name']}。请确认代理已手动切换到对应线路。")
+        elif action == "4":
+            profile = choose_profile(store)
+            store.set_active(profile["id"], not profile["active"])
+            show("档案已停用，历史仍可查看。" if profile["active"] else "档案已启用，可在档案菜单选中。")
+        elif action == "5":
+            edit_advanced(store, choose_profile(store))
+            show("高级设置已保存。")
+        elif action == "6":
+            default = legacy_directory()
+            source = ask("alpha.1 数据目录", str(default) if default else "")
+            if source:
+                import_alpha1(Path(source.strip('"')), store)
+                show("旧档案和报告已导入，原文件保留。")
+    except (OSError, ValueError, sqlite3.Error) as error:
+        show(f"档案操作未完成。{error}")
 
 
 def show_sample(show, sample):
@@ -396,10 +494,10 @@ def run_quick(store, profile, show):
     }
     report = None
     try:
-        previous = store.previous_run(profile["revision"], run_id)
+        recent = observations(store, profile["revision"], settings.get("line_id"), run_id)
     except (OSError, sqlite3.Error) as error:
         persistence["sqlite_history"] = type(error).__name__
-        previous = None
+        recent = []
     logs = store.root / "logs"
     try:
         logs.mkdir(exist_ok=True)
@@ -416,7 +514,7 @@ def run_quick(store, profile, show):
     if persistence and status == "complete":
         status = "partial"
     try:
-        report = write_report(store.root, run_id, started, status, profile, details, samples, previous)
+        report = write_report(store.root, run_id, started, status, profile, details, samples, recent)
     except OSError as error:
         persistence["report"] = type(error).__name__
         show("离线报告写入失败，已保留可用的样本和日志。")
@@ -436,11 +534,15 @@ def run_quick(store, profile, show):
         show("SOCKS 监听 PID（观察） " + " / ".join(map(str, sock_owners)) + "。节点仍待核验。")
     if gateway_rows:
         show("网关（观察） " + " / ".join(address for row in gateway_rows for address in row["gateways"]))
-    for row in usage["rows"]:
+    featured, folded = partition_interfaces(usage["rows"], {row["id"] for row in gateway_rows},
+                                            {row["index"] for row in gateway_rows if row["index"]})
+    for row in featured:
         window = number(usage["seconds"], 2)
         show(f"网卡 {row['name']}（{scope_text(row['scope'])}） · RX {number(row['rx_mbps'], 2)} Mbps"
              f" · TX {number(row['tx_mbps'], 2)} Mbps · 窗口 {window} 秒"
              + (f" · {reason_text(row['reason'])}" if row["reason"] else ""))
+    if folded:
+        show(f"另外 {len(folded)} 个接口的原始数据见报告。")
     show(f"{status_text(status)} · HTTPS {status_text(https_state)} · 网卡 {status_text(usage['status'])}"
          f" · 网关 {status_text(local_states['gateways'])} · SOCKS 归属 {status_text(local_states['owners'])}")
     if usage["reason"]:
@@ -467,7 +569,7 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=data_directory())
     parser.add_argument("--plain", action="store_true")
     parser.add_argument("--compare-powershell", action="store_true", help="自检时额外计时旧 PowerShell 查询")
-    parser.add_argument("command", nargs="?", choices=["start", "quick", "report", "folder", "curl-info", "self-check"], default="start")
+    parser.add_argument("command", nargs="?", choices=["start", "quick", "history", "report", "folder", "backup", "curl-info", "self-check"], default="start")
     args = parser.parse_args()
     show = output(args.plain)
     show(f"VPS NetLab {VERSION}")
@@ -484,61 +586,54 @@ def main():
             show(f"有效网卡读取 {successful}/10。记录 {path}")
             return 0 if successful == 10 else 1
         store = Store(args.data_dir)
+        if store.migration_backup:
+            show(f"历史升级前的私人备份 {store.migration_backup}")
         command = args.command
         while True:
             if command == "start":
                 latest = store.latest_profile()
                 if latest:
                     show(f"当前档案 {latest['settings']['name']} · {protocol_label(latest['settings'])}")
-                show("1 快测   2 编辑档案   3 打开最新报告   4 打开数据目录")
-                show("5 切换档案并快测   6 新建档案   7 导入 alpha.1   8 本地自检   0 退出")
-                action = input("选择 [1] ").strip()
-                if action in ("", "1"):
-                    command = "quick"
+                show("1 快测   2 档案   3 历史与报告   4 备份与恢复   8 本地自检   0 退出")
+                action = ask("选择", "1")
+                if action == "1":
+                    if latest is None and not store.profiles():
+                        latest = edit_profile(store, None)
+                    if latest is not None:
+                        return run_quick(store, latest, show)
+                    show("没有选中的启用档案，请先从档案菜单选择或启用。")
                 elif action == "2":
-                    edit_profile(store, store.latest_profile())
-                    show("档案已保存。")
-                    continue
+                    profile_menu(store, show)
                 elif action == "3":
-                    command = "report"
+                    report_menu(store, show, ask, choose_option, open_path)
                 elif action == "4":
-                    command = "folder"
-                elif action == "5":
-                    return run_quick(store, choose_profile(store), show)
-                elif action == "6":
-                    edit_profile(store, None)
-                    show("新档案已保存。")
-                    continue
-                elif action == "7":
-                    default = legacy_directory()
-                    source = ask("alpha.1 数据目录", str(default) if default else "")
-                    if not source:
-                        continue
-                    try:
-                        import_alpha1(Path(source), store)
-                    except (OSError, ValueError, sqlite3.Error) as error:
-                        show(f"导入未完成。{error}")
-                    else:
-                        show("旧档案和报告已导入，原文件保留。")
-                    continue
+                    backup_menu(store, show, ask)
                 elif action == "8":
                     show("正在进行只读本地自检。")
                     path, successful = local_check(args.data_dir)
                     show(f"有效网卡读取 {successful}/10。记录 {path}")
-                    return 0 if successful == 10 else 1
                 elif action == "0":
                     return 0
                 else:
-                    show("请输入 0 至 8。")
-                    continue
+                    show("请选择菜单中的编号。")
+                continue
             if command == "quick":
-                profile = store.latest_profile() or edit_profile(store, None)
+                profile = store.latest_profile()
+                if profile is None:
+                    show("没有选中的启用档案。请打开 Start.cmd 新建、选择或启用档案。")
+                    return 1
                 return run_quick(store, profile, show)
+            if command == "history":
+                history_menu(store, show, ask, choose_option, open_path)
+                return 0
+            if command == "backup":
+                show(f"备份已保存 {create_backup(store.root, store.db)}")
+                return 0
             path = store.latest_report() if command == "report" else store.root
             if path:
                 open_path(path)
             else:
-                show("暂无报告。请先运行一次快测。")
+                show("暂无可打开的报告，历史菜单仍可查看 SQLite 记录。")
             return 0
     except (EOFError, KeyboardInterrupt):
         show("已取消。")

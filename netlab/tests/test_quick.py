@@ -91,8 +91,8 @@ class HttpsTests(unittest.TestCase):
             env = {**os.environ, "PATH": directory, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
                    "SSL_CERT_FILE": str(self.certificate), "HTTPS_PROXY": "http://127.0.0.1:1",
                    "ALL_PROXY": "http://127.0.0.1:1", "NO_PROXY": "*"}
-            answers = f"CS <本地>\n2\n{self.port}\noff\n\n"
-            result = subprocess.run([sys.executable, str(SCRIPT), "--data-dir", directory, "--plain", "quick"],
+            answers = f"\nCS <本地>\n2\n{self.port}\noff\n\n"
+            result = subprocess.run([sys.executable, str(SCRIPT), "--data-dir", directory, "--plain", "start"],
                                     input=answers, encoding="utf-8", capture_output=True, env=env, timeout=25)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             data = Path(directory)
@@ -237,6 +237,7 @@ class HttpsTests(unittest.TestCase):
     def test_packaged_launchers_do_two_real_windows_quick_runs(self):
         import zipfile
         from package_windows import build
+        from test_beta1_data import old_database
 
         with tempfile.TemporaryDirectory(prefix="NetLab 包测试 ") as directory:
             base = Path(directory)
@@ -244,20 +245,29 @@ class HttpsTests(unittest.TestCase):
             root = base / "中文 下载 包"
             with zipfile.ZipFile(archive) as package:
                 package.extractall(root)
+            old_database(root)
             env = {**os.environ, "PYTHONIOENCODING": "utf-8", "SSL_CERT_FILE": str(self.certificate)}
-            commands = (("Start.cmd", f"\nCS fixture\n2\n{self.port}\noff\n\n\n"), ("Quick.cmd", "\n"))
+            commands = (("Start.cmd", f"2\n1\nCS fixture\n2\n{self.port}\noff\n\n1\n\n"),
+                        ("Quick.cmd", "\n"), ("Start.cmd", "4\n1\n0\n\n"))
             for filename, inputs in commands:
                 result = subprocess.run([os.environ["ComSpec"], "/d", "/c", "call", str(root / filename)],
                                         input=inputs, text=True, encoding="utf-8", errors="replace", cwd=base,
                                         env=env, capture_output=True, timeout=45)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             with closing(sqlite3.connect(root / "data/netlab.sqlite3")) as db:
-                rows = db.execute("SELECT details, report FROM runs ORDER BY start_utc").fetchall()
-                self.assertEqual(db.execute("SELECT count(*) FROM config_versions").fetchone()[0], 1)
+                rows = db.execute("SELECT details, report FROM runs WHERE id NOT IN ('r0','r1','r2','r3','r4') ORDER BY start_utc").fetchall()
+                self.assertEqual(db.execute("SELECT count(*) FROM config_versions").fetchone()[0], 4)
+                self.assertEqual(db.execute("SELECT application_bytes FROM runs WHERE id='r0'").fetchone()[0], 4_000_000)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertTrue((root / "reports/quick/2026-12-03/old.html").is_file())
+            self.assertEqual(len(list((root / "backups").glob("pre-v2-*.zip"))), 1)
+            self.assertEqual(len(list((root / "backups").glob("netlab-*.zip"))), 1)
             self.assertEqual(len(rows), 2)
             for details_json, report_path in rows:
                 details = json.loads(details_json)
                 usage = details["interface_usage"]
+                self.assertEqual(".".join(details["runtime"]["python"].split(".")[:2]),
+                                 f"{sys.version_info.major}.{sys.version_info.minor}")
                 self.assertEqual(details["modules"]["https"], "complete", details["modules"])
                 self.assertIn(usage["status"], {"ok", "partial"}, usage["reason"])
                 self.assertTrue(any(row["rx"] is not None and row["tx"] is not None for row in usage["rows"]))

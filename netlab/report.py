@@ -2,8 +2,9 @@
 from datetime import datetime
 from hashlib import sha256
 from html import escape
-from os.path import relpath
 
+from backup import report_path
+from history import download_sample, partition_interfaces, render_observations
 from profiles import TRANSPORTS, protocol_label
 
 
@@ -15,7 +16,7 @@ STATUSES = {
     "budget_limit": "达到载荷上限", "budget_exhausted": "预算不足，跳过",
     "curl_missing": "curl 未找到", "curl_startup_timeout": "curl 版本检查超时",
     "curl_bad_version": "curl 版本无法解析", "curl_start_failed": "curl 启动或版本命令失败",
-    "socks_handshake_failed": "SOCKS 握手失败", "tls_verify_failed": "TLS 证书校验失败", "complete": "完成", "running": "进行中",
+    "socks_handshake_failed": "SOCKS 握手失败", "tls_verify_failed": "TLS 证书校验失败", "complete": "完成", "running": "进行中", "interrupted": "未完成（可能中断）",
 }
 
 TARGETS = {
@@ -81,12 +82,12 @@ def summary_text(status, samples, details):
     return "仅取得部分测量。请查看各项状态后复测。"
 
 
-def write_report(root, run_id, started, status, profile, details, samples, previous):
+def write_report(root, run_id, started, status, profile, details, samples, recent):
     time = datetime.fromisoformat(started).astimezone()
     line_id = profile["settings"].get("line_id") or profile["id"]
     line = sha256(line_id.encode("utf-8")).hexdigest()[:8]
     filename = f"{time:%H%M%S}-line{line}-{run_id}.html"
-    path = root / "reports" / "quick" / time.date().isoformat() / filename
+    path = report_path(root, f"reports/quick/{time.date().isoformat()}/{filename}")
     path.parent.mkdir(parents=True, exist_ok=True)
 
     def cell(value):
@@ -103,16 +104,21 @@ def write_report(root, run_id, started, status, profile, details, samples, previ
                   number(sample.get("ttfb_s")), number(sample.get("total_s", sample.get("wall_s"))),
                   number(sample.get("mbps")), edge or None, sample.get("method"), sample.get("utc"))
         rows.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
-    interfaces = []
     usage = details["interface_usage"]
     by_guid = {item["id"]: item["gateways"] for item in details["gateways"]}
     by_index = {item["index"]: item["gateways"] for item in details["gateways"] if item["index"]}
-    for row in usage["rows"]:
-        gateways = by_guid.get(row["id"], by_index.get(row.get("index"), []))
-        values = (row["name"], scope_text(row["scope"]), ", ".join(gateways) or None,
-                  row["rx"], row["tx"], number(row["rx_mbps"]), number(row["tx_mbps"]),
-                  number(usage["seconds"]), reason_text(row["reason"]))
-        interfaces.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
+    primary, folded = partition_interfaces(usage["rows"], by_guid, by_index)
+
+    def interface_rows(adapters):
+        rows = []
+        for row in adapters:
+            gateways = by_guid.get(row["id"], by_index.get(row.get("index"), []))
+            values = (row["name"], scope_text(row["scope"]), ", ".join(gateways) or None,
+                      row["rx"], row["tx"], number(row["rx_mbps"]), number(row["tx_mbps"]),
+                      number(usage["seconds"]), reason_text(row["reason"]))
+            rows.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
+        return "".join(rows)
+
     window_note = reason_text(usage["reason"]) or (
         "已覆盖 HTTPS 负载窗口。"
         if usage["seconds"] is not None else "此环境没有可用的 Windows 网卡窗口。"
@@ -121,16 +127,18 @@ def write_report(root, run_id, started, status, profile, details, samples, previ
     if start_ns is not None or end_ns is not None or workload:
         load = f"{workload[0]} → {workload[1]}" if workload else "未测"
         window_note += f" 单调时钟 ns：起始计数 {start_ns if start_ns is not None else '—'}，HTTPS {load}，结束计数 {end_ns if end_ns is not None else '—'}。"
-    prior = "此配置尚无可查看的报告。"
-    if previous:
-        href = relpath(root / previous["report"], path.parent).replace("\\", "/")
-        prior = f'<a href="{escape(href, quote=True)}">上次运行</a> · {escape(previous["start_utc"])} · {escape(status_text(previous["status"]))}'
+    current = {"revision": profile["revision"], "mode": "quick", "start_utc": started, "settings": settings,
+               "details": details, "sample": download_sample(samples)}
+    history = render_observations(root, path, current, recent)
     runtime = details["runtime"]
     conditions = [
         ("运行 ID", run_id), ("工具版本", details["tool_version"]), ("HTTPS 实现", runtime["backend"]),
         ("运行时", f'Python {runtime["python"]} · {runtime["architecture"]} · {runtime["tls"]}'),
         ("运行时路径（本地）", runtime["path"]), ("能力", runtime["capabilities"]), ("curl", runtime["curl"]),
         ("本地时间", time.isoformat(timespec="seconds")), ("UTC", started), ("配置快照", profile["revision"]),
+        ("设备", settings.get("device_name") or settings.get("device_id") or "未知"),
+        ("接入网络", settings.get("network_name") or settings.get("network_id") or "未知"),
+        ("连接环境", settings.get("connection_environment") or "未知"),
         ("线路与协议（用户声明）", f'{settings["name"]} / {protocol_label(settings)}'),
         ("底层传输（用户声明）", TRANSPORTS[settings["transport"]][0]),
         ("入口 IP／端口（档案声明）", " / ".join(str(value) for value in (settings.get("entry"), settings.get("entry_port")) if value) or "未填写"),
@@ -163,6 +171,13 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
         "出口／边缘／地址族", "方法", "UTC",
     ))
     interface_columns = "".join(f"<th>{label}</th>" for label in ("网卡", "范围", "网关", "RX B", "TX B", "RX Mbps", "TX Mbps", "窗口 秒", "备注"))
+    def interface_table(adapters):
+        return ('<div class="scroll"><table><thead><tr>' + interface_columns
+                + "</tr></thead><tbody>" + interface_rows(adapters) + "</tbody></table></div>")
+
+    physical_table = interface_table(primary) if primary else "<p>本次没有可展示的有效物理或通路接口。</p>"
+    other_table = (f"<details><summary>其他接口原始记录（{len(folded)}）</summary>"
+                   + interface_table(folded) + "</details>") if folded else ""
     diagnostics = []
     for query in details["windows_queries"]:
         values = (query["query"], query["phase"], query["method"], status_text(query["status"]),
@@ -176,12 +191,12 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
 <p>部分收包的应用速率单列在对应行。ICMP 未应答只表示本次未收到回包。</p>
 <div class="scroll"><table><thead><tr>{sample_columns}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
 <h2>Windows 网卡采样</h2><p>{escape(window_note)}</p>
-<p>接口值包含同一窗口的后台与协议封装流量。各接口分别展示。</p>
-<div class="scroll"><table><thead><tr>{interface_columns}</tr></thead><tbody>{''.join(interfaces)}</tbody></table></div>
+<p>接口值包含后台与协议封装流量，重复接口的计数不相加。低流量本身不说明链路故障。</p>
+{physical_table}{other_table}
 <h2>Windows 查询证据</h2>
 <div class="scroll"><table><thead><tr><th>子项</th><th>阶段</th><th>来源</th><th>状态</th><th>秒</th><th>系统错误码</th><th>尝试</th><th>阶段进度</th><th>DLL／API／解析 秒</th><th>原因</th></tr></thead>
 <tbody>{''.join(diagnostics)}</tbody></table></div>
-<h2>同一配置的历史</h2><p>{prior}</p></main></body></html>
+<h2>历史与对照</h2>{history}</main></body></html>
 """
     pending = path.with_suffix(".tmp")
     pending.write_text(html, encoding="utf-8")
