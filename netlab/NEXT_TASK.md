@@ -20,3 +20,28 @@ Python + Rich（可降级纯文本）+ SQLite 标准库；复用现有 curl、Po
 - 开发：内部两检查点，先最小闭环（档案→探针→SQLite→终端/HTML），再补诊断、失败处理、历史、备份与交付。只修改 netlab/；仓库级 CI/ignore 若必要说明最小改动。先查 R07B Quick ZIP 源码与实际行为；原任务开源参考做简短许可证/用途表，不要求全部安装。使用 localhost HTTP/SOCKS、合成异常和历史脱敏样本；Linux 模拟、Windows CI、用户实际 Windows 分开报告。
 - 验收门槛：A 快速启动/档案复用/不改系统；B 路径未知与代理失败不直连；C 完整/部分/超时/取消与预算；D 套餐/历史/应用指标区分；E 历史隔离/配置替换/备份恢复；F 网卡重置/不重复计数；G 离线报告与样本一致/脱敏哨兵；H Windows 非管理员双击、中文含空格路径、纯文本降级。每项给命令、预期、实际、证据及通过/失败/未测。results/V0.1.md 提供 commit/PR、版本、交付包 SHA-256、安装说明、限制；建议独立分支/PR，由 Work 审核后合并，不进入 V0.2。
 依据：R07-B/R07-C 报告、证据索引及 r07b/screen/requests.csv、r06/routes.csv、r07c/candidate.csv 字段样例。部分收包与成功重测分别保留，声明配置不等于实际算法；20 MB、自有目标混合负载与 4 MB 外部快测不可混合基线。技术参考：https://curl.se/docs/manpage.html 、https://sqlite.org/backup.html 、https://learn.microsoft.com/en-us/powershell/module/netadapter/get-netadapterstatistics 。
+
+## Work 首次 Windows 试用验收与优先修订任务（2026-12-03）
+**状态：alpha.1 已实际启动，核心快测未通过；不合并、不进入 V0.2。** 下一轮先做 alpha.2 可用性修订并交付独立 Windows 试用包；原阶段二其余功能保留待办，不把全部功能塞进本轮。Codex 在 netlab/v0.1 既有实现上继续，先读取 main 此最新版。只改 netlab/，不改真实 VPS、代理配置或 network-tuning/。
+
+### 试用证据与判断
+用户 Windows 非管理员权限状态未核实，双击/菜单启动成功，首次档案保存成功；线路声明 CS、Hysteria2、TUN off、SOCKS 10808、入口留空。网卡数据超时；本地 SOCKS TCP 建连成功 0.14 秒；出口观察、16/32 KiB HTTPS、4 MB 下载全部显示 curl 版本不足；应用载荷 0/10,000,000 B、总耗时 12.3 秒、部分完成，报告路径落在 LOCALAPPDATA。未验证实际节点、协议、业务吞吐或报告内容。不能据此判断 CS 网络故障。源码已确认协议字段为自由文本、探针不按协议分派、Windows 快照一个 PowerShell 子进程限时 5 秒、curl 版本检测失败也会归类为不支持；具体 curl 版本/路径和 PowerShell 超时子项仍未知。用户反馈：交付 ZIP 杂乱、协议输入无实际意义、报告难找。
+
+### P0：先解决实际运行阻断
+1. 发布包自带经过验证的 Windows curl（受维护的兼容版本，至少 8.4.0 且通过真实字节上限回归），或有同等可靠的离线有界实现；不要求用户手工升级系统 curl、修改 PATH、安装管理员软件。优先选包内可信工具，明确记录实际路径、版本、架构、能力检测和失败原因（缺失/版本过低/启动超时/版本解析失败分别展示），适配支持的 Windows 架构；如分发第三方二进制，核实官方来源、固定版本、完整性校验、许可证及依赖，记录在 docs/，交付包含所需许可证；使用可重复构建/打包，不把无关二进制塞进仓库。即使依赖异常，保留其他安全可行探针及证据，禁止静默直连、禁用 TLS 校验或放松既定 10 MB 预算；旧 curl 的未知 Content-Length 响应不能仅靠 --max-filesize。验证超长分块、部分下载、超时、预算耗尽；任何不可安全执行的项目明确跳过。官方依据：https://curl.se/docs/manpage.html 与 https://curl.se/windows/ 。
+2. 网卡快照拆分/独立限时，避免单个 Get-NetIPConfiguration / Get-NetAdapterStatistics / TCP 监听归属查询失败丢掉所有证据；优先快速取得网卡计数，合理回退；记录具体子项、耗时、退出码、脱敏错误原因，保持整体限时（正常环境 45 秒），不需要管理员。用真实 Windows 或 Windows CI 验证冷启动、中文含空格路径及慢/失败子项不影响 SOCKS/HTTPS，缺失值不得填零。区分本机接口状态、实际流量和代理应用指标。
+
+### P0：用户交付包与便携数据
+3. 独立、版本化 Windows ZIP（例如 VPS-NetLab-0.1.0-alpha.2-windows-x64.zip），解压即看到 Start.cmd、Quick.cmd 和简明使用说明；主菜单支持一键打开最新报告及数据目录。程序依赖、内部启动脚本放 app/ 或 tools/，许可证等放 docs/；禁止交付仓库全量 ZIP、network-tuning、开发任务、测试夹具、缓存、真实配置及日志。必要 Python 运行时/依赖需说明，优先简化一次性准备，已有兼容 Python 可复用，不依赖联网完成每次启动。提供实际可下载的独立包链接（可用 GitHub release/预发布资产或可下载构建产物）、SHA-256、架构及最短使用说明；若环境无法上传资产如实说明，不得以仓库源码 ZIP 冒充交付包。
+4. 默认便携模式：以 Start/Quick 所在 NetLab 根目录（非调用时 CWD）为基准，reports/（历史 HTML，并提供一键最新报告）、data/（SQLite）、config/（私有档案，如实际存于 SQLite 说明）、logs/、exports/、backups/ 按需创建；app/、tools/ 只放程序及必要工具。保留 --data-dir 等明确覆盖方式，不静默回退至 C 盘或写入系统目录；只读目录显示清楚原因与解决方式。报告可离线浏览，文件名/目录可辨认时间和线路但不带敏感信息，移动整个目录仍可用（相对引用）。对 alpha.1 LOCALAPPDATA/VPS-NetLab 数据提供一次性可选迁移/导入，先复制一致性数据库和报告并验证，保留旧文件，不覆盖已有新数据；说明版本升级仅更新程序而不清空私有数据，测试重复升级/迁移。公开仓库仅通用模板与合成证据；私有目录 gitignore。
+
+### P0：档案与协议有实际意义
+5. 首次建档使用标准选项：VLESS、Hysteria 2（HY2）、AnyTLS、其他/未知；旧档案/导入的 hy2/HY2/Hysteria2/Hysteria 2 大小写及空白归一到 hysteria2，保持原输入可追溯；不能把 Hysteria 1 自动当成 2。未知协议仍支持通用检测。区分设备、线路、节点、代理协议、底层传输、入口地址/端口、本地 SOCKS 端口、TUN、配置版本、路径声明与核验状态；同设备不同协议节点/配置历史不得混淆，修改既有档案保留旧快照。正常快测选已保存档案或复用最近档案，不重复填写；显示本次声明路径与实际证据，切换节点/协议由用户操作，未核验不可冒充实测协议。
+6. 定义统一能力注册及探针选择：本地网卡、SOCKS、相同目标/载荷 HTTPS、出口等为跨协议可比公共层；入口探针按实际传输能力分派，HY2 QUIC/UDP 不以入口 TCP 建连失败判断 HY2 故障；没有可靠的 UDP/QUIC 应答或核心统计能力则明确未测/不适用，不把 UDP socket send/connect 成功、ICMP、SOCKS TCP 开放等伪装成 QUIC 通信或业务丢包；VLESS 不能仅凭协议名推断传输（支持实际 RAW/TCP、WS、XHTTP 等配置）；AnyTLS 按实际传输/安全配置，TCP/TLS 可观测指标与真实 AnyTLS 会话验证分开；不自动探测私有入口，需用户明确允许。只实现 V0.1 安全可测的分派、通用测试与状态，不要求本轮搭建完整协议客户端、主动认证探针、服务器采集器或直接读取含凭据配置；专属握手/QUIC RTT、loss、连接复用等有可观测证据再扩展到后续阶段。参考：https://v2.hysteria.network/docs/developers/Protocol/ 、https://xtls.github.io/en/config/transports/ 、https://sing-box.sagernet.org/configuration/outbound/anytls/ 。
+
+### alpha.2 验收（先于原阶段二其余项）
+- 交付实物 ZIP 清单与校验值；根目录简洁，双击两个入口，无需手工换 curl，正常情况下不重复填资料；解压在非 C 盘且路径含中文和空格，报告/DB/日志全部在包目录，移动后可读，升级/迁移数据保留。用合成旧档案验证归一及无损迁移。
+- Linux 模拟/自动测试、真实 Windows 或 Windows CI、用户 Windows 实测分开；验证无/旧/无法解析 curl、成功 HTTPS、小对象/限量下载、部分/超时/超预算、禁止直连；网络可用且正常时至少一个 HTTPS 小对象和限量下载真实完成并有非零有效字节，报告与 SQLite 一致；慢网卡子项不阻断其他项目、状态与错误证据清晰。
+- 协议别名表与选择器测试，HY2 与 TCP 型传输选不同入口探针，未知不假装协议已核验；同类公共指标保持相同口径，不能把未实现协议特定能力写成已测。保存档案重复运行并确认路径/配置版本。
+- 更新 netlab/results/V0.1.md：用户 alpha.1 反馈摘要（去用户名/实际文件路径等私有信息）、修复、实际测试命令及证据、未测项、交付链接及 SHA-256；记录 commit 和版本，提交分支后通知 Work。Work 代码/证据审核及用户 Windows 试用通过后，再安排原阶段二剩余项。当前不要合并 main，不直接进入 V0.2。
+
