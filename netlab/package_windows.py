@@ -15,6 +15,7 @@ FILES = {
     "docs/runtime.md": "docs/runtime.md",
     **{f"app/{name}": name for name in (
         "netlab-launch.cmd", "netlab.py", "https_probe.py", "probes.py", "profiles.py", "report.py", "storage.py",
+        "windows_native.py", "windows_metrics.py", "local_check.py",
     )},
 }
 

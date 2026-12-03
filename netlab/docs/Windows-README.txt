@@ -1,4 +1,4 @@
-VPS NetLab 0.1.0-alpha.2 · Windows 日常快测
+VPS NetLab 0.1.0-alpha.3 · Windows 日常快测
 
 1. 把 ZIP 完整解压到可写目录，中文、空格和非 C 盘均可。不要从 ZIP 预览器直接运行。
 2. 需要 Python 3.10 或更新的 Windows 版。已有 Python 或 venv 可直接复用，无需安装 curl 或 Python 包。
@@ -19,3 +19,5 @@ VPS NetLab 0.1.0-alpha.2 · Windows 日常快测
 
 本次快测经显式本地 SOCKS5 连接，不会自动切节点。4 MB 下载是本次应用体验测量。
 节点、协议会话与线路最大容量需要独立证据。
+
+如果网卡采集仍失败，Start.cmd 菜单 8 可进行一次只读本地自检。结果仅保存在本地 logs/。

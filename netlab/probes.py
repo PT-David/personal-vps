@@ -1,9 +1,8 @@
 """Bounded curl and read-only Windows measurements for NetLab Quick."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import ipaddress
-import json
 import re
 import socket
 import subprocess
@@ -38,10 +37,41 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+def background(function, *args, **kwargs):
+    """A bounded caller can stop waiting even if a worker is held inside an OS call."""
+    future = Future()
+
+    def task():
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            future.set_result(function(*args, **kwargs))
+        except BaseException as error:
+            future.set_exception(error)
+
+    threading.Thread(target=task, daemon=True).start()
+    return future
+
+
 class ProcessGroup:
     def __init__(self, deadline=None):
         self.cancelled = threading.Event()
         self.deadline = deadline
+        self.children = set()
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _kill(process):
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+    def stop(self):
+        self.cancelled.set()
+        with self.lock:
+            for process in self.children:
+                self._kill(process)
 
     def run(self, arguments, seconds):
         end = time.monotonic() + seconds
@@ -54,25 +84,35 @@ class ProcessGroup:
                 arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )
-        except OSError:
-            return None, b"", "unavailable"
+        except OSError as error:
+            code = getattr(error, "winerror", None) or error.errno
+            return None, str(code).encode("ascii") if code is not None else b"", "unavailable"
+        with self.lock:
+            self.children.add(process)
         try:
             while True:
                 remaining = end - time.monotonic()
                 if self.cancelled.is_set() or remaining <= 0:
-                    process.kill()
-                    stdout, _ = process.communicate()
+                    self._kill(process)
+                    try:
+                        stdout, _ = process.communicate(timeout=0.2)
+                    except subprocess.TimeoutExpired:
+                        stdout = b""
                     return None, stdout, "cancelled" if self.cancelled.is_set() else "timeout"
                 try:
-                    stdout, _ = process.communicate(timeout=min(0.2, remaining))
+                    stdout, _ = process.communicate(timeout=min(0.15, remaining))
+                    if self.cancelled.is_set():
+                        return None, stdout, "cancelled"
                     return process.returncode, stdout, None
                 except subprocess.TimeoutExpired:
                     continue
         finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            process.stdout.close()
+            with self.lock:
+                self.children.discard(process)
+            if process.poll() is not None:
+                process.stdout.close()
+            else:
+                self._kill(process)
 
 
 def curl_diagnostics(executable, processes):
@@ -125,117 +165,3 @@ def icmp_probe(key, address, processes):
 def skipped(target, status):
     return {"target": target.key, "utc": utc_now(), "status": status, "expected_bytes": target.expected,
             "actual_bytes": None, "method": "HTTPS / SOCKS5h"}
-
-
-def interface_usage(start, end):
-    if "clock" not in start or "clock" not in end:
-        return []
-    prior = {adapter["id"]: adapter for adapter in start["interfaces"] if adapter["id"]}
-    elapsed = end["clock"] - start["clock"]
-    rows = []
-    for adapter in end["interfaces"]:
-        before = prior.get(adapter["id"])
-        row = {"id": adapter["id"], "name": adapter["name"], "hardware": adapter.get("hardware"), "seconds": elapsed}
-        for direction in ("rx", "tx"):
-            first = before.get(direction) if before else None
-            last = adapter.get(direction)
-            row[direction] = last - first if isinstance(first, int) and isinstance(last, int) and last >= first else None
-            if isinstance(first, int) and isinstance(last, int) and last < first:
-                row["reset"] = True
-        rows.append(row)
-    return rows
-
-
-WINDOWS_QUERIES = {
-    "counters": r"""
-$rows = @(foreach ($a in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-    if ($a.OperationalStatus -ne 'Up') { continue }
-    $s = $null
-    $source = 'GetIPStatistics'
-    try { $s = $a.GetIPStatistics() }
-    catch {
-        $source = 'GetIPv4Statistics'
-        try { $s = $a.GetIPv4Statistics() } catch { $source = 'unknown' }
-    }
-    [pscustomobject]@{
-        id = $a.Id.Trim('{}').ToUpperInvariant()
-        name = $a.Name
-        hardware = $null
-        type = [string]$a.NetworkInterfaceType
-        counter_source = $source
-        rx = $s.BytesReceived
-        tx = $s.BytesSent
-    }
-})
-[pscustomobject]@{ rows = $rows } | ConvertTo-Json -Depth 4 -Compress
-""",
-    "gateways": r"""
-$rows = @(foreach ($a in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-    if ($a.OperationalStatus -ne 'Up') { continue }
-    try {
-        $gateways = @($a.GetIPProperties().GatewayAddresses | ForEach-Object { $_.Address.ToString() })
-        [pscustomobject]@{id = $a.Id.Trim('{}').ToUpperInvariant(); gateways = $gateways}
-    } catch {
-        [pscustomobject]@{id = $a.Id.Trim('{}').ToUpperInvariant(); gateways = $null}
-    }
-})
-[pscustomobject]@{ rows = $rows } | ConvertTo-Json -Depth 4 -Compress
-""",
-    "owners": r"""
-$connections = @(Get-NetTCPConnection -State Listen -LocalPort PORT -ErrorAction SilentlyContinue -ErrorVariable listenErrors)
-$unexpected = @($listenErrors | Where-Object { $_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound' })
-if ($unexpected.Count) { throw $unexpected[0] }
-$rows = @($connections |
-    Where-Object LocalAddress -in @('127.0.0.1', '0.0.0.0', '::') |
-    ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } |
-    Sort-Object -Unique)
-[pscustomobject]@{ rows = $rows } | ConvertTo-Json -Depth 4 -Compress
-""",
-}
-
-
-def windows_query(kind, port, processes):
-    clock = time.monotonic()
-    script = (
-        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
-        "$ErrorActionPreference = 'Stop'; try {" + WINDOWS_QUERIES[kind].replace("PORT", str(port)) +
-        "} catch { [Console]::WriteLine($_.Exception.GetType().Name); exit 3 }"
-    )
-    code, output, stopped = processes.run(
-        ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-        6 if kind != "counters" else 5,
-    )
-    end = time.monotonic()
-    diagnostic = {"query": kind, "seconds": end - clock, "exit": code, "status": stopped or "failed", "reason": stopped}
-    if code == 0:
-        try:
-            rows = json.loads(output.decode("utf-8-sig"))["rows"]
-            if not isinstance(rows, list):
-                raise ValueError
-        except (ValueError, KeyError, TypeError):
-            diagnostic["reason"] = "invalid_json"
-        else:
-            diagnostic["status"] = "ok"
-            return rows, end, diagnostic
-    elif code is not None:
-        text = output.decode("utf-8", errors="replace").strip()
-        diagnostic["reason"] = text if re.fullmatch("[A-Za-z0-9]+Exception", text) else "powershell_exit"
-    return [], end, diagnostic
-
-
-def windows_snapshot(socks_port, processes, *, counters_only=False):
-    kinds = ("counters",) if counters_only else tuple(WINDOWS_QUERIES)
-    if sys.platform != "win32":
-        return {"status": "not_applicable", "interfaces": [], "owners": [], "queries": []}
-    with ThreadPoolExecutor(max_workers=len(kinds)) as pool:
-        futures = {kind: pool.submit(windows_query, kind, socks_port, processes) for kind in kinds}
-        collected = {kind: future.result() for kind, future in futures.items()}
-    interfaces, clock, diagnostic = collected["counters"]
-    gateways = {item["id"]: item["gateways"] for item in collected.get("gateways", ([],))[0]}
-    for item in interfaces:
-        item["gateways"] = gateways.get(item["id"])
-    result = {"status": diagnostic["status"], "interfaces": interfaces, "owners": collected.get("owners", ([],))[0],
-              "queries": [entry[2] for entry in collected.values()]}
-    if diagnostic["status"] == "ok":
-        result["clock"] = clock
-    return result

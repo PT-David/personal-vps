@@ -101,21 +101,19 @@ class Alpha2Tests(unittest.TestCase):
             with self.subTest(status=status), patch.object(processes, "run", return_value=response):
                 self.assertEqual(curl_diagnostics(executable, processes)["status"], status)
 
-    def test_windows_queries_keep_counters_when_owner_times_out_and_gateway_is_invalid(self):
-        from probes import ProcessGroup, windows_snapshot
+    def test_windows_queries_keep_native_status_and_errors_separate(self):
+        from probes import ProcessGroup
+        from windows_metrics import query_windows
         processes = ProcessGroup()
-        replies = (
-            ("GetIPStatistics", (0, b'{"rows":[{"id":"AA","name":"Ethernet","rx":17,"tx":22}]}', None)),
-            ("GatewayAddresses", (0, b"invalid", None)),
-            ("Get-NetTCPConnection", (None, b"", "timeout")),
-        )
+        replies = {
+            "counters": (0, b'{"status":"ok","started_ns":12,"ended_ns":13,"rows":[{"id":"a","rx":17}]}', None),
+            "gateways": (0, b"invalid", None),
+            "owners": (None, b"", "timeout"),
+        }
 
-        def run(args, seconds):
-            return next(value for pattern, value in replies if pattern in args[-1])
-
-        with patch("probes.sys.platform", "win32"), patch.object(processes, "run", side_effect=run):
-            snapshot = windows_snapshot(10808, processes)
-        self.assertEqual(snapshot["interfaces"][0]["rx"], 17)
-        self.assertIsNone(snapshot["interfaces"][0]["gateways"])
-        statuses = {row["query"]: row["reason"] for row in snapshot["queries"]}
-        self.assertEqual(statuses, {"counters": None, "gateways": "invalid_json", "owners": "timeout"})
+        with patch("windows_metrics.sys.platform", "win32"), patch.object(
+                processes, "run", side_effect=lambda args, seconds: replies[args[-2]]):
+            collected = {kind: query_windows(kind, 10808, processes) for kind in replies}
+        self.assertEqual(collected["counters"]["rows"][0]["rx"], 17)
+        self.assertEqual(collected["gateways"]["reason"], "invalid_helper_output")
+        self.assertEqual(collected["owners"]["reason"], "timeout")

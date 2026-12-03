@@ -97,8 +97,8 @@ class HttpsTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             data = Path(directory)
             with closing(sqlite3.connect(data / "data/netlab.sqlite3")) as db:
-                row = db.execute("SELECT status, application_bytes, report FROM runs").fetchone()
-                self.assertEqual(row[0], "complete")
+                row = db.execute("SELECT details, application_bytes, report FROM runs").fetchone()
+                self.assertEqual(json.loads(row[0])["modules"]["https"], "complete")
                 samples = [json.loads(value) for (value,) in db.execute("SELECT details FROM samples")]
             targets = {s["target"]: s for s in samples}
             self.assertEqual(targets["https_small"]["actual_bytes"], 16_384)
@@ -146,9 +146,10 @@ class HttpsTests(unittest.TestCase):
                 count = db.execute("SELECT count(*) FROM samples WHERE status = 'budget_exhausted'").fetchone()[0]
             self.assertEqual(count, 4)
 
-    def test_https_progresses_while_windows_snapshot_waits(self):
+    def test_https_waits_for_start_counter_but_not_for_slow_metadata(self):
         import netlab
         from storage import Store
+        from windows_metrics import unavailable_query
 
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)
@@ -156,18 +157,112 @@ class HttpsTests(unittest.TestCase):
                 {"name": "测试", "protocol": "hysteria2", "protocol_raw": "HY2", "transport": "quic_udp",
                  "port": self.port, "tun": "off", "entry_allowed": False}, None,
             )
-            starting_requests = len(self.server.requests)
+            baseline = len(self.server.requests)
+            finished = threading.Event()
+            ticks = []
 
-            def slow_snapshot(port, processes, *, counters_only=False):
-                if not counters_only:
-                    deadline = time.monotonic() + 3
-                    while len(self.server.requests) == starting_requests and time.monotonic() < deadline:
-                        time.sleep(0.01)
-                    self.assertGreater(len(self.server.requests), starting_requests)
-                return {"status": "ok", "interfaces": [], "owners": [], "queries": []}
+            def query(kind, port, processes, **limits):
+                if kind != "counters":
+                    finished.wait(6.71)
+                    return unavailable_query(kind, "timeout", reason="slow_child", attempts=1)
+                if not ticks:
+                    time.sleep(0.035)
+                    self.assertEqual(len(self.server.requests), baseline)
+                else:
+                    self.assertGreater(len(self.server.requests), baseline)
+                when = time.monotonic_ns()
+                ticks.append(when)
+                row = {"id": "i", "name": "test", "scope": "physical", "rx": 100 * len(ticks), "tx": len(ticks)}
+                return {**unavailable_query(kind, "ok"), "started_ns": when, "ended_ns": when, "rows": [row]}
 
-            with patch.object(netlab, "windows_snapshot", side_effect=slow_snapshot), \
-                    patch.dict(os.environ, SSL_CERT_FILE=str(self.certificate)):
-                self.assertEqual(netlab.run_quick(store, profile, lambda message: None), 0)
+            try:
+                with patch.object(netlab, "query_windows", side_effect=query), \
+                        patch.object(netlab, "METADATA_SECONDS", 0.12), \
+                        patch.dict(os.environ, SSL_CERT_FILE=str(self.certificate)):
+                    start = time.monotonic()
+                    self.assertEqual(netlab.run_quick(store, profile, lambda message: None), 0)
+                    self.assertLess(time.monotonic() - start, 4)
+            finally:
+                finished.set()
             with closing(store.connect()) as db:
-                self.assertEqual(db.execute("SELECT status FROM runs").fetchone()[0], "complete")
+                status, details_json, report_path = db.execute("SELECT status, details, report FROM runs").fetchone()
+            details = json.loads(details_json)
+            self.assertEqual(status, "partial")
+            self.assertEqual(details["modules"], {
+                "https": "complete", "counters": "ok", "gateways": "timeout", "owners": "timeout"
+            })
+            usage = details["interface_usage"]
+            self.assertEqual(usage["rows"][0]["rx"], 100)
+            self.assertLess(ticks[0], usage["workload_ns"][0])
+            self.assertGreater(ticks[1], usage["workload_ns"][1])
+            html = (Path(directory) / report_path).read_text(encoding="utf-8")
+            self.assertIn("部分完成", html)
+            self.assertIn("已覆盖 HTTPS 负载窗口", html)
+
+    def test_slow_initial_counter_is_never_reused_as_a_late_start(self):
+        import netlab
+        from storage import Store
+        from windows_metrics import unavailable_query
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(directory)
+            profile = store.save_profile(
+                {"name": "测试", "protocol": "hysteria2", "protocol_raw": "HY2", "transport": "quic_udp",
+                 "port": self.port, "tun": "off", "entry_allowed": False}, None,
+            )
+            finished = threading.Event()
+            count_attempts = []
+
+            def query(kind, port, processes, **limits):
+                if kind == "counters":
+                    count_attempts.append(kind)
+                    finished.wait(6.71)
+                return unavailable_query(kind, "timeout", reason="slow_child", attempts=1)
+
+            try:
+                with patch.object(netlab, "query_windows", side_effect=query), \
+                        patch.object(netlab, "START_SECONDS", 0.06), \
+                        patch.dict(os.environ, SSL_CERT_FILE=str(self.certificate)):
+                    netlab.run_quick(store, profile, lambda message: None)
+            finally:
+                finished.set()
+            with closing(store.connect()) as db:
+                details = json.loads(db.execute("SELECT details FROM runs").fetchone()[0])
+            self.assertEqual(count_attempts, ["counters"])
+            self.assertEqual(details["modules"]["https"], "complete")
+            self.assertEqual(details["interface_usage"]["reason"], "start_unavailable")
+            self.assertIsNone(details["interface_usage"]["seconds"])
+
+    @unittest.skipUnless(sys.platform == "win32", "actual Windows cmd and native counters")
+    def test_packaged_launchers_do_two_real_windows_quick_runs(self):
+        import zipfile
+        from package_windows import build
+
+        with tempfile.TemporaryDirectory(prefix="NetLab 包测试 ") as directory:
+            base = Path(directory)
+            archive, _ = build(base / "dist")
+            root = base / "中文 下载 包"
+            with zipfile.ZipFile(archive) as package:
+                package.extractall(root)
+            env = {**os.environ, "PYTHONIOENCODING": "utf-8", "SSL_CERT_FILE": str(self.certificate)}
+            commands = (("Start.cmd", f"\nCS fixture\n2\n{self.port}\noff\n\n\n"), ("Quick.cmd", "\n"))
+            for filename, inputs in commands:
+                result = subprocess.run([os.environ["ComSpec"], "/d", "/c", "call", str(root / filename)],
+                                        input=inputs, text=True, encoding="utf-8", errors="replace", cwd=base,
+                                        env=env, capture_output=True, timeout=45)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            with closing(sqlite3.connect(root / "data/netlab.sqlite3")) as db:
+                rows = db.execute("SELECT details, report FROM runs ORDER BY start_utc").fetchall()
+                self.assertEqual(db.execute("SELECT count(*) FROM config_versions").fetchone()[0], 1)
+            self.assertEqual(len(rows), 2)
+            for details_json, report_path in rows:
+                details = json.loads(details_json)
+                usage = details["interface_usage"]
+                self.assertEqual(details["modules"]["https"], "complete", details["modules"])
+                self.assertIn(usage["status"], {"ok", "partial"}, usage["reason"])
+                self.assertTrue(any(row["rx"] is not None and row["tx"] is not None for row in usage["rows"]))
+                self.assertLessEqual(usage["start_ns"], usage["workload_ns"][0])
+                self.assertGreaterEqual(usage["end_ns"], usage["workload_ns"][1])
+                self.assertTrue((root / report_path).is_file())
+                print(f"Windows packaged quick: {usage['status']}; {usage['seconds']:.3f}s window, "
+                      f"{details['elapsed_seconds']:.3f}s total")

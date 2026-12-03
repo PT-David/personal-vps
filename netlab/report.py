@@ -26,6 +26,28 @@ TARGETS = {
 }
 
 
+REASONS = {
+    "start_unavailable": "起始计数未在短期限内取得，未计算网卡流量。",
+    "end_unavailable": "结束计数不可用，未计算网卡流量。",
+    "workload_not_measured": "未取得可界定的 HTTPS 负载窗口。",
+    "window_uncovered": "网卡采样未完整覆盖 HTTPS 窗口，结果不可比较。",
+    "source_changed": "两次采样来源不同，结果不可比较。",
+    "no_comparable_interfaces": "没有可比较的活动接口。",
+    "interface_new": "接口在窗口内出现",
+    "interface_gone": "接口在窗口内消失",
+    "counter_unknown": "计数未知",
+    "counter_reset": "计数重置",
+}
+
+
+def reason_text(reason):
+    return REASONS.get(reason, reason)
+
+
+def scope_text(scope):
+    return {"physical": "物理", "virtual": "虚拟／非硬件", "loopback": "回环"}.get(scope, "未知")
+
+
 def status_text(status):
     return STATUSES.get(status, status)
 
@@ -38,7 +60,7 @@ def number(value, precision=3):
     return f"{value:.{precision}f}" if value is not None else "—"
 
 
-def summary_text(status, samples):
+def summary_text(status, samples, details):
     if status == "cancelled":
         return "运行已取消，已保存可用样本。"
     if any(s["status"] == "socks_unavailable" for s in samples):
@@ -50,8 +72,12 @@ def summary_text(status, samples):
     if any(s["status"] in {"timeout", "timeout_partial", "partial", "invalid_response", "failed", "budget_limit"}
            for s in samples if s.get("direction") == "download"):
         return "部分 HTTPS 探针未完整成功。请在同一路径上复测。故障段未定位。"
-    if status == "complete":
+    if details["modules"]["https"] == "complete":
+        if status == "partial":
+            return "HTTPS 快测已完成。本地采集或写入取得部分结果，可查看对应状态和诊断。"
         return "HTTPS 快测已完成。限量下载反映本次应用体验，线路容量与故障段未测。"
+    if details["modules"]["https"] == "not_measured":
+        return "本次未测 HTTPS。请先核对本地代理与各项跳过原因。"
     return "仅取得部分测量。请查看各项状态后复测。"
 
 
@@ -78,14 +104,23 @@ def write_report(root, run_id, started, status, profile, details, samples, previ
                   number(sample.get("mbps")), edge or None, sample.get("method"), sample.get("utc"))
         rows.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
     interfaces = []
-    measured = {row["id"]: row for row in details["interface_usage"]}
-    for adapter in details["interfaces"]:
-        row = measured.get(adapter["id"], {})
-        scope = adapter.get("type") or "未知"
-        values = (adapter["name"], scope, ", ".join(adapter.get("gateways") or []) or None,
-                  row.get("rx"), row.get("tx"), number(row.get("seconds")),
-                  "计数重置" if row.get("reset") else adapter.get("counter_source"))
+    usage = details["interface_usage"]
+    by_guid = {item["id"]: item["gateways"] for item in details["gateways"]}
+    by_index = {item["index"]: item["gateways"] for item in details["gateways"] if item["index"]}
+    for row in usage["rows"]:
+        gateways = by_guid.get(row["id"], by_index.get(row.get("index"), []))
+        values = (row["name"], scope_text(row["scope"]), ", ".join(gateways) or None,
+                  row["rx"], row["tx"], number(row["rx_mbps"]), number(row["tx_mbps"]),
+                  number(usage["seconds"]), reason_text(row["reason"]))
         interfaces.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
+    window_note = reason_text(usage["reason"]) or (
+        "已覆盖 HTTPS 负载窗口。"
+        if usage["seconds"] is not None else "此环境没有可用的 Windows 网卡窗口。"
+    )
+    start_ns, end_ns, workload = usage["start_ns"], usage["end_ns"], usage["workload_ns"]
+    if start_ns is not None or end_ns is not None or workload:
+        load = f"{workload[0]} → {workload[1]}" if workload else "未测"
+        window_note += f" 单调时钟 ns：起始计数 {start_ns if start_ns is not None else '—'}，HTTPS {load}，结束计数 {end_ns if end_ns is not None else '—'}。"
     prior = "此配置尚无可查看的报告。"
     if previous:
         href = relpath(root / previous["report"], path.parent).replace("\\", "/")
@@ -102,12 +137,18 @@ def write_report(root, run_id, started, status, profile, details, samples, previ
         ("入口探针授权", "已授权" if settings["entry_allowed"] else "未授权"),
         ("协议专属握手", "未测"),
         ("TUN（用户声明）", settings["tun"]), ("本地 SOCKS", f'127.0.0.1:{settings["port"]}'),
-        ("监听进程（观察）", ", ".join(details["socks_owners"]) or "未知"),
+        ("SOCKS 监听 PID（观察）", ", ".join(map(str, details["socks_owners"])) or "未知"),
         ("节点核验状态", "未知"), ("外部直连", "未测"),
         ("出口国家／地址族（观察）", " / ".join(filter(None, (trace.get("country"), trace.get("family")))) or "未知"),
         ("用量", f'{details["application_bytes"]:,} / {details["budget_bytes"]:,} B'),
+        ("已测耗时", f'{details["elapsed_seconds"]:.2f} 秒'),
+        ("限量下载 TTFB", number(download.get("ttfb_s")) + " 秒" if download else "未取得完整样本"),
         ("限量下载应用吞吐", number(download.get("mbps"), 2) + " Mbps" if download else "未取得完整样本"),
     ]
+    labels = {"https": "HTTPS", "counters": "网卡流量", "gateways": "网关", "owners": "SOCKS 监听归属"}
+    conditions += [(labels[key], status_text(value)) for key, value in details["modules"].items()]
+    if details["persistence"]:
+        conditions.append(("本地写入", "、".join(details["persistence"])))
     metadata = "".join(f"<dt>{escape(key)}</dt><dd>{escape(str(value))}</dd>" for key, value in conditions)
     header = """<!doctype html><html lang="zh-Hans"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -121,21 +162,22 @@ td,th{border:1px solid #cbd5e1;padding:.35rem;text-align:left}th{background:#edf
         "探针", "结果", "预期 B", "实收 B", "HTTP", "原因", "TTFB 秒", "耗时 秒", "应用 Mbps",
         "出口／边缘／地址族", "方法", "UTC",
     ))
-    interface_columns = "".join(f"<th>{label}</th>" for label in ("网卡", "接口类型", "网关", "RX B", "TX B", "窗口 秒", "备注"))
+    interface_columns = "".join(f"<th>{label}</th>" for label in ("网卡", "范围", "网关", "RX B", "TX B", "RX Mbps", "TX Mbps", "窗口 秒", "备注"))
     diagnostics = []
     for query in details["windows_queries"]:
-        values = (query["query"], query["phase"], status_text(query["status"]),
-                  number(query["seconds"]), query["exit"], query["reason"])
+        values = (query["query"], query["phase"], query["method"], status_text(query["status"]),
+                  number(query["seconds"]), query["exit"], query["system_code"], query["attempts"], query["reason"])
         diagnostics.append("<tr>" + "".join(cell(value) for value in values) + "</tr>")
     html = f"""{header}
-<h2>{escape(status_text(status))}</h2><p>{escape(summary_text(status, samples))}</p>
+<h2>{escape(status_text(status))}</h2><p>{escape(summary_text(status, samples, details))}</p>
 <dl>{metadata}</dl><h2>逐请求样本</h2>
 <p>部分收包的应用速率单列在对应行。ICMP 未应答只表示本次未收到回包。</p>
 <div class="scroll"><table><thead><tr>{sample_columns}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
-<h2>Windows 网卡采样</h2><p>接口值包含同一窗口的后台与协议流量，各接口分别展示。</p>
+<h2>Windows 网卡采样</h2><p>{escape(window_note)}</p>
+<p>接口值包含同一窗口的后台与协议封装流量。各接口分别展示。</p>
 <div class="scroll"><table><thead><tr>{interface_columns}</tr></thead><tbody>{''.join(interfaces)}</tbody></table></div>
 <h2>Windows 查询证据</h2>
-<div class="scroll"><table><thead><tr><th>子项</th><th>阶段</th><th>状态</th><th>秒</th><th>退出码</th><th>原因</th></tr></thead>
+<div class="scroll"><table><thead><tr><th>子项</th><th>阶段</th><th>来源</th><th>状态</th><th>秒</th><th>退出码</th><th>系统错误码</th><th>尝试</th><th>原因</th></tr></thead>
 <tbody>{''.join(diagnostics)}</tbody></table></div>
 <h2>同一配置的历史</h2><p>{prior}</p></main></body></html>
 """

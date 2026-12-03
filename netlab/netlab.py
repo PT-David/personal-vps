@@ -1,6 +1,6 @@
 """Windows entry point for the NetLab quick-check workflow."""
 from argparse import ArgumentParser
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as JobTimeout, as_completed
 from datetime import datetime
 import errno
 import ipaddress
@@ -21,14 +21,17 @@ if sys.version_info < (3, 10):
     sys.exit("VPS NetLab requires Python 3.10 or newer.")
 
 from https_probe import READ_BLOCK, transfer
+from local_check import local_check
 from probes import (LINE_BUDGET, QUICK_DOWNLOAD, QUICK_LIGHT, ProcessGroup, curl_diagnostics,
-                    icmp_probe, interface_usage, skipped, socket_probe, utc_now, windows_snapshot)
+                    background, icmp_probe, skipped, socket_probe, utc_now)
 from profiles import PROTOCOLS, TRANSPORTS, entry_checks, normalize_settings, protocol_label
-from report import number, status_text, summary_text, target_text, write_report
+from report import number, reason_text, scope_text, status_text, summary_text, target_text, write_report
 from storage import Store, import_alpha1
+from windows_metrics import (END_SECONDS, METADATA_SECONDS, START_SECONDS, compare_counters,
+                             query_windows, unavailable_query)
 
 
-VERSION = "0.1.0-alpha.2"
+VERSION = "0.1.0-alpha.3"
 
 
 def data_directory():
@@ -189,55 +192,99 @@ def show_sample(show, sample):
 
 def run_quick(store, profile, show):
     wall_start = time.monotonic()
+    stop_probes = wall_start + 41
     settings = profile["settings"]
+    show(datetime.now().astimezone().isoformat(timespec="seconds"))
     show(f"线路 {settings['name']} | {protocol_label(settings)} | {TRANSPORTS[settings['transport']][0]} | TUN {settings['tun']}（档案声明）")
-    show(f"正在检查本地网卡和 SOCKS 127.0.0.1:{settings['port']}。节点待核验，默认预算 10 MB。")
+    show(f"正在检查网卡和 SOCKS 127.0.0.1:{settings['port']}。节点待核验，默认预算 10 MB。")
     run_id, started = store.begin_run(profile["revision"])
-    processes = ProcessGroup(wall_start + 45)
-    snapshot = {"status": "unknown", "interfaces": [], "owners": [], "queries": []}
-    ending = snapshot
-    jobs = {}
+    processes = ProcessGroup(stop_probes)
     saved = {}
-    pool = ThreadPoolExecutor(max_workers=7)
+    pending = {}
+    persistence = {}
     interrupted = False
 
     def record(sample):
-        store.save_sample(run_id, sample)
-        saved[sample["target"]] = sample
+        key = sample["target"]
+        if key in saved:
+            return
+        saved[key] = sample
+        if "sqlite_samples" not in persistence:
+            try:
+                store.save_sample(run_id, sample)
+            except (OSError, sqlite3.Error) as error:
+                persistence["sqlite_samples"] = type(error).__name__
+                show("部分样本无法写入 SQLite，继续保存离线报告。")
         show_sample(show, sample)
 
-    def collect(futures):
-        for future in futures:
-            key = jobs[future]
-            if key in saved or future.cancelled():
-                continue
-            try:
-                sample = future.result()
-            except OSError as error:
-                sample = {"target": key, "status": "unavailable", "utc": utc_now(), "error": type(error).__name__}
-            record(sample)
-
     def submit(key, function, *arguments):
-        future = pool.submit(function, *arguments)
-        jobs[future] = key
-        return future
+        job = background(function, *arguments)
+        pending[job] = key
+        return job
 
+    def record_job(job):
+        key = pending.pop(job)
+        try:
+            sample = job.result()
+        except (OSError, ValueError) as error:
+            sample = {"target": key, "status": "unavailable", "utc": utc_now(), "error": type(error).__name__}
+        record(sample)
+
+    def collect(jobs):
+        try:
+            for job in as_completed(jobs, timeout=max(0, stop_probes + 0.35 - time.monotonic())):
+                record_job(job)
+        except JobTimeout:
+            pass
+
+    def receive_query(job, kind, deadline):
+        try:
+            result = job.result(timeout=max(0, deadline - time.monotonic()))
+            if kind == "counters" and result.get("ended_ns", 0) > int(deadline * 1_000_000_000):
+                return unavailable_query(kind, "timeout", reason="sampling_deadline", attempts=1)
+            return result
+        except JobTimeout:
+            return unavailable_query(kind, "timeout", reason="parent_deadline", attempts=1)
+        except (OSError, ValueError) as error:
+            return unavailable_query(kind, "unavailable", reason=type(error).__name__, attempts=1)
+
+    port = settings["port"]
+    start_deadline = time.monotonic() + START_SECONDS
+    metadata_deadline = time.monotonic() + METADATA_SECONDS
+    first = background(query_windows, "counters", port, processes, seconds=START_SECONDS, deadline=start_deadline)
+    metadata_jobs = {kind: background(query_windows, kind, port, processes, deadline=metadata_deadline)
+                     for kind in ("gateways", "owners")}
+    first_counts = unavailable_query("counters", "not_measured")
+    last_counts = unavailable_query("counters", "not_measured")
+    metadata = {kind: unavailable_query(kind, "not_measured") for kind in metadata_jobs}
+    quick_targets = (*QUICK_LIGHT, QUICK_DOWNLOAD)
+    https_jobs = []
+    load_start = None
+    workload = None
     remaining_budget = LINE_BUDGET
 
-    def reserve(target):
-        nonlocal remaining_budget
-        # Keep the reservation even after failure to cover one read buffer and one TLS record.
+    def submit_https(target):
+        nonlocal remaining_budget, load_start
         amount = target.limit + READ_BLOCK + 16_384
         if amount > remaining_budget:
-            return False
+            record(skipped(target, "budget_exhausted"))
+            return None
         remaining_budget -= amount
-        return True
+        if load_start is None:
+            load_start = time.monotonic_ns()
+        job = submit(target.key, transfer, port, target, processes)
+        https_jobs.append(job)
+        return job
 
-    quick_targets = (*QUICK_LIGHT, QUICK_DOWNLOAD)
-    network = pool.submit(windows_snapshot, settings["port"], processes)
     try:
-        local_socks = socket_probe("socks_port", "127.0.0.1", settings["port"])
+        local_socks = socket_probe("socks_port", "127.0.0.1", port)
         record(local_socks)
+        first_counts = receive_query(first, "counters", start_deadline)
+        if first_counts["status"] == "ok":
+            show(f"起始网卡计数 · {len(first_counts['rows'])} 个活动接口")
+        elif first_counts["status"] != "not_applicable":
+            show(f"起始网卡计数 · {status_text(first_counts['status'])}，继续 HTTPS。")
+
         entry = settings.get("entry")
         checks = entry_checks(settings)
         if entry:
@@ -263,91 +310,143 @@ def run_quick(store, profile, show):
                 record(skipped(target, "not_measured"))
         else:
             show("正在并行测量出口和 HTTPS 小对象…")
-            light_jobs = []
-            for target in QUICK_LIGHT:
-                if reserve(target):
-                    light_jobs.append(submit(target.key, transfer, settings["port"], target, processes))
-                else:
-                    record(skipped(target, "budget_exhausted"))
-            collect(as_completed(light_jobs))
-            if reserve(QUICK_DOWNLOAD):
+            light = [job for target in QUICK_LIGHT if (job := submit_https(target)) is not None]
+            collect(light)
+            if all(job.done() for job in light) and time.monotonic() < stop_probes:
                 show("正在测量 4 MB HTTPS 下载，最多 12 秒…")
-                collect([submit(QUICK_DOWNLOAD.key, transfer, settings["port"], QUICK_DOWNLOAD, processes)])
-            else:
-                record(skipped(QUICK_DOWNLOAD, "budget_exhausted"))
-        snapshot = network.result()
-        for adapter in snapshot["interfaces"]:
-            gateways = ", ".join(adapter.get("gateways") or [])
-            show(f"网卡 {adapter['name']} · 网关 {gateways or '未知'}")
-        if not snapshot["interfaces"]:
-            show(f"Windows 网卡数据 · {status_text(snapshot['status'])}")
-        if snapshot["owners"]:
-            show("观察到 SOCKS 监听进程 " + " / ".join(snapshot["owners"]) + "。节点仍待核验。")
-        gateway = next((address for adapter in snapshot["interfaces"] for address in adapter.get("gateways") or []
-                        if "." in address), None)
-        if gateway:
-            submit("gateway_icmp", icmp_probe, "gateway_icmp", gateway, processes)
+                if (bulk := submit_https(QUICK_DOWNLOAD)) is not None:
+                    collect((bulk,))
+            if load_start is not None and all(job.done() for job in https_jobs):
+                workload = load_start, time.monotonic_ns()
+                if first_counts["status"] == "ok":
+                    end_deadline = min(stop_probes, time.monotonic() + END_SECONDS)
+                    last = background(query_windows, "counters", port, processes, seconds=END_SECONDS,
+                                      deadline=end_deadline)
+                    last_counts = receive_query(last, "counters", end_deadline)
+
+        metadata = {kind: receive_query(job, kind, metadata_deadline) for kind, job in metadata_jobs.items()}
+        gateways = [address for row in metadata["gateways"]["rows"] for address in row.get("gateways", [])]
+        ipv4_gateway = next((address for address in gateways if "." in address), None)
+        if ipv4_gateway and time.monotonic() < stop_probes:
+            submit("gateway_icmp", icmp_probe, "gateway_icmp", ipv4_gateway, processes)
         else:
             record({"target": "gateway_icmp", "status": "not_measured", "utc": utc_now()})
-        ending = windows_snapshot(settings["port"], processes, counters_only=True)
-        collect(as_completed(jobs))
+        collect(tuple(pending))
     except KeyboardInterrupt:
         interrupted = True
-        processes.cancelled.set()
         show("正在结束探针并保存已取得的数据…")
     finally:
-        pool.shutdown(wait=True)
-        collect(jobs)
-        if interrupted:
-            snapshot = network.result()
+        processes.stop()
     if interrupted:
-        for target in quick_targets:
-            if target.key not in saved:
-                record(skipped(target, "not_measured"))
+        collect_deadline = time.monotonic() + 0.35
+        try:
+            for job in as_completed(tuple(pending), timeout=max(0, collect_deadline - time.monotonic())):
+                record_job(job)
+        except JobTimeout:
+            pass
+    for job, key in list(pending.items()):
+        if job.done():
+            record_job(job)
+        else:
+            record({"target": key, "status": "cancelled" if interrupted else "timeout", "utc": utc_now()})
+    for target in quick_targets:
+        if target.key not in saved:
+            record(skipped(target, "not_measured"))
 
-    samples = store.samples(run_id)
-    status = "cancelled" if interrupted else (
-        "complete" if all(saved.get(target.key, {}).get("status") == "ok" for target in quick_targets) else "partial"
-    )
+    samples = list(saved.values())
+    https_statuses = [saved[target.key]["status"] for target in quick_targets]
+    if all(status == "ok" for status in https_statuses):
+        https_state = "complete"
+    elif all(status in {"not_measured", "budget_exhausted"} for status in https_statuses):
+        https_state = "not_measured"
+    else:
+        https_state = "partial" if "ok" in https_statuses else "failed"
+    usage = compare_counters(first_counts, last_counts, workload)
+    gateway_rows = metadata["gateways"]["rows"]
+    sock_owners = metadata["owners"]["rows"]
+    local_states = {
+        "counters": usage["status"],
+        "gateways": metadata["gateways"]["status"],
+        "owners": metadata["owners"]["status"],
+    }
+    if local_states["gateways"] == "ok" and not gateway_rows:
+        local_states["gateways"] = "unknown"
+    if local_states["owners"] == "ok" and not sock_owners and saved.get("socks_port", {}).get("status") == "ok":
+        local_states["owners"] = "unknown"
+    local_ok = all(state in {"ok", "not_applicable"} for state in local_states.values())
+    status = "cancelled" if interrupted else ("complete" if https_state == "complete" and local_ok else "partial")
+
+    checks = [("start", first_counts), ("end", last_counts), ("metadata", metadata["gateways"]),
+              ("metadata", metadata["owners"])]
+    queries = [{**{k: v for k, v in item.items() if k != "rows"}, "phase": phase} for phase, item in checks]
     used = sum(sample.get("actual_bytes") or 0 for sample in samples)
-    usage = interface_usage(snapshot, ending)
-    queries = [{**item, "phase": phase}
-               for phase, capture in (("start", snapshot), ("end", ending)) for item in capture["queries"]]
-    for item in queries:
-        show(f"网卡查询 {item['query']} / {item['phase']} · {status_text(item['status'])}"
-             f" · {item['seconds']:.2f} 秒" + (f" · {item['reason']}" if item["reason"] else ""))
     elapsed = time.monotonic() - wall_start
     details = {
-        "tool_version": VERSION, "runtime": runtime_info(), "socks_owners": snapshot["owners"],
-        "interfaces": snapshot["interfaces"] or ending["interfaces"], "interface_usage": usage,
+        "tool_version": VERSION, "runtime": runtime_info(), "socks_owners": sock_owners,
+        "gateways": gateway_rows, "interface_usage": usage, "modules": {"https": https_state, **local_states},
         "windows_queries": queries, "application_bytes": used, "budget_bytes": LINE_BUDGET,
         "elapsed_seconds": elapsed, "local_time": datetime.fromisoformat(started).astimezone().isoformat(),
         "path_verification": "unknown", "mode": "explicit_socks", "timing_target_exceeded": elapsed > 45,
+        "persistence": persistence,
     }
     report = None
     try:
-        report = write_report(store.root, run_id, started, status, profile, details, samples,
-                              store.previous_run(profile["revision"], run_id))
-    finally:
-        store.finish_run(run_id, status, details, report)
+        previous = store.previous_run(profile["revision"], run_id)
+    except (OSError, sqlite3.Error) as error:
+        persistence["sqlite_history"] = type(error).__name__
+        previous = None
     logs = store.root / "logs"
     try:
         logs.mkdir(exist_ok=True)
         (logs / f"{run_id}.json").write_text(json.dumps({
-            "utc": started, "status": status, "elapsed_seconds": elapsed, "windows_queries": queries,
+            "utc": started, "status": status, "elapsed_seconds": elapsed, "modules": details["modules"],
+            "windows_queries": queries, "window": {k: v for k, v in usage.items() if k != "rows"},
+            "persistence": persistence,
             "samples": [{"target": sample["target"], "status": sample["status"], "error": sample.get("error")}
                         for sample in samples],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
-        show("日志目录不可写，报告和历史已保存。")
-    for row in usage:
-        show(f"网卡 {row['name']} · RX {number(row['rx'], 0)} B · TX {number(row['tx'], 0)} B"
-             + (" · 计数重置" if row.get("reset") else ""))
-    show(f"{status_text(status)} · 应用载荷 {used:,} / {LINE_BUDGET:,} B · {elapsed:.1f} 秒")
-    if details["timing_target_exceeded"]:
-        show("本次超过 45 秒目标，逐项耗时见报告。")
-    show(summary_text(status, samples))
-    show(f"离线报告 {report}")
+    except OSError as error:
+        persistence["log"] = type(error).__name__
+        show("日志写入失败。")
+    if persistence and status == "complete":
+        status = "partial"
+    try:
+        report = write_report(store.root, run_id, started, status, profile, details, samples, previous)
+    except OSError as error:
+        persistence["report"] = type(error).__name__
+        show("离线报告写入失败，已保留可用的样本和日志。")
+        if status == "complete":
+            status = "partial"
+    details["elapsed_seconds"] = time.monotonic() - wall_start
+    if details["elapsed_seconds"] > 45:
+        details["timing_target_exceeded"] = True
+        details["timing_note"] = "报告或本地写入超过预留时间"
+    try:
+        store.finish_run(run_id, status, details, report)
+    except (OSError, sqlite3.Error):
+        show("SQLite 运行摘要写入失败。")
+        if status == "complete":
+            status = "partial"
+    if sock_owners:
+        show("SOCKS 监听 PID（观察） " + " / ".join(map(str, sock_owners)) + "。节点仍待核验。")
+    if gateway_rows:
+        show("网关（观察） " + " / ".join(address for row in gateway_rows for address in row["gateways"]))
+    for row in usage["rows"]:
+        window = number(usage["seconds"], 2)
+        show(f"网卡 {row['name']}（{scope_text(row['scope'])}） · RX {number(row['rx_mbps'], 2)} Mbps"
+             f" · TX {number(row['tx_mbps'], 2)} Mbps · 窗口 {window} 秒"
+             + (f" · {reason_text(row['reason'])}" if row["reason"] else ""))
+    show(f"{status_text(status)} · HTTPS {status_text(https_state)} · 网卡 {status_text(usage['status'])}"
+         f" · 网关 {status_text(local_states['gateways'])} · SOCKS 归属 {status_text(local_states['owners'])}")
+    if usage["reason"]:
+        show(reason_text(usage["reason"]))
+    total = time.monotonic() - wall_start
+    show(f"应用载荷 {used:,} / {LINE_BUDGET:,} B · {total:.1f} 秒")
+    if total > 45:
+        show("本次超过 45 秒目标，测量、清理和本地写入的状态见运行记录。")
+    show(summary_text(status, samples, details))
+    if report is not None:
+        show(f"离线报告 {report}")
     return 130 if interrupted else 0
 
 
@@ -362,7 +461,8 @@ def main():
     parser = ArgumentParser(description="VPS NetLab 日常快测")
     parser.add_argument("--data-dir", type=Path, default=data_directory())
     parser.add_argument("--plain", action="store_true")
-    parser.add_argument("command", nargs="?", choices=["start", "quick", "report", "folder", "curl-info"], default="start")
+    parser.add_argument("--compare-powershell", action="store_true", help="自检时额外计时旧 PowerShell 查询")
+    parser.add_argument("command", nargs="?", choices=["start", "quick", "report", "folder", "curl-info", "self-check"], default="start")
     args = parser.parse_args()
     show = output(args.plain)
     show(f"VPS NetLab {VERSION}")
@@ -373,6 +473,11 @@ def main():
         show(" · ".join(str(value) for value in (info["path"], info["version"], info.get("exit")) if value is not None))
         return 0 if info["status"] == "ok" else 1
     try:
+        if args.command == "self-check":
+            show("正在进行只读本地自检。")
+            path, successful = local_check(args.data_dir, compare_powershell=args.compare_powershell)
+            show(f"有效网卡读取 {successful}/10。记录 {path}")
+            return 0 if successful == 10 else 1
         store = Store(args.data_dir)
         command = args.command
         while True:
@@ -381,7 +486,7 @@ def main():
                 if latest:
                     show(f"当前档案 {latest['settings']['name']} · {protocol_label(latest['settings'])}")
                 show("1 快测   2 编辑档案   3 打开最新报告   4 打开数据目录")
-                show("5 切换档案并快测   6 新建档案   7 导入 alpha.1   0 退出")
+                show("5 切换档案并快测   6 新建档案   7 导入 alpha.1   8 本地自检   0 退出")
                 action = input("选择 [1] ").strip()
                 if action in ("", "1"):
                     command = "quick"
@@ -411,10 +516,15 @@ def main():
                     else:
                         show("旧档案和报告已导入，原文件保留。")
                     continue
+                elif action == "8":
+                    show("正在进行只读本地自检。")
+                    path, successful = local_check(args.data_dir)
+                    show(f"有效网卡读取 {successful}/10。记录 {path}")
+                    return 0 if successful == 10 else 1
                 elif action == "0":
                     return 0
                 else:
-                    show("请输入 0 至 7。")
+                    show("请输入 0 至 8。")
                     continue
             if command == "quick":
                 profile = store.latest_profile() or edit_profile(store, None)
