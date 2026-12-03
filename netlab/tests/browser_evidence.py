@@ -75,6 +75,8 @@ def run_checks(output, folder, fixture):
             expect(page.get_by_text("本机服务已连接")).to_be_visible()
             expect(page.get_by_role("heading", name="概览")).to_be_visible()
             assert "#" not in page.url
+            page.get_by_role("button", name="切换线路").click()
+            page.get_by_role("button", name="已切换，使用此档案").click()
             page.get_by_role("button", name="立即快测").click()
             expect(page.get_by_role("link", name="打开本次报告")).to_be_visible(timeout=20000)
             page.screenshot(path=output / "01-quick-1280x720.png")
@@ -98,9 +100,21 @@ def run_checks(output, folder, fixture):
             page.screenshot(path=output / "02-profile-1280x720.png")
             page.get_by_role("button", name="复制为变体").click()
             page.get_by_role("button", name="取消编辑").click()
+            page.get_by_role("button", name="复制为变体").click()
+            page.locator("#edit-name").fill("可以删除的演示档案")
+            page.get_by_role("button", name="预览差异").click()
+            page.get_by_role("button", name="保存档案").click()
+            page.get_by_role("button", name="删除档案").click()
+            page.get_by_role("button", name="预览删除范围").click()
+            page.get_by_role("button", name="确认移除").click()
+            expect(page.get_by_text("档案入口已移除。")).to_be_visible()
             page.get_by_role("link", name="设置").click()
             page.get_by_role("button", name="创建私人备份").click()
             expect(page.get_by_text("已创建私人备份", exact=False)).to_be_visible()
+            page.get_by_role("button", name="恢复备份").click()
+            page.get_by_label("新目录名称").fill("演示独立恢复")
+            page.get_by_role("button", name="确认恢复").click()
+            expect(page.get_by_text("备份已恢复到独立目录", exact=False)).to_be_visible()
             page.set_viewport_size({"width": 800, "height": 720})
             page.get_by_role("link", name="概览").click()
             expect(page.get_by_role("heading", name="概览")).to_be_visible()
@@ -129,6 +143,10 @@ def run_checks(output, folder, fixture):
             page.get_by_role("button", name="停止监测").click()
             page.get_by_role("button", name="确认停止").click()
             expect(page.get_by_role("link", name="打开离线报告")).to_be_visible(timeout=10000)
+            with page.expect_popup() as monitor_report:
+                page.get_by_role("link", name="打开离线报告").click()
+            expect(monitor_report.value.get_by_role("heading", name="NetLab 监测报告")).to_be_visible()
+            monitor_report.value.close()
             assert not non_local, non_local
             latest = store.history({"profile": profile["id"]}, limit=1)[0]
             assert latest["details"]["modules"]["https"] == "complete"

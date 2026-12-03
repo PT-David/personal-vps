@@ -7,7 +7,7 @@ const titles = {
 };
 const statusNames = {
   complete: "检测完成", partial: "部分完成", failed: "失败", cancelled: "已取消",
-  interrupted: "已中断", running: "检测中", cancelling: "正在取消", queued: "等待开始",
+  interrupted: "已中断", paused: "主动探针暂停", running: "检测中", cancelling: "正在取消", queued: "等待开始",
   ok: "成功", ready: "就绪", timeout: "超时", not_measured: "未测", unavailable: "不可用",
   budget_limit: "达到预算上限", budget_exhausted: "预算已用完", timeout_partial: "超时（有部分数据）",
   socks_unavailable: "本地代理不可达", socks_handshake_failed: "SOCKS5 握手失败",
@@ -49,6 +49,7 @@ let monitorPoller;
 let monitorRequest = 0;
 let monitorSessionId = "";
 let monitorMinutes = "60";
+let monitorStopping;
 
 function el(tag, options = {}, ...children) {
   const node = document.createElement(tag);
@@ -208,6 +209,7 @@ function proxy(config = {}) { return config.port ? `127.0.0.1:${config.port}` : 
 function tun(environment = {}) { return tunLabels[environment.tun] || "未知"; }
 function monitorLabel() {
   if (!state.monitor_available) return "监测暂未开放";
+  if (monitorStopping) return "监测正在停止";
   if (state.monitor_active || state.monitor?.current?.status === "running") return "监测进行中";
   return "监测未运行";
 }
@@ -1143,6 +1145,7 @@ async function loadMonitor({refresh = false} = {}) {
     const changed = JSON.stringify(state.monitor) !== JSON.stringify(data);
     state.monitor = data;
     state.monitor_active = data.current?.status === "running";
+    if (data.current?.id !== monitorStopping) monitorStopping = undefined;
     updateTopbar();
     if (page === "monitor" && (!refresh || changed)) {
       const active = document.activeElement;
@@ -1186,14 +1189,20 @@ function monitorDialog(seconds) {
   const passive = el("input", {type: "number", id: "monitor-passive", required: true, min: 2, max: 5, value: defaults.passive_interval || 3});
   const failures = el("input", {type: "number", id: "monitor-failures", required: true, min: 2, max: 10, value: defaults.max_failures || 3});
   const estimate = () => Math.ceil(duration.valueAsNumber * 60 / interval.valueAsNumber) * limit;
-  const budget = el("input", {type: "number", id: "monitor-budget", required: true, min: limit, max: defaults.max_budget, value: estimate()});
+  const budget = el("input", {type: "number", id: "monitor-budget", required: true, min: 0, max: estimate(), value: estimate()});
+  let editedBudget = false;
+  budget.addEventListener("input", () => { editedBudget = true; });
   const planned = el("p", {class: "hint", role: "status"});
   const update = () => {
     const bytes = estimate();
     planned.textContent = hasNumber(bytes) ? `按当前间隔，最多计划 ${measure(bytes, "B")} 应用载荷（含每次探针上限）。达到预算后停止主动探针。` : "";
   };
   for (const input of [duration, interval]) input.addEventListener("input", () => {
-    if (hasNumber(estimate())) budget.value = estimate();
+    const bytes = estimate();
+    if (hasNumber(bytes)) {
+      budget.max = bytes;
+      if (!editedBudget || budget.valueAsNumber > bytes) budget.value = bytes;
+    }
     update();
   });
   update();
@@ -1202,7 +1211,7 @@ function monitorDialog(seconds) {
   const dialog = modal(seconds ? `观察 ${seconds / 60} 分钟` : "持续监测", el("div", {class: "fields"},
     kv([["当前线路", text(config?.name)], ["实际检测方式", "显式 SOCKS5"], ["主动探针", "Cloudflare HTTPS · 每次 16 KiB 目标"]]),
     el("div", {class: "fields inline"}, field("时长（分钟）", duration), field("HTTPS 间隔（秒）", interval),
-      field("网卡间隔（秒）", passive), field("连续失败提醒次数", failures), field("应用载荷预算（B）", budget)),
+      field("网卡间隔（秒）", passive), field("连续失败提醒次数", failures), field("应用载荷预算（B）", budget, "设为 0 时仅观测网卡。")),
     planned, el("p", {class: "hint"}, "网卡采样统计本机接口总流量。关掉标签页后，监测继续到设定时限或手动停止。")),
   "确认启动", async () => {
     if (!inputs.every((input) => input.reportValidity())) return;
@@ -1229,7 +1238,7 @@ function monitorFilters(data) {
 
 function monitorStatus(status) {
   const map = {running: "监测中", stopping: "正在停止", stopped: "已停止", complete: "监测完成",
-    completed: "监测完成", interrupted: "已中断", failed: "运行失败", budget: "主动预算用完"};
+    completed: "监测完成", context_changed: "路径变化，已结束", interrupted: "已中断", failed: "运行失败", budget: "主动预算用完"};
   return badge(status, map[status] || statusNames[status] || text(status));
 }
 
@@ -1242,11 +1251,12 @@ function monitorAvailable() {
   const statistics = data.summary || {};
   const startDisabled = !currentProfile() || active || stopped;
   const headerActions = active ?
-    button("停止监测", () => confirmAction("停止本次监测", "确认后，NetLab 将结束采样并保存已取得的记录。", "确认停止", async () => {
-      await api("/api/monitor/stop", {confirmed: true});
+    button(monitorStopping ? "正在停止" : "停止监测", () => confirmAction("停止本次监测", "确认后，NetLab 将结束采样并保存已取得的记录。", "确认停止", async () => {
+      const result = await api("/api/monitor/stop", {confirmed: true});
+      if (result.stopping || result.stopped) monitorStopping = current.id;
       await loadMonitor();
       return "已请求停止监测。";
-    }, true), "destructive", {disabled: current.status === "stopping"}) :
+    }, true), "destructive", {disabled: current.status === "stopping" || Boolean(monitorStopping)}) :
     actions(button("观察 1 分钟", () => monitorDialog(60), "primary", {disabled: startDisabled}),
       button("观察 5 分钟", () => monitorDialog(300), "", {disabled: startDisabled}),
       button("持续监测", () => monitorDialog(), "", {disabled: startDisabled}));
@@ -1254,7 +1264,7 @@ function monitorAvailable() {
   return [
     el("div", {class: "monitor-controls"},
       section("监测状态", el("div", {class: "stack"},
-        current ? el("div", {class: "result-meta"}, monitorStatus(current.status), text(current.settings?.name),
+        current ? el("div", {class: "result-meta"}, monitorStatus(monitorStopping ? "stopping" : current.status), text(current.settings?.name),
           `· ${text(current.environment?.network_name)} / TUN ${tun(current.environment)}`) :
           el("p", {class: "hint"}, currentProfile() ? "当前没有监测任务。" : "请选择当前档案后启动监测。"),
         headerActions), link("调整环境", "?view=settings")),
@@ -1299,7 +1309,7 @@ function monitorDetails(data, selected, stats) {
       section("网卡流量", el("div", {class: "stack"},
         monitorChart("网卡接收与发送", "Mbps", passive, events, domain,
           [["rx_mbps", "接收", "#096964"], ["tx_mbps", "发送", "#6353a2"]], selected.passive_interval || 3),
-        el("p", {class: "hint"}, "采样缺失显示断点。展开样本可查看各网卡的计数结果。"),
+        el("p", {class: "hint"}, "显示所选范围内的最新采样。缺测窗口留空，各网卡数据可在样本中查看。"),
         el("details", {id: "passive-samples"}, el("summary", {}, "网卡样本"), monitorSamples(passive)))),
       section("HTTPS 与本地网关响应", el("div", {class: "stack"},
         monitorChart("主动响应", "ms", active, events, domain,
@@ -1314,6 +1324,7 @@ function monitorDetails(data, selected, stats) {
 
 function monitorEvent(kind) {
   const labels = {start: "开始", started: "开始", stop: "停止", stopped: "停止", interrupted: "中断",
+    end: "结束", context_changed: "线路或环境改变", quick_pause: "快测暂停主动探针",
     failure: "探针失败", probe_failure: "探针失败", recovery: "探针恢复", recovered: "探针恢复",
     pause: "探针暂停", resumed: "采样恢复", environment: "环境变化", gap: "采样缺失",
     budget: "达到主动预算", cooldown: "异常冷却"};
@@ -1324,14 +1335,18 @@ function monitorSamples(points) {
   const sample = points.slice(-60).reverse();
   if (!sample.length) return el("p", {class: "empty"}, "所选时段暂无样本。");
   if (sample[0].kind === "active") {
-    return table(["本地时间", "状态", "HTTPS 首字节", "HTTPS 总耗时", "网关 RTT", "应用载荷"], sample.map((point) =>
+    return table(["本地时间", "状态", "HTTPS 首字节", "HTTPS 总耗时", "网关 RTT", "应用载荷", "说明"], sample.map((point) =>
       [date(point.utc), badge(point.status), measure(point.ttfb_ms, "ms"), measure(point.total_ms, "ms"), measure(point.rtt_ms, "ms"),
-        measure(point.actual_bytes, "B")]), [2, 3, 4, 5]);
+        measure(point.actual_bytes, "B"), text(point.reason, "—")]), [2, 3, 4, 5]);
   }
-  return table(["本地时间", "状态", "接口", "接收", "发送"], sample.map((point) =>
-    [date(point.utc), badge(point.status), Array.isArray(point.interfaces) && point.interfaces.length ?
-      point.interfaces.map((item) => text(item.name, "未知")).join("、") : text(point.interface, "未记录"),
-    measure(point.rx_mbps, "Mbps"), measure(point.tx_mbps, "Mbps")]), [3, 4]);
+  return el("div", {class: "stack"}, table(["本地时间", "状态", "报表接口", "接收", "发送", "说明"], sample.map((point) =>
+    [date(point.utc), badge(point.status), text(point.interface_name, "未记录"),
+      measure(point.rx_mbps, "Mbps"), measure(point.tx_mbps, "Mbps"), text(point.reason, "—")]), [3, 4]),
+  sample.filter((point) => point.interfaces?.length).map((point) => el("details", {},
+    el("summary", {}, `${date(point.utc)} · 接口计数`),
+    table(["网卡", "类型", "接收 B", "发送 B", "原因"], point.interfaces.map((row) =>
+      [text(row.name), {physical: "物理", virtual: "虚拟", loopback: "回环"}[row.scope] || text(row.scope),
+        num(row.rx), num(row.tx), text(row.reason, "—")]), [2, 3]))));
 }
 
 function monitorChart(title, unit, samples, events, [start, end], series, interval) {
@@ -1425,6 +1440,7 @@ async function connect() {
     goFromUrl(false);
     poller = window.setInterval(pollJob, 1000);
     if (state.monitor_available) {
+      if (page !== "monitor") loadMonitor({refresh: true});
       monitorPoller = window.setInterval(() => {
         if (page === "monitor" || state.monitor_active) loadMonitor({refresh: true});
       }, 4000);

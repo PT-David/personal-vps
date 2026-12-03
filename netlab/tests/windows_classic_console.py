@@ -32,6 +32,29 @@ def expect(result):
         raise c.WinError(c.get_last_error())
 
 
+def bind_console_streams():
+    """Use the attached console even when the launcher inherits redirected stdio."""
+    import msvcrt
+
+    kernel = c.WinDLL("kernel32.dll", use_last_error=True, winmode=0x0800)
+    kernel.GetConsoleMode.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+    kernel.GetConsoleMode.restype = w.BOOL
+    kernel.SetStdHandle.argtypes = [w.DWORD, w.HANDLE]
+    kernel.SetStdHandle.restype = w.BOOL
+
+    source = open("CONIN$", "r", encoding="utf-8")
+    display = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+    input_handle = msvcrt.get_osfhandle(source.fileno())
+    output_handle = msvcrt.get_osfhandle(display.fileno())
+    for handle in (input_handle, output_handle):
+        expect(kernel.GetConsoleMode(handle, c.byref(w.DWORD())))
+    for slot, handle in ((-10, input_handle), (-11, output_handle), (-12, output_handle)):
+        expect(kernel.SetStdHandle(slot, handle))
+    sys.stdin = sys.__stdin__ = source
+    sys.stdout = sys.__stdout__ = display
+    sys.stderr = sys.__stderr__ = display
+
+
 class RecordingInput:
     def __init__(self, path, width, height, commands):
         self.path = path

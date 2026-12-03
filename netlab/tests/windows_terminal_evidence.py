@@ -140,21 +140,19 @@ def capture(kernel, command, size, commands):
     transcript = b"".join(chunks)
     if errors:
         raise errors[0]
-    if exit_code.value:
-        raise RuntimeError(transcript.decode("utf-8", errors="replace"))
-    return transcript
+    return transcript, exit_code.value
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("--classic", action="store_true", help="also capture a new Win32 console window")
+    parser.add_argument("--classic", action="store_true", help="capture a classic Win32 console window instead of a ConPTY stream")
     args = parser.parse_args()
     if os.name != "nt":
         parser.exit(1, "Windows is required for a native ConPTY recording.\n")
     args.output.mkdir(parents=True, exist_ok=True)
-    kernel = functions()
-    script = Path(__file__).with_name("alpha1_cli_evidence.py")
+    kernel = None if args.classic else functions()
+    script = Path(__file__).resolve().with_name("alpha1_cli_evidence.py")
     recordings = []
     cases = [
         ("main", (80, 25), False, ["0"], ("主菜单", "快测当前线路")),
@@ -166,36 +164,40 @@ def main():
     os.environ.pop("NO_COLOR", None)
     for screen, size, plain, commands, expected in cases:
         name = f"{screen}-{size[0]}x{size[1]}" + ("-plain" if plain else "")
-        command = [sys.executable, str(script), screen, *(["--plain"] if plain else [])]
-        transcript = capture(kernel, command, size, commands)
-        path = args.output / f"{name}.vt"
-        path.write_bytes(transcript)
-        found = transcript.decode("utf-8")
+        command = [sys.executable, str(script), screen, "--native-console", "--size", *map(str, size)]
+        if plain:
+            command.append("--plain")
+        recording = {"width": size[0], "height": size[1], "plain": plain, "markers": expected}
+        if args.classic:
+            classic = args.output / f"{name}-classic.json"
+            subprocess.run([*command, "--classic-capture", str(classic), "--keys", *commands],
+                           creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=20, check=True)
+            capture_data = json.loads(classic.read_text(encoding="utf-8"))
+            found = "\n".join(row["text"] for frame in capture_data["frames"] for row in frame["rows"])
+            path = classic
+            recording["frames"] = len(capture_data["frames"])
+            print(f"{name}: recorded {recording['frames']} Win32 console frames")
+        else:
+            transcript, exit_code = capture(kernel, command, size, commands)
+            path = args.output / f"{name}.vt"
+            path.write_bytes(transcript)
+            found = transcript.decode("utf-8", errors="replace")
+            if exit_code:
+                raise RuntimeError(f"{name}: child exited with {exit_code}. VT output: {found!r}; see {path}")
+            formats = re.findall(rb"\x1b\[([\d;]*)m", transcript)
+            foreground = any(parameter in format_codes.split(b";")
+                             for format_codes in formats
+                             for parameter in (b"31", b"32", b"33", b"36", b"38", b"91", b"92", b"93", b"96"))
+            if foreground == plain:
+                raise AssertionError(f"{name}: foreground color does not match --plain={plain}; see {path}")
+            recording["bytes"] = len(transcript)
+            print(f"{name}: recorded {len(transcript)} VT bytes")
         for marker in expected:
             if marker not in found:
                 raise AssertionError(f"{name}: missing {marker!r}; see {path}")
-        formats = re.findall(rb"\x1b\[([\d;]*)m", transcript)
-        foreground = any(parameter in format_codes.split(b";")
-                         for format_codes in formats
-                         for parameter in (b"31", b"32", b"33", b"36", b"38", b"91", b"92", b"93", b"96"))
-        if foreground == plain:
-            raise AssertionError(f"{name}: foreground color does not match --plain={plain}; see {path}")
-        recordings.append({"capture": path.name, "width": size[0], "height": size[1],
-                           "plain": plain, "bytes": len(transcript), "markers": expected})
-        print(f"{name}: recorded {len(transcript)} VT bytes")
-        if args.classic:
-            classic = args.output / f"{name}-classic.json"
-            subprocess.run([*command, "--classic-capture", str(classic), "--size", *map(str, size),
-                            "--keys", *commands], creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=20, check=True)
-            capture_data = json.loads(classic.read_text(encoding="utf-8"))
-            classic_text = "\n".join(row["text"] for frame in capture_data["frames"] for row in frame["rows"])
-            for marker in expected:
-                if marker not in classic_text:
-                    raise AssertionError(f"{name}: missing {marker!r}, see {classic}")
-            recordings[-1]["classic"] = classic.name
-            print(f"{name}: recorded {len(capture_data['frames'])} Win32 console frames")
+        recordings.append({**recording, "capture": path.name})
     evidence = {
-        "source": "Windows ConPTY / Windows console host VT",
+        "source": "Win32 console screen buffer" if args.classic else "Windows ConPTY / console host VT",
         "captured_utc": datetime.now(timezone.utc).isoformat(),
         "python": sys.version,
         "data": "Synthetic CS profiles and results",

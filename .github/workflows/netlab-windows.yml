@@ -78,13 +78,13 @@ jobs:
           python netlab/tests/windows_terminal_evidence.py (Join-Path $env:RUNNER_TEMP 'netlab-vt')
           exit $LASTEXITCODE
       - name: Upload Windows console evidence
-        if: matrix.python == '3.13'
+        if: ${{ !cancelled() && matrix.python == '3.13' }}
         uses: actions/upload-artifact@v4
         with:
           name: netlab-windows-vt
           path: ${{ runner.temp }}/netlab-vt
       - name: Read the classic Win32 console screen buffer
-        if: matrix.python == '3.13'
+        if: ${{ !cancelled() && matrix.python == '3.13' }}
         continue-on-error: true
         shell: pwsh
         run: |
@@ -98,7 +98,7 @@ jobs:
           path: ${{ runner.temp }}/netlab-classic
           if-no-files-found: ignore
       - name: Exercise the unpacked dashboard in Windows Edge
-        if: matrix.python == '3.13'
+        if: ${{ !cancelled() && matrix.python == '3.13' }}
         shell: pwsh
         run: |
           $env:PATH += ";$env:ProgramFiles\Git\usr\bin"

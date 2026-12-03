@@ -1,5 +1,26 @@
 # Windows 运行时和打包
 
+## V0.2-alpha.1 发布方式
+
+ZIP 包含 Rich 终端与 Flask、Waitress 本机管理所需的锁定 Python 依赖。
+浏览器使用本地 HTML、CSS 和原生 JavaScript。运行时从 `app/vendor`
+加载，许可证和分发元数据随各包提供。MarkupSafe 使用上游 wheel 内的
+Python 后备实现。维护者可在联网的构建机执行
+`python netlab/package_windows.py --fetch --wheels <wheel目录> --out <输出目录>`。
+已缓存锁定 wheel 时省略 `--fetch` 可完全离线重建。程序首次和日常运行无需安装依赖。
+
+服务监听自动选择的 IPv4 回环地址。浏览器使用当次启动链接建立会话，
+随后 API 以会话 Cookie 和同来源令牌访问。本地状态文件放在便携数据目录。
+新建连接和修改经 Host、Origin、请求体限制及认证校验，报告由库内记录定位。
+快测和监测的主动传输使用同一跨进程锁。后台服务由 Start 开启，也可从设置停止。
+Windows 不需要配置系统服务、管理员权限或网络访问规则。
+
+schema 4 新增监测会话、采样与事件，迁移前自动制作一致性私人备份。被动采样
+使用已有原生计数与真实独立窗口，主动小对象走同一个显式 SOCKS5、TLS 校验及期限。
+运行环境变化会结束该段监测。整理过期原始样本使用监测页的明确确认操作并保留摘要。
+
+## V0.1 历史实现
+
 Beta.1 Windows ZIP 包含 Python 源码与启动脚本，验收平台为 Windows x64，使用 Windows Python 3.10+。包内没有 Python、curl、OpenSSL 或其他第三方二进制。Windows Python 的标准库 `ssl` 从系统加载信任证书，其 OpenSSL 版本、解释器路径和架构记录在本地报告中。PowerShell 和 Windows .NET 接口来自系统。已有 Rich 可选用，纯文本无需安装依赖。没有需要随包分发的第三方许可证文件。 [Python Windows 安装](https://docs.python.org/3/using/windows.html) · [Python SSL 默认信任库](https://docs.python.org/3/library/ssl.html#ssl.SSLContext.load_default_certs)
 
 HTTPS 使用标准库 TLS 的证书及主机名校验，经显式无认证 SOCKS5 发送域名。默认不重试、不跟随重定向、关闭自动压缩。应用字节由有界 HTTP reader 计数，按每项上限预留预算，并为读取缓冲与 TLS 记录保留余量。四个默认请求共预留小于 4.2 MB，统一每线路 10 MB。应用吞吐用实收字节除以单调墙钟时间，包含本次连接、TLS 和 HTTP。RTT／丢包等协议专属指标留待有对应证据时测量。

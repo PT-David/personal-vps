@@ -1,5 +1,6 @@
 """Drive the real CLI with a synthetic CS profile and no network activity."""
 import argparse
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -61,14 +62,22 @@ def main():
     parser.add_argument("screen", choices=("main", "result", "profile", "profiles", "history", "environment",
                                            "backup", "delete", "error", "cancel"))
     parser.add_argument("--plain", action="store_true")
+    parser.add_argument("--native-console", action="store_true")
     parser.add_argument("--classic-capture", type=Path)
     parser.add_argument("--keys", nargs="*", default=[])
     parser.add_argument("--size", nargs=2, type=int, default=(80, 25))
     args = parser.parse_args()
     source = None
+    if args.native_console or args.classic_capture:
+        from windows_classic_console import bind_console_streams
+        bind_console_streams()
     if args.classic_capture:
         from windows_classic_console import RecordingInput
         source = RecordingInput(args.classic_capture, *args.size, args.keys)
+    if args.native_console:
+        actual = os.get_terminal_size(sys.stdout.fileno())
+        if actual != tuple(args.size):
+            raise RuntimeError(f"Expected console dimensions {tuple(args.size)}, received {actual}")
     ui = Terminal(source=source, plain=args.plain)
     with TemporaryDirectory(prefix="NetLab-alpha1-") as directory:
         store = Store(Path(directory) / "中文 合成数据")
