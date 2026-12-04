@@ -18,6 +18,7 @@ import webbrowser
 
 from flask import Flask, abort, jsonify, make_response, render_template, request, send_file
 from waitress import create_server
+from waitress.wasyncore import close_all
 from werkzeug.exceptions import HTTPException
 
 from app_service import Services, make_environment, require_flag
@@ -524,6 +525,7 @@ def serve(store, version, run, *, port=0):
     services = Services(store, version, run)
     server = None
     closed = Event()
+    connections = {}
 
     def shutdown():
         services.jobs.stop()
@@ -531,7 +533,9 @@ def serve(store, version, run, *, port=0):
         services.jobs.wait(45)
         services.monitor.join(4)
         time.sleep(0.2)
+        server.task_dispatcher.shutdown(timeout=2)
         server.close()
+        close_all(connections, ignore_all=True)
 
     def wait_until_idle():
         while not closed.wait(15):
@@ -557,7 +561,7 @@ def serve(store, version, run, *, port=0):
     try:
         services.monitor.recover()
         app = make_app(services, state, shutdown)
-        server = create_server(app, host="127.0.0.1", port=port, threads=4, connection_limit=24,
+        server = create_server(app, map=connections, host="127.0.0.1", port=port, threads=4, connection_limit=24,
                                max_request_body_size=24_576, channel_timeout=25, clear_untrusted_proxy_headers=True)
         state["port"] = int(server.effective_port)
         write_state(filename, state)

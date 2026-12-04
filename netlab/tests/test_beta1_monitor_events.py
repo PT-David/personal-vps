@@ -108,7 +108,8 @@ class MonitorEventTests(unittest.TestCase):
             return {"status": status, "actual_bytes": 16_384 if status == "ok" else 0,
                     "failure_stage": "first_byte" if status != "ok" else None, "ttfb_ms": 27 if status == "ok" else None}
 
-        with patch.object(monitor_module, "time", clock), patch("monitor.query_windows", side_effect=query_fixture), patch.object(
+        with patch.object(monitor_module, "time", clock), patch.object(monitor_module, "gap", return_value=False), patch(
+                "monitor.query_windows", side_effect=query_fixture), patch.object(
                 self.monitor, "active_probe", side_effect=sample):
             self.monitor.start(self.profile, self.environment, {
                 "duration": 300, "interval": 30, "max_failures": 3, "boost": True,

@@ -35,7 +35,9 @@ def launch_package(root, certificate):
         command = [os.environ["ComSpec"], "/d", "/c", "call", str(root / "Start.cmd")]
     else:
         command = [sys.executable, str(root / "app/netlab.py"), "--data-dir", str(root), "start"]
-    return subprocess.run([*command, "--web", "--no-browser"], env=env, check=True, capture_output=True, timeout=15)
+    result = subprocess.run([*command, "--web", "--no-browser"], env=env, capture_output=True, timeout=15)
+    if result.returncode:
+        raise RuntimeError(result.stdout.decode("utf-8", errors="replace") + result.stderr.decode("utf-8", errors="replace"))
 
 
 def run_checks(output, folder, fixture):
@@ -54,6 +56,7 @@ def run_checks(output, folder, fixture):
     assert descriptor.read_text(encoding="utf-8") == identity, "The same management instance must reopen"
     instance = json.loads(identity)
     origin = f"http://127.0.0.1:{instance['port']}"
+    local_origins = {origin}
     binary = browser_binary()
     assert binary, "A system Chromium browser is required for this evidence"
     with sync_playwright() as p:
@@ -63,7 +66,7 @@ def run_checks(output, folder, fixture):
         non_local = []
 
         def local_only(route):
-            if route.request.url.startswith(origin + "/"):
+            if any(route.request.url.startswith(base + "/") for base in local_origins):
                 route.continue_()
             else:
                 non_local.append(route.request.url.split("?", 1)[0])
@@ -157,6 +160,7 @@ def run_checks(output, folder, fixture):
             instance = json.loads(descriptor.read_text(encoding="utf-8"))
             assert instance["key"] != json.loads(identity)["key"], "Start must open a new instance after shutdown"
             origin = f"http://127.0.0.1:{instance['port']}"
+            local_origins.add(origin)
             page.goto(f"{origin}/?view=settings#key={instance['key']}")
             expect(font).to_have_value("125")
             page.get_by_role("button", name="创建私人备份").click()
