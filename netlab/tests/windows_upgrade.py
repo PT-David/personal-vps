@@ -54,7 +54,7 @@ def listener_closed(port):
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.25):
             return False
-    except ConnectionRefusedError:
+    except (ConnectionRefusedError, TimeoutError):
         return True
 
 
