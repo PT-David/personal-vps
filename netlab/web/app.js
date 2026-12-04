@@ -276,7 +276,7 @@ function render() {
     document.querySelector(".topbar").hidden = true;
     document.querySelector("nav").inert = true;
     $("service-status").parentElement.classList.add("is-stopped");
-    $("view").replaceChildren(heading("本机服务已停止"),
+    $("view").replaceChildren(heading("已请求停止本机服务"),
       section("重新打开 NetLab", el("p", {}, "请双击 NetLab 文件夹中的 ", el("code", {}, "Start.cmd"), "。启动后使用新打开的管理页。")));
     $("main").focus();
     return;
@@ -1530,7 +1530,7 @@ function stopService() {
       clearInterval(monitorPoller);
       clearInterval(activityPoller);
       stopped = true;
-      $("service-status").textContent = "服务已停止";
+      $("service-status").textContent = "已请求停止服务";
       render();
       showNotice();
     }, true);

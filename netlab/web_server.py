@@ -27,6 +27,7 @@ from local_lock import Busy, FileLease
 from monitor import render_report
 from diagnostics import THRESHOLDS
 from preferences import read_preferences, save_preferences
+from version import VERSION
 
 
 COOKIE = "netlab_session"
@@ -162,7 +163,7 @@ def make_app(services, server_state, shutdown):
     def health():
         if not safe_same(request.headers.get("X-NetLab-Ready"), key):
             abort(404)
-        return {"ready": services.runtime_state()["status"] != "stopping"}
+        return {"ready": services.runtime_state()["status"] != "stopping", "version": services.version}
 
     @app.route("/api/session", methods=["GET", "POST"])
     def sign_in():
@@ -468,7 +469,7 @@ def write_state(path, state):
         temp_path.unlink(missing_ok=True)
 
 
-def running_state(root):
+def dashboard_state(root):
     try:
         data = json.loads(state_file(root).read_text(encoding="utf-8"))
         if type(data["port"]) is not int or not 1 <= data["port"] <= 65535:
@@ -476,18 +477,22 @@ def running_state(root):
         url = f"http://127.0.0.1:{data['port']}/health"
         check = Request(url, headers={"X-NetLab-Ready": data["key"]})
         with build_opener(ProxyHandler({})).open(check, timeout=0.4) as reply:
-            return data if json.load(reply).get("ready") is True else None
-    except (KeyError, TypeError, ValueError, OSError, URLError):
+            health = json.load(reply)
+            return {**data, "ready": health.get("ready") is True, "version": health.get("version")}
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, URLError):
         return None
 
 
 def launch(root, *, port=0, open_browser=True):
     deadline = time.monotonic() + 6
     child = None
-    data = None
+    previous_locked = False
     while time.monotonic() < deadline:
-        data = running_state(root)
-        if data:
+        data = dashboard_state(root)
+        if data and data["ready"]:
+            if data["version"] != VERSION:
+                raise OSError("同一目录的旧版管理服务仍在运行。请在原网页停止服务，再从浏览器菜单完全退出原浏览器，"
+                              "然后重新双击 Start.cmd。")
             break
         exit_code = child.poll() if child is not None else 0
         if exit_code not in {None, 0}:
@@ -498,14 +503,19 @@ def launch(root, *, port=0, open_browser=True):
                 with FileLease(root, "dashboard"):
                     pass
             except Busy:
+                previous_locked = True
                 time.sleep(0.1)
                 continue
+            previous_locked = False
             flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
             child = subprocess.Popen([sys.executable, str(SCRIPT), "--data-dir", str(root), "serve-local", "--port", str(port)],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      creationflags=flags, start_new_session=os.name != "nt")
         time.sleep(0.1)
-    if not data:
+    else:
+        if previous_locked:
+            raise OSError("上一实例仍占用本地管理锁。若已在旧网页停止服务，请从菜单完全退出原浏览器，再双击 Start.cmd。"
+                          "关闭标签页后，浏览器仍可能保留连接。")
         raise OSError("本地管理服务启动超时。")
     if open_browser:
         link = f"http://127.0.0.1:{data['port']}/#key={data['key']}"
@@ -527,6 +537,10 @@ def serve(store, version, run, *, port=0):
     closed = Event()
     connections = {}
 
+    def close_connections():
+        server.close()
+        close_all(connections, ignore_all=True)
+
     def shutdown():
         services.jobs.stop()
         services.monitor.stop()
@@ -534,8 +548,7 @@ def serve(store, version, run, *, port=0):
         services.monitor.join(4)
         time.sleep(0.2)
         server.task_dispatcher.shutdown(timeout=2)
-        server.close()
-        close_all(connections, ignore_all=True)
+        server.trigger.pull_trigger(close_connections)
 
     def wait_until_idle():
         while not closed.wait(15):

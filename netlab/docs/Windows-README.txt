@@ -1,11 +1,15 @@
-VPS NetLab 0.2.0-beta.1 | Windows x64
+VPS NetLab 0.2.0-beta.1.1 | Windows x64
 
 升级
-先在旧版创建私人备份，关闭所有 NetLab 窗口。若旧版本地管理服务还在运行，
-请从「设置」停止服务。解压覆盖程序文件，保留 data/、reports/、logs/、
+先在旧版创建私人备份，再从「设置」停止本地服务。从 V0.2 Alpha 版升级时，
+请从浏览器菜单完全退出打开过 NetLab 的浏览器。旧服务可能等最后一条连接关闭。
+解压覆盖程序文件，保留 data/、reports/、logs/、
 backups/、exports/。打开旧 SQLite 时会先自动备份，再迁移到 schema 4。
 从 V0.2 alpha 版升级直接沿用 schema 4。Windows x64 Python 3.10+ 或已有 venv 可继续用。
 依赖随包提供，无需联网安装。
+
+如果已经覆盖旧版并停止服务，Start.cmd 仍报告管理锁被占用，请完全退出原浏览器，
+再双击 Start.cmd。目录里的 data/dashboard.lock 是锁文件，保留它即可。
 
 日常使用
 Start.cmd 在默认浏览器打开本机管理。网页只监听 127.0.0.1，关闭标签页

@@ -71,6 +71,17 @@ jobs:
         run: |
           python netlab/tests/windows_nonadmin.py
           exit $LASTEXITCODE
+      - name: Verify upgrade while the shipped Alpha.2 service is open
+        if: matrix.python == '3.13'
+        shell: pwsh
+        run: |
+          $legacy = Join-Path $env:RUNNER_TEMP 'netlab-alpha2.zip'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/PT-David/personal-vps/e569235c2000953c9066c968c4451088240c0d4f/netlab/dist/VPS-NetLab-0.2.0-alpha.2-windows-x64.zip' -OutFile $legacy
+          if ((Get-FileHash $legacy -Algorithm SHA256).Hash -ne '8926d7e536b4335f3d42f744d90660e25b3adf6c28c15bb41c2b6a57c7807630') {
+            throw 'Unexpected Alpha.2 fixture checksum'
+          }
+          python netlab/tests/windows_upgrade.py $legacy
+          exit $LASTEXITCODE
       - name: Capture real Windows console VT output
         if: matrix.python == '3.13'
         shell: pwsh
