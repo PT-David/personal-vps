@@ -71,7 +71,7 @@ def phase(handle, root, audit, action):
               "process_write_bytes": delta("process_write_bytes"),
               "application_files_changed": files != file_snapshot(root)}
     assert seconds >= 299 and not result["application_files_changed"], result
-    assert not audit.exists(), "A probe socket or IP Helper counter call occurred while idle"
+    assert not audit.exists(), f"Unexpected standby calls: {audit.read_text(encoding='ascii') if audit.exists() else ''}"
     result.update(probe_socket_connections=0, ip_helper_counter_calls=0)
     return result
 
@@ -103,6 +103,8 @@ def capture(root, hook, audit):
                 page.goto(f"{origin}/#key={running['key']}")
                 expect(page.get_by_text("本机服务已连接")).to_be_visible()
                 assert (hook / "ready").is_file(), "The process-level observation was not installed"
+                # Waitress opens a loopback wake-up socket during Windows startup.
+                (hook / "armed").touch()
                 visible = phase(int(server._handle), root, audit, lambda: page.wait_for_timeout(300_000))
                 browser.close()
             closed = phase(int(server._handle), root, audit, lambda: time.sleep(300))
@@ -129,8 +131,10 @@ def main():
         (hook / "sitecustomize.py").write_text(
             "import os, sys\nfrom pathlib import Path\n"
             "out = Path(os.environ['NETLAB_IDLE_AUDIT'])\n"
+            "armed = Path(__file__).parent / 'armed'\n"
             "def audit(event, args):\n"
-            "    if event == 'socket.connect' or event == 'ctypes.dlsym' and args[1] == 'GetIfTable2':\n"
+            "    if ((event == 'socket.connect' or event == 'ctypes.dlsym' and args[1] == 'GetIfTable2')\n"
+            "            and armed.is_file()):\n"
             "        with out.open('a', encoding='ascii') as log: log.write(event + '\\n')\n"
             "sys.addaudithook(audit)\n(Path(__file__).parent / 'ready').touch()\n",
             encoding="utf-8",

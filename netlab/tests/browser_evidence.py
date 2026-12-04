@@ -149,6 +149,16 @@ def run_checks(output, folder, fixture):
             expect(page.get_by_text("设置已保存。", exact=True)).to_be_visible()
             page.reload()
             expect(font).to_have_value("125")
+            page.evaluate("""() => fetch('/api/shutdown', {
+                method:'POST', headers:{'Content-Type':'application/json',
+                'X-NetLab-CSRF':sessionStorage.getItem('netlab-csrf')}, body:'{"confirmed":true}'
+            }).then(response => {if (!response.ok) throw Error('Shutdown failed');})""")
+            launch_package(root, fixture.certificate)
+            instance = json.loads(descriptor.read_text(encoding="utf-8"))
+            assert instance["key"] != json.loads(identity)["key"], "Start must open a new instance after shutdown"
+            origin = f"http://127.0.0.1:{instance['port']}"
+            page.goto(f"{origin}/?view=settings#key={instance['key']}")
+            expect(font).to_have_value("125")
             page.get_by_role("button", name="创建私人备份").click()
             expect(page.get_by_text("已创建私人备份", exact=False)).to_be_visible()
             page.get_by_role("button", name="恢复备份").click()

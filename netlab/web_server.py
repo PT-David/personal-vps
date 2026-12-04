@@ -481,21 +481,29 @@ def running_state(root):
 
 
 def launch(root, *, port=0, open_browser=True):
-    data = running_state(root)
+    deadline = time.monotonic() + 6
     child = None
-    if not data:
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-        child = subprocess.Popen([sys.executable, str(SCRIPT), "--data-dir", str(root), "serve-local", "--port", str(port)],
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 creationflags=flags, start_new_session=os.name != "nt")
-        deadline = time.monotonic() + 6
-        while time.monotonic() < deadline:
-            data = running_state(root)
-            if data:
-                break
-            if child.poll() not in {None, 0}:
-                raise OSError("本地管理服务未能启动，请核对端口与数据目录。")
-            time.sleep(0.1)
+    data = None
+    while time.monotonic() < deadline:
+        data = running_state(root)
+        if data:
+            break
+        exit_code = child.poll() if child is not None else 0
+        if exit_code not in {None, 0}:
+            raise OSError("本地管理服务未能启动，请核对端口与数据目录。")
+        if exit_code == 0:
+            try:
+                # A previous instance may still be releasing its listener after exiting the UI.
+                with FileLease(root, "dashboard"):
+                    pass
+            except Busy:
+                time.sleep(0.1)
+                continue
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+            child = subprocess.Popen([sys.executable, str(SCRIPT), "--data-dir", str(root), "serve-local", "--port", str(port)],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     creationflags=flags, start_new_session=os.name != "nt")
+        time.sleep(0.1)
     if not data:
         raise OSError("本地管理服务启动超时。")
     if open_browser:
