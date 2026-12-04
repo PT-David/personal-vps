@@ -1,6 +1,7 @@
 """Portable NetLab business operations used by the local clients."""
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
+import os
 import re
 import sqlite3
 from threading import Event, Lock, Thread
@@ -8,17 +9,19 @@ from uuid import uuid4
 
 from backup import create_backup, restore_backup
 from diagnostics import REASON, THRESHOLDS, read_analysis
-from https_probe import STAGE_LABELS
+from https_probe import ALL_STAGE_LABELS
 from report import gateway_reason_text, icmp_result_text
 from history import download_sample
 from local_check import local_check
 from local_lock import Busy, FileLease
 from monitor import Monitor
+from preferences import monitor_defaults, read_preferences
+from service_activity import ServiceActivity
 from profile_delete import compact_database, deletion_plan, remove_profile
 from profile_service import EDITABLE, apply_fields, change_vps, choices_for, fresh_settings, node_snapshot
 from profiles import PROTOCOLS
 from quick_summary import quick_summary
-from run_context import TUN, effective_environment, parameter_id
+from run_context import INGRESS, TUN, effective_environment, parameter_id, recorded_ingress, resolve_ingress
 from share_export import export_run
 
 
@@ -46,7 +49,7 @@ def fields_catalog():
     from profile_ui import FIELDS
     field_groups = {
         "基本线路": ("name", "protocol", "transport"),
-        "本地连接": ("port", "proxy_mode"),
+        "本地连接": ("port", "proxy_mode", "ingress"),
         "VPS 设备": ("device_name", "device_region", "device_role"),
         "节点与协议参数": ("node_name", "hy2_up_mbps", "hy2_down_mbps", "hy2_congestion", "transport_tag"),
         "入口探测授权": ("entry", "entry_port", "entry_allowed"),
@@ -68,13 +71,13 @@ def public_profile(profile):
 def public_sample(sample):
     keys = ("target", "status", "sample_id", "utc", "http", "error", "socks_handshake", "expected_bytes",
             "actual_bytes", "ttfb_s", "total_s", "wall_s", "rtt_ms", "mbps", "icmp_code", "method",
-            "family", "country", "edge", "system_code", "failure_stage", "failure_stage_label", "icmp_evidence")
+            "family", "country", "edge", "system_code", "failure_stage", "failure_stage_label", "icmp_evidence", "entry_method")
     public = {key: sample[key] for key in keys if key in sample}
     if sample["target"] == "gateway_icmp":
         public["icmp_result_label"] = icmp_result_text(sample)
     if sample.get("stages"):
         public["stages"] = [{key: stage[key] for key in ("key", "label", "status", "elapsed_ms", "code", "error")
-                             if key in stage} for stage in sample["stages"] if stage.get("key") in STAGE_LABELS]
+                             if key in stage} for stage in sample["stages"] if stage.get("key") in ALL_STAGE_LABELS]
     from quick_summary import HTTPS_KEYS
     from probes import QUICK_DOWNLOAD, QUICK_LIGHT
     targets = {item.key: item.url for item in (*QUICK_LIGHT, QUICK_DOWNLOAD)}
@@ -143,6 +146,34 @@ class Services:
         self.run = run
         self.jobs = Jobs()
         self.monitor = Monitor(store)
+        self.activity = ServiceActivity()
+
+    def active_job(self):
+        job = self.jobs.view()
+        return job if job and job.get("status") == "running" else None
+
+    def active_monitor(self):
+        thread = self.monitor.thread
+        return bool(thread and thread.is_alive())
+
+    def runtime_state(self):
+        return self.activity.state(monitor=self.active_monitor(), job=self.active_job())
+
+    def start_monitor(self, data):
+        require_flag(data, "confirmed", "请确认本次目标、时间、间隔和流量预算。")
+        profile = self.profile(None, require_active=True)
+        preferences = read_preferences(self.store)
+        ingress = resolve_ingress(profile["settings"], data.get("ingress"), preferences["quick"]["ingress"])
+        options = monitor_defaults(preferences, {**data, "ingress": ingress})
+        return self.monitor.start(profile, self.store.environment(), options)
+
+    def open_data_folder(self, area):
+        if area not in ("root", "backups") or os.name != "nt":
+            raise ValueError("无法打开此本地目录。")
+        path = self.store.root if area == "root" else self.store.root / "backups"
+        if not path.is_dir() or path.resolve() != path:
+            raise LookupError("目录尚不存在或链接目标不在便携目录内。")
+        os.startfile(str(path))
 
     def profile(self, identifier, *, require_active=False):
         if identifier is None:
@@ -199,7 +230,9 @@ class Services:
                 requested = {**requested, "settings": config, "template_revision": requested["revision"]}
         environment = (make_environment(self.store, payload["environment"], once=True)
                        if payload.get("environment") is not None else None)
-        return requested, environment
+        default = read_preferences(self.store)["quick"]["ingress"]
+        ingress = resolve_ingress(requested["settings"], payload.get("ingress"), default)
+        return {**requested, "run_ingress": ingress}, environment
 
     def start_quick(self, payload):
         profile, environment = self.prepare_quick(payload)
@@ -215,6 +248,8 @@ class Services:
         for key in ("profile", "device", "line", "node", "protocol", "status", "revision", "network"):
             if arguments.get(key):
                 query[key] = arguments[key][:160]
+        if arguments.get("ingress"):
+            query["ingress"] = resolve_ingress({}, arguments["ingress"])
         if arguments.get("environment"):
             if arguments["environment"] not in TUN:
                 raise ValueError("TUN 筛选无效。")
@@ -233,7 +268,8 @@ class Services:
         sample = download_sample(self.store.samples(run["id"]))
         return {"id": run["id"], "start_utc": run["start_utc"], "status": run["status"],
                 "revision": run["revision"], "settings": public_profile({"settings": run["settings"]})["settings"],
-                "details": {"environment": effective_environment(run)},
+                "entry_method": recorded_ingress(run["details"]),
+                "details": {"environment": effective_environment(run), "entry_method": recorded_ingress(run["details"])},
                 "download": public_sample(sample) if sample else {},
                 "report_available": self.store.report_file(run["report"]) is not None}
 
@@ -273,10 +309,13 @@ class Services:
                 "selected_profile_id": latest["id"] if latest else None, "environment": self.store.environment(),
                 "networks": self.store.networks(), "job": self.jobs.view(),
                 "latest_run": self.run_card(recent[0]) if recent else None,
-                "fields": fields_catalog(), "thresholds": {"severe": low, "degraded": high},
+                "fields": fields_catalog(), "ingress_options": INGRESS, "thresholds": {"severe": low, "degraded": high},
                 "protocols": {key: protocol.name for key, protocol in PROTOCOLS.items()},
                 "transports": {key: list(protocol.transports) for key, protocol in PROTOCOLS.items()},
-                "storage": {"database_bytes": self.store.db.stat().st_size}, "monitor_available": True}
+                "preferences": read_preferences(self.store), "runtime": self.runtime_state(),
+                "storage": {"root": str(self.store.root), "database_bytes": self.store.db.stat().st_size,
+                            "can_open": os.name == "nt", "has_backups": (self.store.root / "backups").is_dir()},
+                "monitor_available": True}
 
     def preview_delete(self, identifier):
         item = self.profile(identifier)

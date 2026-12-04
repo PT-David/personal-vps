@@ -6,7 +6,7 @@ from os.path import relpath
 from urllib.parse import quote
 
 from backup import report_path
-from run_context import effective_environment
+from run_context import INGRESS_MODES, effective_environment, recorded_ingress
 
 
 DOWNLOAD = "https_download"
@@ -48,9 +48,9 @@ def condition(run, *, declared=False):
            *method_fields)
     if any(value is None or value == "" for value in key):
         return None
-    if parameter and details.get("mode") != "explicit_socks":
+    if parameter and details.get("mode") not in INGRESS_MODES.values():
         return None
-    return (*key, family or "unknown", details.get("path_verification") or "unknown")
+    return (*key, recorded_ingress(details), family or "unknown", details.get("path_verification") or "unknown")
 
 
 def display_number(value, unit, digits=2, *, missing="未测"):

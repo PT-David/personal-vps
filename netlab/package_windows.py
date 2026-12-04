@@ -25,6 +25,7 @@ FILES = {
         "terminal.py", "profile_ui.py", "session_ui.py", "diagnostics.py", "analysis_ui.py", "share_export.py",
         "run_context.py", "profile_delete.py", "environment_ui.py", "version.py",
         "quick_summary.py", "profile_service.py", "local_lock.py", "app_service.py", "web_server.py", "monitor.py", "gateway.py",
+        "preferences.py", "service_activity.py",
     )},
 }
 

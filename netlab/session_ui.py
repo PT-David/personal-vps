@@ -7,12 +7,14 @@ from datetime import datetime
 from data_menu import backup_menu, open_report, report_menu, samples_menu
 from environment_ui import edit_environment, environment_fields
 from history import display_bytes, display_number, download_sample, local_stamp
+from preferences import read_preferences
 from profile_delete import clean_reports, compact_database, delete_screen
 from profile_ui import choose_profile, edit_profile, new_profile, prepare_variant
 from profiles import protocol_label
 from quick_summary import quick_summary
 from report import status_text
 from storage import import_alpha1
+from run_context import ingress_label, resolve_ingress
 from terminal import Back
 
 
@@ -22,7 +24,8 @@ def context(ui, profile, environment=None):
     else:
         config = profile["settings"]
         ui.fields((("当前线路", config["name"]), ("代理协议", protocol_label(config)),
-                   ("本地代理", f"127.0.0.1:{config['port']} / SOCKS5"),
+                   ("本地代理", f"127.0.0.1:{config['port']}（"
+                                f"{ingress_label(resolve_ingress(config, profile.get('run_ingress')))}）"),
                    ("节点身份", "未核验")))
     if environment is not None:
         ui.fields(environment_fields(environment))
@@ -31,6 +34,9 @@ def context(ui, profile, environment=None):
 def main_menu(store, ui, notice):
     selected = store.latest_profile()
     ui.screen("主菜单", notice=notice)
+    if selected is not None:
+        default = read_preferences(store)["quick"]["ingress"]
+        selected = {**selected, "run_ingress": resolve_ingress(selected["settings"], default=default)}
     context(ui, selected, store.environment())
     if selected:
         recent = store.history({"profile": selected["id"]}, limit=1)
@@ -233,8 +239,11 @@ def result_details(ui, result, summary):
             page += 1 if choice == "n" else -1
 
 
-def run_session(store, ui, profile, run, open_path, extra=None, history_extra=None, environment=None):
+def run_session(store, ui, profile, run, open_path, extra=None, history_extra=None, environment=None, *, ingress=None):
     while True:
+        default = read_preferences(store)["quick"]["ingress"]
+        actual_ingress = resolve_ingress(profile["settings"], ingress, default)
+        profile = {**profile, "run_ingress": actual_ingress}
         selected_environment = store.environment() if environment is None else environment
         ui.screen("正在快测", datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"))
         context(ui, profile, selected_environment)

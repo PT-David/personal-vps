@@ -1,4 +1,4 @@
-"""Common HTTPS timing over an explicit, unauthenticated loopback SOCKS5 listener."""
+"""Common HTTPS timing over an explicit loopback SOCKS5 or HTTP CONNECT listener."""
 from contextlib import closing
 import http.client
 import io
@@ -14,21 +14,30 @@ from probes import skipped
 
 # The bounded HTTP reader may prefetch at most one block of socket data.
 READ_BLOCK = 8192
-STAGE_LABELS = {
-    "local_tcp": "本地 TCP 连接", "socks_handshake": "SOCKS5 握手", "socks_connect": "SOCKS5 CONNECT",
+CONNECT_HEADER_LIMIT = 16 * 1024
+CONNECT_HEAD_END = b"\r\n\r\n"
+CONNECT_STATUS = re.compile(rb"HTTP/1\.[01] ([1-5][0-9]{2}) [\t -~\x80-\xff]*")
+CONNECT_FIELD = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t -~\x80-\xff]*")
+LOCAL_TCP_STAGE = {"local_tcp": "本地 TCP 连接"}
+HTTPS_STAGES = {
     "tls": "TLS 握手", "request": "发送 HTTPS 请求", "first_byte": "等待首字节",
     "headers": "读取 HTTP 响应头", "payload": "接收响应载荷", "finish": "检查响应完整性",
 }
+STAGE_LABELS = {**LOCAL_TCP_STAGE, "socks_handshake": "SOCKS5 握手", "socks_connect": "SOCKS5 CONNECT", **HTTPS_STAGES}
+HTTP_CONNECT_STAGES = {**LOCAL_TCP_STAGE, "http_connect": "HTTP CONNECT", **HTTPS_STAGES}
+ALL_STAGE_LABELS = {**STAGE_LABELS, **HTTP_CONNECT_STAGES}
+METHOD_LABELS = {"socks5": "HTTPS / SOCKS5h / stdlib", "http_connect": "HTTPS / HTTP CONNECT / stdlib"}
 
 
 def stage_label(key):
-    return STAGE_LABELS.get(key, "阶段未记录")
+    return ALL_STAGE_LABELS.get(key, "阶段未记录")
 
 
 class Stages:
-    def __init__(self, started):
+    def __init__(self, started, ingress):
+        labels = HTTP_CONNECT_STAGES if ingress == "http_connect" else STAGE_LABELS
         self.rows = {key: {"key": key, "label": label, "status": "not_measured", "elapsed_ms": None}
-                     for key, label in STAGE_LABELS.items()}
+                     for key, label in labels.items()}
         self.key = "local_tcp"
         self.started = started
 
@@ -57,11 +66,19 @@ class Cancelled(Exception):
     pass
 
 
-class SocksError(OSError):
+class ProxyError(OSError):
     def __init__(self, reason, code=None):
         super().__init__(reason)
         self.reason = reason
         self.reply_code = code
+
+
+class SocksError(ProxyError):
+    status = "socks_handshake_failed"
+
+
+class HttpConnectError(ProxyError):
+    status = "http_connect_failed"
 
 
 class Deadline:
@@ -127,6 +144,46 @@ def connect_socks(stream, host, port, deadline, stages):
     stages.advance("tls", code=status)
 
 
+def read_connect_head(stream, deadline, limit):
+    head = bytearray()
+    while len(head) < limit:
+        # Peek before consuming so bytes past the header stay in the socket for TLS.
+        preview = deadline.io(stream, stream.recv, min(READ_BLOCK, limit - len(head)), socket.MSG_PEEK)
+        if not preview:
+            raise HttpConnectError("http_connect_reply_eof")
+        tail = head[-(len(CONNECT_HEAD_END) - 1):]
+        end = (tail + preview).find(CONNECT_HEAD_END)
+        count = len(preview) if end == -1 else end + len(CONNECT_HEAD_END) - len(tail)
+        chunk = deadline.io(stream, stream.recv, count)
+        if not chunk:
+            raise HttpConnectError("http_connect_reply_eof")
+        head.extend(chunk)
+        if head.endswith(CONNECT_HEAD_END):
+            return head
+    raise HttpConnectError("http_connect_headers_too_large")
+
+
+def connect_http(stream, authority, deadline, stages):
+    send(stream, f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii"), deadline)
+    remaining = CONNECT_HEADER_LIMIT
+    while remaining:
+        head = read_connect_head(stream, deadline, remaining)
+        remaining -= len(head)
+        status_line, *fields = head[:-len(CONNECT_HEAD_END)].split(b"\r\n")
+        match = CONNECT_STATUS.fullmatch(status_line)
+        if not match or any(CONNECT_FIELD.fullmatch(line) is None for line in fields):
+            raise HttpConnectError("http_connect_invalid_response")
+        status = int(match[1])
+        if 200 <= status < 300:
+            # RFC 9110 9.3.6 switches to the tunnel here, regardless of framing fields.
+            stages.advance("tls", code=status)
+            return
+        if status >= 300 or status == 101:
+            reason = "http_connect_authentication_required" if status == 407 else "http_connect_rejected"
+            raise HttpConnectError(reason, status)
+    raise HttpConnectError("http_connect_headers_too_large")
+
+
 class ResponseSocket(io.RawIOBase):
     def __init__(self, tls, deadline, stages):
         super().__init__()
@@ -149,14 +206,17 @@ class ResponseSocket(io.RawIOBase):
         return io.BufferedReader(self, buffer_size=READ_BLOCK)
 
 
-def transfer(socks_port, target, processes, *, context=None):
+def transfer(socks_port, target, processes, *, context=None, ingress="socks5"):
+    if ingress not in METHOD_LABELS:
+        raise ValueError("unsupported HTTPS proxy ingress")
     url = urlsplit(target.url)
     if url.scheme != "https" or url.hostname is None:
         raise ValueError("HTTPS is required for NetLab targets")
     context = context or ssl.create_default_context()
-    host = url.hostname
+    host = url.hostname.encode("idna").decode("ascii")
     port = url.port or 443
-    authority = host if port == 443 else f"{host}:{port}"
+    authority_host = f"[{host}]" if ":" in host else host
+    authority = authority_host if port == 443 else f"{authority_host}:{port}"
     path = (url.path or "/") + ("?" + url.query if url.query else "")
     request = (f"GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\n"
                "User-Agent: VPS-NetLab\r\nConnection: close\r\n\r\n").encode("ascii")
@@ -164,7 +224,7 @@ def transfer(socks_port, target, processes, *, context=None):
     # Keep the shared absolute cutoff on monotonic(), and use the performance clock for deltas.
     started = time.perf_counter()
     deadline = Deadline(processes, target.seconds)
-    stages = Stages(started)
+    stages = Stages(started, ingress)
     sample = skipped(target, "not_measured")
     received = 0
     http_status = None
@@ -176,9 +236,13 @@ def transfer(socks_port, target, processes, *, context=None):
     valid = False
     try:
         with socket.create_connection(("127.0.0.1", socks_port), timeout=min(2, deadline.remaining())) as proxy:
-            stages.advance("socks_handshake")
-            connect_socks(proxy, host, port, deadline, stages)
-            sample["socks_handshake"] = "ok"
+            if ingress == "http_connect":
+                stages.advance("http_connect")
+                connect_http(proxy, f"{authority_host}:{port}", deadline, stages)
+            else:
+                stages.advance("socks_handshake")
+                connect_socks(proxy, host, port, deadline, stages)
+                sample["socks_handshake"] = "ok"
             with context.wrap_socket(proxy, server_hostname=host, do_handshake_on_connect=False) as tls:
                 deadline.io(tls, tls.do_handshake)
                 stages.advance("request")
@@ -224,8 +288,8 @@ def transfer(socks_port, target, processes, *, context=None):
         status, reason = ("timeout_partial" if received else "timeout"), "deadline"
         failure_stage = stages.key
         stages.finish("timeout", error=reason)
-    except SocksError as error:
-        status, reason = "socks_handshake_failed", error.reason
+    except ProxyError as error:
+        status, reason = error.status, error.reason
         failure_stage = stages.key
         stages.finish("failed", code=error.reply_code, error=reason)
     except ssl.SSLCertVerificationError as error:
@@ -244,7 +308,7 @@ def transfer(socks_port, target, processes, *, context=None):
     sample.update(status=status, actual_bytes=received, http=http_status, curl_exit=None,
                   ttfb_s=(reader.first_byte - started if reader is not None and reader.first_byte is not None else None),
                   total_s=elapsed, wall_s=elapsed, edge=edge, direction="download", family=None,
-                  country=None, error=reason, method="HTTPS / SOCKS5h / stdlib")
+                  country=None, error=reason, method=METHOD_LABELS[ingress], entry_method=ingress)
     if valid and status in {"ok", "partial", "timeout_partial", "cancelled"} and received and elapsed > 0:
         sample["mbps"] = received * 8 / elapsed / 1_000_000
     if status == "ok" and target.key == "exit_trace":

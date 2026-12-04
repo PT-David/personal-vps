@@ -2,7 +2,7 @@
 from uuid import uuid4
 
 from environment_ui import environment_fields
-from profile_service import DEVICE, PACKAGE, PROXY_MODES, apply_fields, change_vps, fresh_settings, node_snapshot, validate_field
+from profile_service import DEVICE, INGRESS_CHOICES, PACKAGE, PROXY_MODES, apply_fields, change_vps, fresh_settings, node_snapshot, validate_field
 from profiles import PROTOCOLS, TRANSPORTS, protocol_label
 from terminal import Back, columns
 
@@ -11,8 +11,9 @@ NODE = ("node_id", "node_name")
 FIELDS = {
     "name": ("线路名称", "用于区分档案，例如 CS 日常", None),
     "protocol": ("代理协议", "代理客户端里选中的协议", None),
-    "port": ("本地代理端口", "代理客户端在这台电脑监听的端口，例如 10808。可配置 Mixed、SOCKS5 或 HTTP；此版实际测 SOCKS5。", None),
-    "proxy_mode": ("本地入口类型", "代理客户端设置的监听类型，实际快测方式为 SOCKS5", None),
+    "port": ("本地代理端口", "代理客户端在这台电脑监听的端口，例如 10808。可使用 Mixed、SOCKS5 或 HTTP 监听。", None),
+    "proxy_mode": ("本地入口类型", "代理客户端声明的监听类型", None),
+    "ingress": ("默认检测入口", "可选 SOCKS5 或 HTTP CONNECT，也可采用程序默认", None),
     "hy2_up_mbps": ("HY2 客户端上传带宽", "客户端参数，auto 表示自动，? 表示未知，0 按原样记录，- 表示未设置", "Mbps"),
     "hy2_down_mbps": ("HY2 客户端下载带宽", "客户端参数，auto 表示自动，? 表示未知，0 按原样记录，- 表示未设置", "Mbps"),
     "hy2_congestion": ("拥塞控制声明", "记录你了解的客户端配置，例如 BBR；实际控制器未经核验", None),
@@ -34,7 +35,7 @@ FIELDS = {
     "shared_quota_gb": ("共享流量配额", "多个用户或线路共用的流量总量", "GB"),
 }
 GROUPS = {
-    "1": ("基本线路", ("name", "protocol", "port", "proxy_mode", "transport", "entry", "entry_port", "entry_allowed")),
+    "1": ("基本线路", ("name", "protocol", "port", "proxy_mode", "transport", "entry", "entry_port", "entry_allowed", "ingress")),
     "2": ("VPS 设备", DEVICE[1:]),
     "3": ("连接参数", ("variant_note", "transport_tag", "hy2_up_mbps", "hy2_down_mbps", "hy2_congestion")),
     "4": ("节点与配置", NODE[1:]),
@@ -43,7 +44,7 @@ GROUPS = {
 IDENTITIES = {"2": DEVICE, "4": NODE}
 CATALOG = {
     "基本线路": {"name": "日常使用的线路名称", "protocol": "客户端配置的代理协议"},
-    "本地连接": {"port": "本机监听端口，例如 10808", "proxy_mode": "客户端监听类型；快测使用 SOCKS5"},
+    "本地连接": {"port": "本机监听端口，例如 10808", "proxy_mode": "客户端声明的监听类型"},
     "VPS": {"device_name": "关联服务器，例如 CS", "device_region": "服务器所在地区",
             "device_role": "例如单跳代理、入口或出口"},
     "节点与协议参数": {"node_name": "代理客户端中的节点备注", "transport": "例如 QUIC 或 TCP",
@@ -54,6 +55,7 @@ CATALOG = {
     "套餐": {"nominal_down_mbps": "套餐下行带宽", "nominal_up_mbps": "套餐上行带宽",
              "shared_capacity_mbps": "多用户或线路共用容量", "shared_quota_gb": "共用流量总额度"},
     "备注": {"variant_note": "例如晚间测试，便于辨认版本"},
+    "检测入口": {"ingress": "SOCKS5、HTTP CONNECT 或程序默认"},
     "全局接入环境": {"network_name": "本机接入网络，主菜单可设置", "tun": "本机 TUN 声明，主菜单可设置"},
 }
 GLOBAL_FIELDS = {"network_name", "tun"}
@@ -122,6 +124,8 @@ def display_value(config, field):
         return TRANSPORTS.get(value, TRANSPORTS["unknown"])[0]
     if field == "entry_allowed":
         return "已授权" if value else "未授权"
+    if field == "ingress":
+        return INGRESS_CHOICES.get(value, INGRESS_CHOICES["default"])
     if field == "proxy_mode":
         return PROXY_MODES.get(value, "未知")
     if value == "unknown" or field in {"hy2_up_mbps", "hy2_down_mbps"} and field not in config:
@@ -149,6 +153,8 @@ def update_field(ui, config, field):
     elif field == "transport":
         choices = {key: TRANSPORTS[key][0] for key in PROTOCOLS[config["protocol"]].transports}
         value = ui.choose(label, choices, old)
+    elif field == "ingress":
+        value = ui.choose(label, INGRESS_CHOICES, old or "default")
     elif field == "proxy_mode":
         value = ui.choose(label, PROXY_MODES, old or "unknown")
     elif field == "entry_allowed":

@@ -113,3 +113,33 @@ jobs:
           name: netlab-windows-browser
           path: ${{ runner.temp }}/netlab-browser
           if-no-files-found: ignore
+
+  windows-idle:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Measure ten minutes of Windows dashboard standby
+        shell: pwsh
+        run: |
+          $wheels = Join-Path $env:RUNNER_TEMP 'netlab-wheels'
+          $env:NETLAB_WHEEL_DIR = $wheels
+          python netlab/package_windows.py --fetch --wheels $wheels --vendor-only (Join-Path $env:RUNNER_TEMP 'netlab-idle-deps')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --disable-pip-version-check playwright==1.57.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python netlab/tests/windows_idle.py (Join-Path $env:RUNNER_TEMP 'netlab-idle')
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: netlab-windows-standby
+          path: ${{ runner.temp }}/netlab-idle
+          if-no-files-found: ignore

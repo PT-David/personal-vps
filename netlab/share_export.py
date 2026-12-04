@@ -10,15 +10,15 @@ from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from diagnostics import value
-from https_probe import STAGE_LABELS
+from https_probe import ALL_STAGE_LABELS
 from report import GATEWAY_REASONS, STATUSES, TARGETS
-from run_context import effective_environment
+from run_context import INGRESS, effective_environment, recorded_ingress
 
 
 PROTOCOLS = {"hysteria2", "vless", "anytls", "other"}
 SCOPES = {"physical", "virtual", "loopback"}
 METHODS = {"HTTPS / SOCKS5h", "HTTPS / SOCKS5h / stdlib", "TCP", "ICMP", "ICMP / IcmpSendEcho",
-           "local TCP"}
+           "local TCP", "HTTPS / HTTP CONNECT / stdlib"}
 CATEGORIES = {"declared", "verified", "raw"}
 REASONS = {"included", "user_excluded", "run_incomplete", "sample_incomplete", "conditions_unknown",
            "conditions_differ"}
@@ -46,7 +46,8 @@ def share_sample(sample, index):
         "status": allowed(sample.get("status"), STATUSES), "method": allowed(sample.get("method"), METHODS),
         "family": allowed(sample.get("family"), {"IPv4", "IPv6"}), "direction": allowed(sample.get("direction"), {"download", "upload"}),
         "http": code(sample.get("http"), 599), "icmp_code": code(sample.get("icmp_code"), 65535),
-        "failure_stage": allowed(sample.get("failure_stage"), STAGE_LABELS),
+        "failure_stage": allowed(sample.get("failure_stage"), ALL_STAGE_LABELS),
+        "entry_method": allowed(sample.get("entry_method"), INGRESS),
         **{key: value(sample.get(key)) for key in METRICS},
     }
 
@@ -92,6 +93,7 @@ def runtime_evidence(run):
             "status": allowed(gateway.get("status"), {"selected", "unknown", "not_found", "not_applicable", "unavailable"}),
             "reason": allowed(gateway.get("reason"), GATEWAY_REASONS),
         },
+        "entry_method": recorded_ingress(details),
         "protocol_declared": allowed(run["settings"].get("protocol"), PROTOCOLS),
         "tun_declared": allowed(effective_environment(run).get("tun"), {"on", "off"}),
         "runtime_seconds": value(details.get("elapsed_seconds")), "application_bytes": value(details.get("application_bytes")),
@@ -117,7 +119,7 @@ def export_run(root, run, samples, analysis, version):
             {"sample": f"S{index}", "stage": stage["key"], "status": allowed(stage.get("status"), STATUSES),
              "elapsed_ms": value(stage.get("elapsed_ms")), "code": code(stage.get("code"), 65535)}
             for index, sample in enumerate(samples, 1) for stage in sample.get("stages", [])
-            if stage.get("key") in STAGE_LABELS
+            if stage.get("key") in ALL_STAGE_LABELS
         ]}),
         "samples.csv": stream.getvalue().encode("utf-8-sig"),
         "diagnostics.json": as_json(diagnostic_payload(analysis)),

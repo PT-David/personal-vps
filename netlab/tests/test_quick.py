@@ -21,29 +21,47 @@ SCRIPT = Path(__file__).resolve().parents[1] / "netlab.py"
 
 class FixtureHandler(socketserver.StreamRequestHandler):
     def handle(self):
-        greeting = self.rfile.read(2)
-        if not greeting:
-            return  # Line availability check opens and closes without a SOCKS message.
-        self.rfile.read(greeting[1])
+        first = self.request.recv(1, socket.MSG_PEEK)
+        if not first:
+            return  # The line availability check opens and closes without sending data.
         scenario = getattr(self.server, "scenario", "")
+        if first == b"C":
+            if self.rfile.readline(512) != b"CONNECT speed.cloudflare.com:443 HTTP/1.1\r\n":
+                return
+            for _ in range(10):
+                if self.rfile.readline(512) == b"\r\n":
+                    self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    break
+            else:
+                return
+        elif not self.socks_tunnel(scenario):
+            return
+        self.serve_tls(scenario)
+
+    def socks_tunnel(self, scenario):
+        greeting = self.rfile.read(2)
+        self.rfile.read(greeting[1])
         if scenario == "handshake_rejected":
             self.wfile.write(b"\x05\xff")
-            return
+            return False
         if scenario == "handshake_timeout":
             self.request.recv(1)
-            return
+            return False
         self.wfile.write(b"\x05\x00")
         version, command, _, address_type = self.rfile.read(4)
         if (version, command, address_type) != (5, 1, 3):
-            return
+            return False
         host = self.rfile.read(self.rfile.read(1)[0])
         port = int.from_bytes(self.rfile.read(2), "big")
         if host != b"speed.cloudflare.com" or port != 443:
-            return
+            return False
         if scenario == "connect_rejected":
             self.wfile.write(b"\x05\x05\x00\x01")
-            return
+            return False
         self.wfile.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+        return True
+
+    def serve_tls(self, scenario):
         if scenario == "tls_eof":
             return
         if scenario == "tls_timeout":
@@ -330,7 +348,7 @@ class HttpsTests(unittest.TestCase):
             commands = (
                 ("Start.cmd", f"3\n1\nCS fixture\n2\n{self.port}\n1\n0\ne\n2\ns\n1\n4\n1\n0\n0\n0\ne\n1\ns\n0\n",
                  ["--interactive", "--plain"]),
-                ("Quick.cmd", "m\ne\n1\nq\n", ["--interactive", "--plain"]),
+                ("Quick.cmd", "m\ne\n1\nq\n", ["--interactive", "--plain", "--ingress", "http_connect"]),
                 ("Start.cmd", "5\n1\n1\n0\n0\n", ["--plain"]),
             )
             evidence = []
@@ -362,10 +380,12 @@ class HttpsTests(unittest.TestCase):
                 self.assertNotIn(b"CS fixture", payload)
                 self.assertIn(b"4000000", payload)
             self.assertEqual(len(rows), 2)
-            for (details_json, report_path), expected_tun in zip(rows, ("off", "on")):
+            scenarios = (("off", "socks5", "explicit_socks"), ("on", "http_connect", "explicit_http_connect"))
+            for (details_json, report_path), (expected_tun, ingress, mode) in zip(rows, scenarios):
                 details = json.loads(details_json)
                 self.assertEqual(details["environment"]["tun"], expected_tun)
-                self.assertEqual(details["mode"], "explicit_socks")
+                self.assertEqual(details["mode"], mode)
+                self.assertEqual(details["entry_method"], ingress)
                 usage = details["interface_usage"]
                 self.assertEqual(".".join(details["runtime"]["python"].split(".")[:2]),
                                  f"{sys.version_info.major}.{sys.version_info.minor}")
@@ -375,5 +395,5 @@ class HttpsTests(unittest.TestCase):
                 self.assertLessEqual(usage["start_ns"], usage["workload_ns"][0])
                 self.assertGreaterEqual(usage["end_ns"], usage["workload_ns"][1])
                 self.assertTrue((root / report_path).is_file())
-                print(f"Windows packaged quick: {usage['status']}; {usage['seconds']:.3f}s window, "
+                print(f"Windows packaged quick ({ingress}): {usage['status']}; {usage['seconds']:.3f}s window, "
                       f"{details['elapsed_seconds']:.3f}s total")

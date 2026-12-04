@@ -4,15 +4,17 @@ from math import isfinite
 from uuid import uuid4
 
 from profiles import PROTOCOLS, TRANSPORTS, normalize_settings
+from run_context import INGRESS
 
 
 DEVICE = ("device_id", "device_name", "device_region", "device_role")
 PACKAGE = ("nominal_down_mbps", "nominal_up_mbps", "shared_capacity_mbps", "shared_quota_gb")
 BANDWIDTH = {"hy2_up_mbps", "hy2_down_mbps"}
 NUMERIC = {*BANDWIDTH, *PACKAGE}
+INGRESS_CHOICES = {"default": "采用程序默认", **INGRESS}
 PROXY_MODES = {"unknown": "未知", "mixed": "Mixed", "socks5": "SOCKS5", "http": "HTTP"}
 EDITABLE = {
-    "name", "protocol", "port", "proxy_mode", "transport", "entry", "entry_port", "entry_allowed",
+    "name", "protocol", "port", "proxy_mode", "ingress", "transport", "entry", "entry_port", "entry_allowed",
     "device_name", "device_region", "device_role", "node_name", "variant_note", "transport_tag",
     "hy2_congestion", *NUMERIC,
 }
@@ -43,6 +45,10 @@ def validate_field(field, raw, settings):
     if field == "protocol":
         if text not in PROTOCOLS:
             raise ValueError("请选择支持的协议，或选择其他／未知。")
+        return text
+    if field == "ingress":
+        if text not in INGRESS_CHOICES:
+            raise ValueError("请选择默认入口、SOCKS5 或 HTTP CONNECT。")
         return text
     if field == "proxy_mode":
         if text not in PROXY_MODES:
@@ -122,5 +128,6 @@ def choices_for(field):
         "protocol": {key: value.name for key, value in PROTOCOLS.items()},
         "transport": {key: value[0] for key, value in TRANSPORTS.items()},
         "proxy_mode": PROXY_MODES,
+        "ingress": INGRESS_CHOICES,
         "entry_allowed": {"false": "未授权", "true": "已授权"},
     }.get(field)

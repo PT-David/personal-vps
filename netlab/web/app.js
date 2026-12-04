@@ -11,6 +11,7 @@ const statusNames = {
   ok: "成功", ready: "就绪", timeout: "超时", not_measured: "未测", unavailable: "不可用",
   budget_limit: "达到预算上限", budget_exhausted: "预算已用完", timeout_partial: "超时（有部分数据）",
   socks_unavailable: "本地代理不可达", socks_handshake_failed: "SOCKS5 握手失败",
+  http_connect_failed: "HTTP CONNECT 失败",
   tls_verify_failed: "证书校验失败", invalid_response: "响应无效",
   not_applicable: "不适用", disabled: "未启用", skipped: "已跳过",
   no_reply: "ICMP 未回复", api_error: "ICMP API 失败",
@@ -18,6 +19,7 @@ const statusNames = {
 const protocols = {hysteria2: "Hysteria 2（HY2）", vless: "VLESS", anytls: "AnyTLS", other: "其他或未知"};
 const tunLabels = {on: "开启", off: "关闭", unknown: "未知"};
 const proxyLabels = {mixed: "Mixed", socks5: "SOCKS5", http: "HTTP", unknown: "未知"};
+const entryMethods = {socks5: "SOCKS5", http_connect: "HTTP CONNECT"};
 const sampleNames = {
   exit_trace: "出口观察", https_small: "HTTPS 小请求（16 KiB）",
   https_small_32k: "HTTPS 小请求（32 KiB）", https_download: "限量下载（4 MB）",
@@ -33,6 +35,7 @@ const requiredProfileFields = new Set(["name", "port", "protocol"]);
 const httpsSamples = new Set(["exit_trace", "https_small", "https_small_32k", "https_download"]);
 const temporaryFields = new Set(["hy2_up_mbps", "hy2_down_mbps", "hy2_congestion", "transport_tag", "variant_note"]);
 const dateStyle = new Intl.DateTimeFormat("zh-CN", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+const eventDateStyle = new Intl.DateTimeFormat("zh-CN", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"});
 const shortDateStyle = new Intl.DateTimeFormat("zh-CN", {month: "numeric", day: "numeric"});
 const numberStyle = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 2});
 const recordId = /^[a-f0-9]{32}$/;
@@ -48,6 +51,7 @@ let profileQuery = "";
 let fieldQuery = "";
 let viewedRun;
 let quickRun;
+let quickIngress;
 let poller;
 let busy = false;
 let stopped = false;
@@ -56,6 +60,7 @@ let modalReturn;
 let monitorPoller;
 let monitorRequest = 0;
 let monitorSessionId = "";
+let monitorEventId = "";
 let monitorMinutes = "60";
 let monitorStopping;
 
@@ -100,7 +105,7 @@ function actions(...children) { return el("div", {class: "actions"}, children); 
 
 function badge(status, title = statusNames[status] || status || "未记录") {
   const kind = ["ok", "ready"].includes(status) ? "good"
-    : ["failed", "socks_unavailable", "socks_handshake_failed", "tls_verify_failed", "invalid_response", "api_error"].includes(status) ? "danger"
+    : ["failed", "socks_unavailable", "socks_handshake_failed", "http_connect_failed", "tls_verify_failed", "invalid_response", "api_error"].includes(status) ? "danger"
       : ["partial", "running", "cancelling", "timeout", "timeout_partial", "cancelled", "interrupted", "budget_limit"].includes(status) ? "warn" : "";
   return el("span", {class: `tag ${kind}`}, title);
 }
@@ -117,6 +122,11 @@ function date(value, short = false) {
   return parsed && Number.isFinite(parsed.getTime()) ? (short ? shortDateStyle : dateStyle).format(parsed) : "未记录";
 }
 
+function eventDate(value) {
+  const parsed = Date.parse(value);
+  return hasNumber(parsed) ? eventDateStyle.format(parsed) : "未记录";
+}
+
 function field(label, input, hint) {
   const id = input.id;
   if (hint && id) input.setAttribute("aria-describedby", id + "-hint");
@@ -126,8 +136,9 @@ function field(label, input, hint) {
 
 function select(id, options, value) {
   const input = el("select", {id, name: id});
-  for (const [key, label] of Object.entries(options)) input.add(el("option", {value: key}, label));
-  input.value = value in options ? value : Object.keys(options)[0];
+  const entries = Array.isArray(options) ? options : Object.entries(options);
+  for (const [key, label] of entries) input.add(el("option", {value: key}, label));
+  input.value = entries.some(([key]) => String(key) === String(value)) ? value : entries[0]?.[0] ?? "";
   return input;
 }
 
@@ -220,6 +231,20 @@ function jobRunning() { return ["running", "queued", "cancelling"].includes(stat
 function protocol(config = {}) { return protocols[config.protocol] || text(config.protocol); }
 function proxy(config = {}) { return config.port ? `127.0.0.1:${config.port}` : "未设置"; }
 function tun(environment = {}) { return tunLabels[environment.tun] || "未知"; }
+function defaultIngress(config = {}) {
+  return Object.hasOwn(entryMethods, config.ingress) ? config.ingress : state.preferences?.quick?.ingress || "socks5";
+}
+
+function actualIngress(record) {
+  const method = record?.entry_method || record?.details?.entry_method || record?.ingress || record?.details?.mode;
+  return entryMethods[method] || ({explicit_socks: "SOCKS5", explicit_http_connect: "HTTP CONNECT"})[method]
+    || text(method, "SOCKS5");
+}
+
+function ingressField(input, label = "本次检测方式") {
+  return field(label, input, "请按本地代理端口支持的方式选择。Mixed 通常支持两种方式；当前 HTTP CONNECT 只支持无需认证的端口。");
+}
+
 function monitorLabel() {
   if (!state.monitor_available) return "监测暂未开放";
   if (monitorStopping) return "监测正在停止";
@@ -234,7 +259,8 @@ function updateTopbar() {
   $("context").replaceChildren(meta([
     ["当前线路", text(config.name, "未选择")], ["协议", protocol(config)],
     ["本地代理地址", proxy(config)], ["接入网络", text(environment.network_name)],
-    ["当前 TUN 声明", tun(environment)], ["监测状态", monitorLabel()],
+    ["当前 TUN 声明", tun(environment)], ["下次快测入口", entryMethods[page === "quick" && quickIngress || defaultIngress(config)]],
+    ["监测状态", monitorLabel()],
   ]));
   $("quick-start").disabled = busy || stopped || !current || jobRunning();
   $("switch-line").disabled = stopped || !(state.profiles || []).some((item) => item.active);
@@ -259,12 +285,18 @@ function render() {
   updateTopbar();
   const renderer = {overview, quick, monitor, profiles, history: historyPage, settings, guide}[page];
   $("view").replaceChildren(...renderer().flat(Infinity).filter(Boolean));
+  updateRuntime();
 }
 
 function navigate(view, params = {}, push = true, focus = true) {
   if (!(view in titles)) view = "overview";
   if (view !== "profiles") profileEdit = undefined;
   if (view !== "history") viewedRun = undefined;
+  if (view !== "quick") quickIngress = undefined;
+  if (view !== "settings" && displayDraft !== undefined) {
+    displayDraft = undefined;
+    applyFontScale();
+  }
   page = view;
   if (push) {
     const query = new URLSearchParams({view, ...params});
@@ -281,7 +313,12 @@ function navigate(view, params = {}, push = true, focus = true) {
     if (pathId(latest)) loadRun(latest, "quick");
   }
   if (view === "settings" && state.backups === undefined) loadBackups();
-  if (view === "monitor" && state.monitor_available) loadMonitor();
+  if (view === "monitor" && state.monitor_available) {
+    monitorSessionId = pathId(params.session) || "";
+    monitorEventId = pathId(params.event_id) || "";
+    monitorMinutes = ["1", "5", "15", "60", "240", "1440"].includes(params.minutes) ? params.minutes : "60";
+    loadMonitor();
+  }
   render();
   if (focus) {
     window.scrollTo(0, 0);
@@ -298,6 +335,7 @@ async function syncState(renderAfter = true) {
   const data = await api("/api/state");
   const previous = state.latest_run;
   state = {...state, ...data};
+  applyFontScale();
   if (state.latest_run && !state.latest_run.summary) {
     if (state.latest_run.id === previous?.id && previous.summary) state.latest_run = {...state.latest_run, ...previous};
     else {
@@ -348,7 +386,7 @@ function downloadSample(run) {
 
 function runMeta(run) {
   return meta([["检测时间", date(run.start_utc)], ["线路", run.settings?.name],
-    ["协议", protocol(run.settings)]]);
+    ["协议", protocol(run.settings)], ["实际检测方式", actualIngress(run)]]);
 }
 
 function failureStage(sample) {
@@ -416,23 +454,33 @@ function overview() {
       pathId(run.id) ? button(date(run.start_utc), () => navigate("history", {run: run.id}), "link") : date(run.start_utc)));
   return [
     heading("概览", "查看最近检测、当前线路和监测状态。"),
+    section("后台状态", runtimeStatus(), button("停止服务", stopService, "link")),
     resultCard(state.latest_run),
     el("div", {class: "overview-grid"},
       section("当前网络设置", networkForm()),
       section("常用操作", el("div", {class: "action-list"},
         actionRow("即时检测", "查看进度、结果与请求证据", button("打开检测", () => navigate("quick"), "link")),
-        actionRow("短时和持续监测", monitorLabel(), state.monitor_available && !state.monitor_active && profile
-          ? actions(button("观察 1 分钟", () => { navigate("monitor"); monitorDialog(60); }, "link"),
-            button("观察 5 分钟", () => { navigate("monitor"); monitorDialog(300); }, "link"))
-          : button("查看监测", () => navigate("monitor"), "link")),
+        overviewMonitorAction(),
         actionRow("历史与报告", "筛选往次运行与查看报告", button("查看历史", () => navigate("history"), "link"))))),
     el("div", {class: "overview-grid"},
       section("当前检测路径", kv([
         ["线路声明", text(config.name, "未选择")], ["协议", protocol(config)], ["本地代理地址", proxy(config)],
-        ["实际检测方式", "显式 SOCKS5"],
+        ["默认检测方式", entryMethods[defaultIngress(config)]],
       ])),
       section("最近快测", changes.length ? changes : el("p", {class: "empty"}, "暂无快测记录。"))),
   ];
+}
+
+function overviewMonitorAction() {
+  const active = state.monitor_active;
+  const node = actionRow("短时和持续监测", monitorLabel(), active
+    ? actions(button("查看监测", () => navigate("monitor"), "link"), button("标记此刻网络异常", markMonitor, "link"))
+    : state.monitor_available && currentProfile()
+      ? actions(button("观察 1 分钟", () => { navigate("monitor"); monitorDialog(60); }, "link"),
+        button("观察 5 分钟", () => { navigate("monitor"); monitorDialog(300); }, "link"))
+      : button("查看监测", () => navigate("monitor"), "link"));
+  node.id = "overview-monitor";
+  return node;
 }
 
 function actionRow(title, subtitle, action) {
@@ -448,22 +496,28 @@ function switchDialog(startAfter = false) {
     return;
   }
   const input = select("chosen-line", choices, currentProfile()?.id);
+  const method = select("switch-entry-method", entryMethods, defaultIngress(currentProfile()?.settings));
   const summary = el("div");
   const update = () => {
     const config = getProfile(input.value)?.settings;
-    if (config) summary.replaceChildren(meta([["协议", protocol(config)], ["VPS", config.device_name],
-      ["本地代理地址", proxy(config)]]));
+    if (config) {
+      method.value = defaultIngress(config);
+      summary.replaceChildren(meta([["协议", protocol(config)], ["VPS", config.device_name],
+        ["本地代理地址", proxy(config)], ["声明本地入口类型", proxyLabels[config.proxy_mode] || "未知"]]));
+    }
   };
   input.addEventListener("change", update);
   update();
   const dialog = modal("切换线路",
     el("div", {class: "fields"}, field("启用的档案", input), summary,
+      startAfter && ingressField(method),
       el("p", {}, "先在代理客户端选择对应线路，再确认当前档案。")),
     startAfter ? "已切换，开始快测" : "已切换，使用此档案", async () => {
       await api("/api/profiles/select", {profile_id: input.value, confirmed: true});
+      quickIngress = undefined;
       await syncState();
       dialog.close();
-      if (startAfter) await startQuick();
+      if (startAfter) await startQuick({profile_id: input.value, ingress: method.value, confirmed: true});
       else showNotice("当前线路已更新。");
     });
 }
@@ -511,15 +565,21 @@ function environmentDialog() {
   });
 }
 
-async function startQuick(options = {}) {
+async function startQuick(options = {}, checkRecent = false) {
   if (busy || jobRunning()) return;
-  if (!currentProfile() && !options.profile_id) { switchDialog(true); return; }
+  if ((!currentProfile() || checkRecent && state.preferences?.quick?.reuse_recent === false) && !options.profile_id) {
+    switchDialog(true);
+    return;
+  }
   busy = true;
   updateTopbar();
   try {
-    const response = await api("/api/jobs/quick", options);
-    state.job = response.job || response;
+    const ingress = options.ingress || (page === "quick" && quickIngress) ||
+      defaultIngress((getProfile(options.profile_id) || currentProfile())?.settings);
+    const response = await api("/api/jobs/quick", {...options, ingress});
+    state.job = {...(response.job || response), ingress};
     quickRun = undefined;
+    quickIngress = undefined;
     showNotice();
     navigate("quick");
     await pollJob();
@@ -543,7 +603,10 @@ async function pollJob() {
     const data = await api("/api/job");
     const job = previous?.status === "cancelling" && data.job?.id === previous.id && data.job.status === "running"
       ? {...data.job, status: "cancelling"} : data.job;
+    if (job?.id && job.id === previous?.id && previous.ingress && !job.ingress) job.ingress = previous.ingress;
     state.job = job;
+    state.runtime = data.runtime || state.runtime;
+    updateRuntime();
     const different = JSON.stringify(previous) !== JSON.stringify(job);
     if (job?.run_id && !jobRunning() && pathId(job.run_id) && job.run_id !== quickRun?.id) {
       await syncState(false);
@@ -555,7 +618,8 @@ async function pollJob() {
       const progress = $("job-progress");
       if (progress && jobRunning() && ["running", "queued", "cancelling"].includes(previous?.status)) {
         updateProgress(progress, job);
-      } else if (page === "quick" || page === "settings" && job?.kind === "self-check") render();
+      } else if (page === "quick") render();
+      if (page === "settings") $("self-check-status")?.replaceWith(selfCheckStatus());
     }
   } catch (error) {
     if (jobRunning()) showNotice(error.message, true);
@@ -567,6 +631,7 @@ async function pollJob() {
 function updateProgress(node, job) {
   node.querySelector("[data-progress-message]").textContent = job.message || job.stage || "等待测量任务。";
   node.querySelector("[data-progress-status]").replaceChildren(badge(job.status, statusNames[job.status]));
+  node.querySelector("[data-progress-method]").textContent = actualIngress(job);
   node.querySelector("button").disabled = job.status === "cancelling";
 }
 
@@ -575,9 +640,13 @@ function quick() {
   const run = quickRun || state.latest_run;
   const pending = state.job;
   const body = [];
+  const chosen = select("quick-entry-method", entryMethods, quickIngress || defaultIngress(profile?.settings));
+  chosen.disabled = !profile || jobRunning();
+  chosen.addEventListener("change", () => { quickIngress = chosen.value; updateTopbar(); });
   if (jobRunning() && pending?.kind !== "self-check") {
     const progress = el("div", {id: "job-progress", class: "stack"},
       el("div", {"data-progress-status": true}), el("p", {"data-progress-message": true, role: "status"}),
+      meta([["本次检测方式", el("span", {"data-progress-method": true})]]),
       el("progress", {class: "progress", "aria-label": "快测进度"}),
       actions(button("取消快测", stopQuick)));
     updateProgress(progress, pending);
@@ -593,13 +662,14 @@ function quick() {
   }
   return [
     heading("即时检测", "一次快测的应用载荷预算为 10 MB，最长约 45 秒。",
-      actions(button(run ? "再测一次" : "开始快测", () => startQuick(), "primary", {disabled: !profile || jobRunning()}))),
+      el("div", {class: "run-controls"}, field("本次检测方式", chosen),
+        button(run ? "再测一次" : "开始快测", () => startQuick(), "primary", {disabled: !profile || jobRunning()}))),
     body,
     el("div", {class: "two-col"},
       section("下一次快测", el("div", {class: "stack"}, kv([
         ["当前档案", text(profile?.settings.name, "未选择")], ["协议", protocol(profile?.settings)],
-        ["本地代理地址", proxy(profile?.settings)], ["检测方式", "显式 SOCKS5"],
-      ]), el("p", {class: "hint"}, "快测通过显式 SOCKS5 发出请求。TUN 开启时可能间接影响路由或代理核心，TUN 转发能力未测。"),
+        ["本地代理地址", proxy(profile?.settings)], ["声明本地入口类型", proxyLabels[profile?.settings.proxy_mode] || "未知"],
+      ]), el("p", {class: "hint"}, "按端口选 SOCKS5 或无认证 HTTP CONNECT。所选方式只用于本次快测，失败时不会换入口。TUN 转发能力和 UDP 质量未测。"),
       actions(button("切换线路再测", () => switchDialog(true), "link"),
         button("覆写本次环境", environmentDialog, "link", {disabled: !profile || jobRunning()})))),
       section("当前网络设置", networkForm())),
@@ -626,6 +696,14 @@ function allowedLink(value, prefix) {
   return parsed.origin === location.origin && parsed.pathname.startsWith(prefix) ? parsed.pathname + parsed.search : null;
 }
 
+function stageTable(stages) {
+  return stages?.length > 0 && table(
+    ["请求阶段", "状态", "耗时", "应答或错误码", "说明"], stages.map((stage) => [
+      text(stage.label || stage.key), badge(stage.status), measure(stage.elapsed_ms, "ms"),
+      text(stage.code, "—"), probeReason(stage.error),
+    ]), [], "probe-stages");
+}
+
 function probeTable(samples) {
   if (!samples?.length) return el("p", {class: "empty"}, "暂无已记录的请求。");
   return el("div", {},
@@ -639,18 +717,30 @@ function probeTable(samples) {
       return el("details", {}, el("summary", {}, `${sampleNames[sample.target] || text(sample.target)}请求证据`),
         kv([
           ["检测状态", statusNames[sample.status] || text(sample.status)],
-          ["检测方法", sample.method === "ICMP / IcmpSendEcho" ? "ICMP（IcmpSendEcho）" : text(sample.method, "未记录")],
+          ["检测方法", text(sample.method?.replaceAll(" / ", "，"), "未记录")],
+          httpsSamples.has(sample.target) ? ["入口方式", actualIngress(sample)] : ["探针类型", sampleNames[sample.target] || "未记录"],
           ["目标", text(domain, "未记录")], ["目标 IP 版本", text(sample.family)],
           ["HTTP 响应码", text(sample.http, "未记录")], ["ICMP 应答或 API 代码", text(sample.icmp_code, "未记录")],
           ["目标载荷", measure(sample.expected_bytes, "B", "未记录")], ["实收", measure(sample.actual_bytes, "B", "未记录")],
           ["发现失败的阶段", failureStage(sample)], ["网关 RTT", measure(sample.rtt_ms, "ms")],
-          ["结果说明", text(sample.error || sample.reason || sample.note, "未记录")],
-        ]), sample.stages?.length > 0 && table(
-          ["请求阶段", "状态", "耗时", "应答或错误码", "说明"], sample.stages.map((stage) => [
-            text(stage.label || stage.key), badge(stage.status), measure(stage.elapsed_ms, "ms"),
-            text(stage.code, "—"), text(stage.error, "—"),
-          ]), [], "probe-stages"));
+          ["结果说明", probeReason(sample.error || sample.reason || sample.note, "未记录")],
+        ]), stageTable(sample.stages));
     }));
+}
+
+function probeReason(value, fallback = "—") {
+  const labels = {
+    deadline: "超过截止时间", parent_deadline: "超过整次检测时限", user_cancelled: "用户取消",
+    response_limit_reached: "达到读取上限", response_incomplete: "响应未收齐", http_response_unexpected: "HTTP 响应不符合预期",
+    certificate_verification: "证书校验失败", socks_reply_eof: "代理应答提前结束", socks_method_rejected: "代理拒绝握手方式",
+    socks_invalid_version: "代理应答版本无效", socks_invalid_connect_reply: "CONNECT 应答无效",
+    socks_connect_rejected: "代理拒绝连接目标", http_connect_authentication_required: "代理要求认证，当前仅支持无认证入口",
+    http_connect_rejected: "代理拒绝 HTTP CONNECT", http_connect_reply_eof: "CONNECT 应答提前结束",
+    http_connect_invalid_response: "CONNECT 应答格式无效", http_connect_headers_too_large: "CONNECT 应答头超过上限",
+    SSLEOFError: "TLS 连接提前结束", UNEXPECTED_EOF_WHILE_READING: "TLS 连接提前结束",
+    ConnectionResetError: "连接被重置", ConnectionRefusedError: "连接被拒绝", not_applicable: "当前系统不适用",
+  };
+  return labels[value] || text(value, fallback);
 }
 
 function gatewayEvidence(selection) {
@@ -744,10 +834,10 @@ function runDetails(run) {
     el("div", {class: "detail-grid"},
       section("本次检测条件", el("div", {class: "stack"}, kv([
         ["声明线路", text(config.name)], ["代理协议", protocol(config)], ["本地代理地址", proxy(config)],
-        ["检测方式", contextValue("检测方式", contextValue("实际方式", "显式 SOCKS5"))],
+        ["实际检测方式", actualIngress(run)],
         ["本次接入网络", contextValue("接入网络", text(environment.network_name))], ["本次 TUN 声明", tun(environment)],
         ["网络设置来源", text(environment.source, "未记录")], ["整次耗时", contextValue("整次耗时", "未记录")],
-      ]), el("p", {class: "hint"}, "这是本次快测保存的条件。显式 SOCKS5 不测 TUN 转发能力。TUN 开启可能间接影响路由或代理核心。"),
+      ]), el("p", {class: "hint"}, "这是本次快测保存的条件。TUN 开启可能间接影响路由或代理核心。TUN 转发能力和 UDP 质量未测。"),
       run.revision && el("details", {}, el("summary", {}, "识别信息"), kv([["配置快照 ID", run.revision]])))),
       details.filter((entry) => summaryOverlap.has(entry.id) || (!reference && entry.id === "history")).map((entry) =>
         section(entry.title, el("div", {class: "stack"}, kv(entry.fields.map(({label, value}) => [label, value])),
@@ -889,7 +979,7 @@ function profileViewer(profile) {
       }),
       button(profile.active ? "归档" : "恢复启用", () => archiveProfile(profile)),
       button("删除档案", () => deleteProfile(profile), "destructive")),
-    el("p", {class: "hint"}, "本地入口类型是客户端声明。当前快测实际使用显式 SOCKS5。"),
+    el("p", {class: "hint"}, `本地入口类型是客户端声明。此档案默认使用 ${entryMethods[defaultIngress(config)]}，运行前可临时选择其他方式。`),
     el("div", {class: "profile-toolbar"}, el("h2", {}, "完整档案预览"), field("搜索字段", search)),
     catalog,
     el("details", {}, el("summary", {}, "档案识别信息"), kv([
@@ -901,6 +991,7 @@ function makeCurrent(profile) {
   return confirmAction("确认切换线路", `先在代理客户端手动选择「${profile.settings.name}」，再确认。`,
     "已切换，使用此档案", async () => {
       await api("/api/profiles/select", {profile_id: profile.id, confirmed: true});
+      quickIngress = undefined;
       await syncState();
       return "当前线路已更新。";
     });
@@ -1105,6 +1196,7 @@ function previewProfile() {
     return fieldValue(item, original) === newValue ? "保留" : "已修改";
   };
   const confirmEntry = el("input", {type: "checkbox", id: "confirm-entry", required: true});
+  const method = select("temporary-entry-method", entryMethods, defaultIngress(values));
   const body = el("div", {class: "stack"},
     showScope && el("h3", {}, "VPS 字段与授权"),
     showScope && el("p", {}, vpsSource === "new" ? "新 VPS 使用独立身份。旧设备和套餐资料已清空，旧档案与历史仍可查看。"
@@ -1115,6 +1207,7 @@ function previewProfile() {
     otherChanges.length ? table(["字段", "原值", "保存后"], otherChanges.map((item) =>
       [item.label, fieldValue(item, original), fieldValue(item, values)])) : !showScope && el("p", {}, "沿用原档案参数。"),
     operation === "temporary" && el("p", {}, "请先在代理客户端应用相同参数，再开始本次快测。"),
+    operation === "temporary" && ingressField(method),
     needsEntryConfirm && el("label", {for: confirmEntry.id}, confirmEntry, "我确认有权探测此入口 IP 和端口。"));
   const dialog = modal("预览差异", body, operation === "temporary" ? "确认并临时快测" : "保存档案", async () => {
     if (needsEntryConfirm && !confirmEntry.reportValidity()) return;
@@ -1123,7 +1216,7 @@ function previewProfile() {
     const settings = Object.fromEntries(candidates.filter((item) => Object.hasOwn(values, item.key) && values[item.key] !== undefined)
       .map(({key}) => [key, values[key]]));
     if (operation === "temporary") {
-      await startQuick({profile_id: profile.id, expected_revision: profile.revision, settings, confirmed: true});
+      await startQuick({profile_id: profile.id, expected_revision: profile.revision, settings, ingress: method.value, confirmed: true});
       dialog.close();
       return;
     }
@@ -1173,7 +1266,7 @@ function trend(label, unit, records, getter) {
     const x = (index) => 40 + index * (width - 52) / Math.max(1, samples.length - 1);
     const guide = Math.max(1, Math.max(...values));
     const y = (value) => height - 12 - value / guide * (height - 25);
-    context.font = "14px system-ui";
+    context.font = getComputedStyle(canvas).getPropertyValue("--text-secondary") + " system-ui";
     context.textBaseline = "middle";
     for (const value of [0, guide / 2, guide]) {
       context.fillStyle = "#4e666d";
@@ -1219,6 +1312,7 @@ function historyFilters() {
   }}}, el("div", {class: "fields inline"},
     field("开始日期", from), field("结束日期", to), field("线路", input("filter-profile", "profile", choices)),
     field("协议", input("filter-protocol", "protocol", protocols)), field("运行状态", input("filter-status", "status", status)),
+    field("实际检测方式", input("filter-ingress", "ingress", entryMethods)),
     field("接入网络", input("filter-network", "network", networks)), field("参数版本", revision), field("TUN 声明", input("filter-tun", "environment", tunLabels)),
     el("datalist", {id: "history-revisions"}, Object.entries(revisions).map(([key, label]) => el("option", {value: key}, label)))),
   actions(el("button", {class: "button primary", type: "submit"}, "应用筛选"),
@@ -1238,12 +1332,12 @@ function historyPage() {
   const display = historyResults?.error ? el("p", {role: "alert"}, historyResults.error)
     : !historyResults ? el("p", {class: "empty", role: "status"}, "正在读取历史…")
       : !runs.length ? el("p", {class: "empty"}, "没有符合筛选条件的运行记录。")
-        : table(["本地时间", "线路", "协议", "接入网络", "TUN 声明", "检测状态", "完整下载 Mbps", "首字节 ms", "操作"], runs.map((run) => {
+        : table(["本地时间", "线路", "协议", "检测方式", "接入网络", "TUN 声明", "检测状态", "完整下载 Mbps", "首字节 ms", "操作"], runs.map((run) => {
           const environment = run.details?.environment || run.environment || {};
-          return [date(run.start_utc), text(run.settings?.name), protocol(run.settings), text(environment.network_name),
+          return [date(run.start_utc), text(run.settings?.name), protocol(run.settings), actualIngress(run), text(environment.network_name),
             tun(environment), badge(run.status), num(historyRate(run)), num(sampleFacts(run).download_ttfb_ms),
             pathId(run.id) ? button("查看详情", () => navigate("history", {run: run.id}), "link") : "不可用"];
-        }), [6, 7]);
+        }), [7, 8]);
 
   const ordered = [...runs].reverse();
   const offset = historyResults?.offset || 0;
@@ -1270,10 +1364,11 @@ async function loadBackups() {
   try {
     const data = await api("/api/backups");
     state.backups = data.backups || [];
+    state.backup_error = undefined;
   } catch (error) {
     state.backup_error = error.message;
   }
-  if (page === "settings") render();
+  if (page === "settings") $("backup-controls")?.replaceWith(backupControls());
 }
 
 function restoreDialog() {
@@ -1294,82 +1389,241 @@ function restoreDialog() {
   });
 }
 
-function settings() {
-  const thresholds = state.thresholds || state.reference || {};
-  const severe = el("input", {id: "threshold-severe", type: "number", required: true, step: "any",
-    value: thresholds.severe ?? ""});
-  const degraded = el("input", {id: "threshold-degraded", type: "number", required: true, step: "any",
-    value: thresholds.degraded ?? ""});
-  const settingsForm = el("form", {class: "stack", on: {submit: async (event) => {
+const displaySizes = [[90, "小（90%）"], [100, "标准（100%）"], [112.5, "大（112.5%）"], [125, "特大（125%）"]];
+const exitChoices = {0: "关闭", 15: "15 分钟", 30: "30 分钟", 60: "60 分钟"};
+let displayDraft;
+let activityPoller;
+
+function applyFontScale(value = displayDraft ?? state.preferences?.display?.font_scale ?? 100) {
+  document.documentElement.dataset.fontScale = displaySizes.some(([size]) => size === Number(value)) ? value : 100;
+}
+
+function applyPreferences(result) {
+  state.preferences = result.preferences || state.preferences;
+  applyFontScale();
+  updateTopbar();
+}
+
+function preferenceActions(label, resetLabel, group, read, apply, fieldName) {
+  const submit = el("button", {class: "button primary", type: "submit"}, label);
+  return {
+    buttons: actions(submit, button(resetLabel, async () => {
+      const result = await api("/api/preferences/reset", {group, field: fieldName});
+      applyPreferences(result);
+      apply?.(state.preferences?.[group] || {});
+      showNotice("已恢复默认设置。");
+    })),
+    onSubmit: async (event) => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try {
+        const result = await api("/api/preferences", {group, values: read()});
+        applyPreferences(result);
+        apply?.(state.preferences?.[group] || {});
+        showNotice("设置已保存。");
+      } catch (error) {
+        showNotice(error.message, true);
+      } finally {
+        submit.disabled = false;
+      }
+    },
+  };
+}
+
+function displaySettings() {
+  const size = select("display-text-size", displaySizes, String(displayDraft ?? state.preferences?.display?.font_scale ?? 100));
+  size.addEventListener("change", () => { displayDraft = Number(size.value); applyFontScale(); });
+  const actions = preferenceActions("保存显示设置", "恢复标准字号", "display", () => ({font_scale: Number(size.value)}),
+    (saved) => {
+      displayDraft = undefined;
+      size.value = String(saved.font_scale ?? 100);
+      applyFontScale();
+    }, "font_scale");
+  return el("form", {class: "stack", on: {submit: actions.onSubmit}},
+    field("全局字号", size, "切换即在当前页面预览。保存后，下次开启 NetLab 仍使用此字号，可与浏览器缩放一起使用。"),
+    actions.buttons);
+}
+
+function quickSettings() {
+  const saved = state.preferences?.quick || {};
+  const method = select("default-entry-method", entryMethods, saved.ingress || "socks5");
+  const reuse = el("input", {type: "checkbox", id: "reuse-recent-profile", checked: saved.reuse_recent !== false});
+  const controls = preferenceActions("保存检测默认值", "恢复检测默认值", "quick",
+    () => ({ingress: method.value, reuse_recent: reuse.checked}), (value) => {
+      method.value = value.ingress || "socks5";
+      reuse.checked = value.reuse_recent !== false;
+    });
+  return el("div", {class: "stack"}, el("form", {class: "stack", on: {submit: controls.onSubmit}},
+    ingressField(method, "默认入口方式"),
+    el("label", {for: reuse.id}, reuse, "立即快测沿用最近选中的线路"),
+    el("p", {class: "hint"}, "已为线路档案设置入口时，优先使用档案设置。每次运行仍可临时选择。取消复用后，点「立即快测」会先确认线路。"),
+    controls.buttons),
+    el("details", {id: "settings-current-network"}, el("summary", {}, "当前网络设置"), networkForm()));
+}
+
+function monitorSettings() {
+  let controls = monitorConfiguration("monitor-default", state.preferences?.monitor || {}, undefined, true);
+  const body = el("div", {}, controls.content);
+  const preferences = preferenceActions("保存监测默认值", "恢复监测默认值", "monitor",
+    () => controls.read(), (saved) => {
+      controls = monitorConfiguration("monitor-default", saved, undefined, true);
+      body.replaceChildren(controls.content);
+    });
+  return el("form", {class: "stack", on: {submit: preferences.onSubmit}},
+    el("p", {class: "hint"}, "适用于新会话。启动时仍可调整，观察 1 分钟和 5 分钟只临时调整时长。"), body, preferences.buttons);
+}
+
+function diagnosticSettings() {
+  const thresholds = state.thresholds || {};
+  const severe = el("input", {id: "threshold-severe", type: "number", required: true, step: "any", value: thresholds.severe ?? 50});
+  const degraded = el("input", {id: "threshold-degraded", type: "number", required: true, step: "any", value: thresholds.degraded ?? 80});
+  return el("form", {class: "stack", on: {submit: async (event) => {
     event.preventDefault();
+    const values = {severe: severe.valueAsNumber, degraded: degraded.valueAsNumber};
     try {
-      await api("/api/settings/thresholds", {severe: severe.valueAsNumber, degraded: degraded.valueAsNumber});
-      await syncState();
+      await api("/api/settings/thresholds", values);
+      state.thresholds = values;
       showNotice("诊断参考阈值已保存。");
     } catch (error) { showNotice(error.message, true); }
-  }}}, field("严重退化参考值（%）", severe, "默认 50%。"), field("退化参考值（%）", degraded, "默认 80%。"),
-  actions(el("button", {class: "button primary", type: "submit"}, "保存参考阈值")));
-  const job = state.job?.kind === "self-check" ? state.job : null;
-  const storage = state.storage || {};
+  }}}, thresholdExplanation(),
+  field("严重退化参考值（%）", severe, "默认 50%。"), field("退化参考值（%）", degraded, "默认 80%。"),
+  actions(el("button", {class: "button primary", type: "submit"}, "保存参考阈值"),
+    button("恢复参考阈值", async () => {
+      await api("/api/settings/thresholds", {reset: true});
+      severe.value = 50;
+      degraded.value = 80;
+      state.thresholds = {severe: 50, degraded: 80};
+      showNotice("已恢复默认参考阈值。");
+    })));
+}
 
-  return [
-    heading("设置", "管理当前网络、诊断参考、本地数据和服务。"),
-    el("div", {class: "settings-grid"},
-      section("当前网络设置", networkForm()),
-      section("只读本地自检", el("div", {class: "stack"},
-        el("p", {class: "hint"}, "检查本机接口与系统采集能力，日志留在本机。"),
-        job && el("p", {role: "status"}, badge(job.status), " ", text(job.message || job.stage, "")),
-        actions(button("运行自检", async () => {
-          const data = await api("/api/jobs/self-check", {});
-          state.job = data.job;
-          render();
-        }, "", {disabled: jobRunning()})))),
-      section("历史参考阈值", el("div", {class: "stack"}, thresholdExplanation(), settingsForm)),
-      section("监测连续失败提醒", el("div", {class: "stack"},
-        el("p", {}, "默认连续 3 次主动探针失败时记录事件。启动监测时可调整提醒次数。"),
-        el("p", {class: "hint"}, "未测与暂停不计为失败。此提醒与历史保持率阈值各自独立。"),
-        button("打开监测", () => navigate("monitor"), "link"))),
-      section("私人备份与恢复", el("div", {class: "stack"},
-        el("p", {}, "私人备份包含档案和报告。恢复会写入独立目录，供你检查或从该目录继续使用。"),
-        el("p", {}, state.backup_error || (state.backups ? `本地备份 ${state.backups.length} 份` : "正在读取备份")),
-        actions(button("创建私人备份", async () => {
-          const data = await api("/api/backups/create", {});
-          await loadBackups();
-          showNotice(`已创建私人备份 ${text(data.name, "")}。`);
-        }), button("恢复备份", restoreDialog, "", {disabled: !state.backups?.length})))),
-      section("本地存储", el("div", {class: "stack"}, kv([
-        ["档案和运行库", "NetLab 文件夹中的 data"],
-        ["离线报告", "NetLab 文件夹中的 reports"],
-        ["私人备份与导出", "NetLab 文件夹中的 backups 和 exports"],
-        ["数据库", measure(storage.database_bytes ?? storage.db_bytes, "B", "未记录")],
-      ]), actions(button("整理数据库", () => confirmAction("整理数据库", "NetLab 将整理本地 SQLite 数据文件。",
+function elapsedText(value) {
+  if (!hasNumber(value)) return "未记录";
+  const seconds = Math.floor(value);
+  const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds % 3600 / 60);
+  return [hours && `${hours} 小时`, minutes && `${minutes} 分钟`, `${seconds % 60} 秒`].filter(Boolean).join(" ");
+}
+
+function updateRuntime() {
+  const runtime = state.runtime || {};
+  const labels = {standby: "后台待命", quick: "快测运行", monitor: "监测运行", working: "正在处理", stopping: "正在停止服务"};
+  const status = runtime.status || (jobRunning() ? state.job?.kind === "quick" ? "quick" : "working"
+    : state.monitor_active ? "monitor" : "standby");
+  const task = {quick: "即时检测", monitor: "监测采样", working: "本地操作", stopping: "结束任务并保存记录"};
+  for (const node of document.querySelectorAll("[data-runtime]")) {
+    node.replaceChildren(meta([["服务状态", labels[status] || "未记录"], ["运行时长", elapsedText(runtime.uptime_s)],
+      ["当前任务", task[status] || "无"]]));
+  }
+}
+
+function runtimeStatus() {
+  return el("div", {"data-runtime": true});
+}
+
+function stopService() {
+  return confirmAction("停止本机服务",
+    "停止服务会结束当前监测和快测，并保存已取得的记录。浏览器在服务停止后无法操作。再次使用时请双击 Start.cmd。此操作不影响 v2rayN 或 VPS。",
+    "确认停止", async () => {
+      await api("/api/shutdown", {confirmed: true});
+      clearInterval(poller);
+      clearInterval(monitorPoller);
+      clearInterval(activityPoller);
+      stopped = true;
+      $("service-status").textContent = "服务已停止";
+      render();
+      showNotice();
+    }, true);
+}
+
+function runtimeSettings() {
+  const minutes = select("idle-auto-exit", exitChoices, String(state.preferences?.runtime?.idle_minutes ?? 0));
+  const controls = preferenceActions("保存退出设置", "恢复退出默认值", "runtime",
+    () => ({idle_minutes: Number(minutes.value)}), (saved) => { minutes.value = String(saved.idle_minutes ?? 0); });
+  return el("div", {class: "stack"}, runtimeStatus(),
+    el("p", {class: "hint"}, "关闭标签页后，监测继续到设定时限或手动停止。双击 Start.cmd 可重新打开管理页。"),
+    actions(button("停止服务", stopService, "destructive")),
+    el("form", {class: "stack", on: {submit: controls.onSubmit}},
+      field("空闲自动退出", minutes, "无活动任务且管理页一段时间未发送可见心跳、也没有明确用户操作时才退出。正在监测时会继续采集。默认关闭。"),
+      controls.buttons));
+}
+
+function backupControls() {
+  return el("div", {class: "stack", id: "backup-controls"},
+    el("h3", {}, "私人备份与恢复"),
+    el("p", {class: "hint"}, "私人备份包含档案和报告。恢复写入独立目录，便于检查。"),
+    el("p", {}, state.backup_error || (state.backups ? `本地备份 ${state.backups.length} 份` : "正在读取备份")),
+    actions(button("创建私人备份", async () => {
+      const data = await api("/api/backups/create", {});
+      await loadBackups();
+      showNotice(`已创建私人备份 ${text(data.name, "")}。`);
+    }), button("恢复备份", restoreDialog, "", {disabled: !state.backups?.length}),
+    state.storage?.can_open && button("打开备份目录", () => api("/api/data/open", {area: "backups"}))));
+}
+
+async function previewCleanup() {
+  const days = state.preferences?.data?.retention_days ?? 14;
+  const preview = await api("/api/monitor/cleanup-preview", {days});
+  const body = el("div", {class: "stack"},
+    kv([["样本保留期", `${preview.days ?? days} 天`], ["清理早于", date(preview.before)], ["符合范围的原始样本", preview.count]]),
+    el("p", {}, "清理仅影响已结束会话的原始网卡和 HTTPS 样本。先创建私人备份，再清理。会话摘要和事件仍可查看。"));
+  if (!preview.count) { modal("预览监测样本清理", body); return; }
+  const dialog = modal("预览监测样本清理", body, "备份并确认清理", async () => {
+    const result = await api("/api/monitor/cleanup", {confirmation: preview.confirmation, confirmed: true, backup: true});
+    dialog.close();
+    await loadBackups();
+    showNotice(`已清理 ${num(result.removed, "0")} 条原始样本，并保留清理前的私人备份。`);
+  }, true);
+}
+
+function selfCheckStatus() {
+  const job = state.job?.kind === "self-check" ? state.job : null;
+  return el("div", {class: "stack", id: "self-check-status"},
+    job && el("p", {role: "status"}, badge(job.status), " ", text(job.message || job.stage, "")),
+    actions(button("运行自检", async () => {
+      const data = await api("/api/jobs/self-check", {});
+      state.job = data.job;
+      $("self-check-status")?.replaceWith(selfCheckStatus());
+      updateRuntime();
+    }, "", {disabled: jobRunning()})));
+}
+
+function dataSettings() {
+  const storage = state.storage || {};
+  const keep = select("monitor-retention-days", {7: "7 天", 14: "14 天", 30: "30 天"},
+    String(state.preferences?.data?.retention_days ?? 14));
+  const controls = preferenceActions("保存保留设置", "恢复保留默认值", "data",
+    () => ({retention_days: Number(keep.value)}), (saved) => { keep.value = String(saved.retention_days ?? 14); });
+  return el("div", {class: "stack"},
+    kv([["数据根目录", text(storage.path || storage.root, "请查看 NetLab 便携目录")],
+      ["数据库体积", measure(storage.database_bytes ?? storage.db_bytes, "B", "未记录")],
+      ...(hasNumber(storage.total_bytes) ? [["本地数据总量", measure(storage.total_bytes, "B")]] : [])]),
+    storage.can_open && actions(button("打开数据目录", () => api("/api/data/open", {area: "root"}))),
+    backupControls(),
+    state.monitor_available && el("details", {}, el("summary", {}, "样本保留与手动清理"),
+      el("div", {class: "stack"}, el("form", {class: "stack", on: {submit: controls.onSubmit}},
+        field("监测原始样本保留期", keep, "仅用于下次手动清理的范围预览。默认保留 14 天，NetLab 不会自动清理。"),
+        controls.buttons), actions(button("清理旧监测样本", previewCleanup, "destructive")))),
+    el("details", {}, el("summary", {}, "自检与数据库维护"),
+      el("p", {class: "hint"}, "自检查看本机接口与系统采集能力，日志留在本机。"), selfCheckStatus(),
+      actions(button("整理数据库", () => confirmAction("整理数据库", "NetLab 将整理本地 SQLite 数据文件。",
         "确认整理", async () => {
           await api("/api/settings/compact", {confirmed: true});
           await syncState();
           return "已整理数据库。";
-        }))))),
-      state.monitor_available && section("监测存储", el("div", {class: "stack"},
-        el("p", {class: "hint"}, "清理超过 14 天的原始样本，保留会话摘要。"),
-        actions(button("清理旧监测样本", () => confirmAction("清理旧监测样本",
-          "确认删除超过 14 天的监测原始样本。会话摘要继续可查看。", "确认清理", async () => {
-            const result = await api("/api/monitor/cleanup", {confirmed: true});
-            return `已清理 ${num(result.removed, "0")} 条原始样本。`;
-          }, true), "destructive")))),
-      section("本地服务", el("div", {class: "stack"}, el("p", {class: "hint"}, "关闭标签页后，本机服务仍可运行。"),
-        el("p", {}, stopped ? "服务已停止。" : "正在本机运行。"),
-        actions(button("停止服务", () => confirmAction("停止本机服务",
-          "停止服务会结束当前监测和快测，并保存已取得的记录。浏览器在服务停止后无法操作。再次使用时请双击 Start.cmd。此操作不影响 v2rayN 或 VPS。",
-          "确认停止", async () => {
-            await api("/api/shutdown", {confirmed: true});
-            clearInterval(poller);
-            clearInterval(monitorPoller);
-            stopped = true;
-            $("service-status").textContent = "服务已停止";
-            $("quick-start").disabled = true;
-            $("switch-line").disabled = true;
-            render();
-            showNotice();
-          }, true), "destructive", {disabled: stopped}))))),
+        })))));
+}
+
+function settings() {
+  return [
+    heading("设置", "程序设置应用于后续操作。线路档案与每次实际检测条件分别保存。"),
+    el("div", {class: "settings-grid"},
+      section("显示与界面", displaySettings()),
+      section("检测默认值", quickSettings()),
+      section("监测默认值", monitorSettings()),
+      section("诊断参考", diagnosticSettings()),
+      section("运行与退出", runtimeSettings()),
+      section("数据与维护", dataSettings())),
   ];
 }
 
@@ -1385,13 +1639,14 @@ function guide() {
     heading("使用指南", "在 NetLab 本地查看快测、监测和管理档案的步骤。"),
     el("div", {class: "guide-grid"},
       section("一键快测", el("div", {class: "stack"},
-        el("p", {}, "先在代理客户端选定线路，再用「切换线路」确认对应档案。把当前接入网络和 TUN 状态记在「当前网络设置」，然后点「立即快测」。"),
+        el("p", {}, "先在代理客户端选定线路，再用「切换线路」确认对应档案。记录当前接入网络和 TUN 状态后点「立即快测」，或在即时检测中为本次选择 SOCKS5 或 HTTP CONNECT。"),
         el("p", {}, "快测最多约 45 秒，应用载荷预算 10 MB。结果中展开请求证据可看失败阶段、实收和耗时，也可以打开本次离线报告。"),
         el("p", {class: "hint"}, "家里 Wi-Fi 和手机热点可各用一个名称；暂时未知也能测。同一线路切换 TUN 后可更新声明，或只覆写下一次快测。"),
         action("查看即时检测", "quick"))),
       section("晚高峰持续监测", el("div", {class: "stack"},
         el("p", {}, "想观察晚高峰时，开始「持续监测」后照常用网。用 1 分钟或 5 分钟观察先确认网卡和探针采样可用。"),
         el("p", {}, "开始前可设置时长、网卡采样间隔、HTTPS 探针间隔和预算。间隔越短，主动请求越密。预算用完后停止主动探针，网卡观测可继续。预算为 0 仅观测网卡。"),
+        el("p", {}, "感到网络异常时，可在监测中标记此刻，回看前后两分钟。若已在会话里预留额度，可手动请求短时加密采样，或预先启用连续失败时自动加密。"),
         el("p", {class: "hint"}, "图表并排展示网卡流量和 HTTPS 响应。网卡涵盖多个应用。两条曲线同时变化只能作为线索。"),
         action("查看监测", "monitor"))),
       section("停止监测与重开管理页", el("div", {class: "stack"},
@@ -1415,7 +1670,7 @@ function guide() {
         ["未知", "暂时无法确认相关设置或观测值，如目标 IP 版本。"],
         ["未测", "本次没有完成该项测量，原因可在证据中查看。"],
         ["部分", "请求收到了部分数据，表中会分别显示实收与部分速率。"],
-      ]), el("p", {class: "hint"}, "显式 SOCKS5 的请求反映该应用路径。TUN 开启可能间接改变路由或代理核心状态。")))),
+      ]), el("p", {class: "hint"}, "SOCKS5 和 HTTP CONNECT 各自反映所选入口的应用路径。TUN 开启可能间接改变路由或代理核心状态。")))),
   ];
 }
 
@@ -1424,17 +1679,21 @@ async function loadMonitor({refresh = false} = {}) {
   const request = ++monitorRequest;
   const params = new URLSearchParams({minutes: monitorMinutes});
   if (monitorSessionId) params.set("session", monitorSessionId);
+  if (monitorEventId) params.set("event_id", monitorEventId);
   try {
     const data = await api(`/api/monitor?${params}`);
     if (request !== monitorRequest) return;
     const changed = JSON.stringify(state.monitor) !== JSON.stringify(data);
+    const wasActive = state.monitor_active;
     state.monitor = data;
     state.monitor_active = data.current?.status === "running";
     if (data.current?.id !== monitorStopping) monitorStopping = undefined;
     updateTopbar();
+    updateRuntime();
+    if (state.monitor_active !== wasActive && page === "overview") $("overview-monitor")?.replaceWith(overviewMonitorAction());
     if (page === "monitor" && (!refresh || changed)) {
       const active = document.activeElement;
-      const editing = active?.matches("#monitor-session, #monitor-range");
+      const editing = active?.matches("#monitor-session, #monitor-range, #monitor-event");
       if (refresh && editing) return;
       const expanded = refresh ? [...$("view").querySelectorAll("details[open]")].map((item) => item.id) : [];
       const focusedDisclosure = refresh && active?.matches("summary") ? active.parentElement.id : "";
@@ -1463,53 +1722,107 @@ function monitor() {
   ];
 }
 
-function monitorDialog(seconds) {
+function monitorConfiguration(prefix, saved, fixedSeconds, useAutomaticBudget) {
   const defaults = state.monitor?.defaults || {};
-  const baseInterval = defaults.interval || 30;
   const limit = defaults.bytes_per_probe || 16385;
-  const maxDuration = defaults.max_duration || 86400;
-  const duration = el("input", {type: "number", id: "monitor-duration", required: true, min: 1, max: maxDuration / 60, step: 1,
-    value: seconds ? seconds / 60 : 240, readonly: Boolean(seconds)});
-  const interval = el("input", {type: "number", id: "monitor-interval", required: true, min: 30, max: 300, value: baseInterval});
-  const passive = el("input", {type: "number", id: "monitor-passive", required: true, min: 2, max: 5, value: defaults.passive_interval || 3});
-  const failures = el("input", {type: "number", id: "monitor-failures", required: true, min: 2, max: 10, value: defaults.max_failures || 3});
-  const estimate = () => Math.ceil(duration.valueAsNumber * 60 / interval.valueAsNumber) * limit;
-  const budget = el("input", {type: "number", id: "monitor-budget", required: true, min: 0, max: estimate(), value: estimate()});
-  let editedBudget = false;
-  budget.addEventListener("input", () => { editedBudget = true; });
-  const planned = el("p", {class: "hint", role: "status"});
+  const boostInterval = defaults.boost_interval || 5;
+  const boostWindow = defaults.boost_window || 60;
+  const cooldown = defaults.boost_cooldown || 120;
+  const maxReserve = defaults.max_reserve || Math.ceil(boostWindow / boostInterval) * limit;
+  const input = (name, value, min, max, properties = {}) =>
+    el("input", {type: "number", id: prefix + "-" + name, required: true, min, max, value, ...properties});
+  const duration = input("duration", (fixedSeconds || saved.duration || defaults.duration || 300) / 60,
+    1, (defaults.max_duration || 86400) / 60, {readonly: Boolean(fixedSeconds), step: "any"});
+  const interval = input("interval", saved.interval || defaults.interval || 30, 30, 300);
+  const passive = input("passive", saved.passive_interval || defaults.passive_interval || 3, 2, 5);
+  const failures = input("failures", saved.max_failures || defaults.max_failures || 3, 2, 10);
+  const reserve = input("reserve", saved.reserve ?? 0, 0, maxReserve);
+  const span = () => Math.round(duration.valueAsNumber * 60);
+  const estimate = () => Math.ceil(span() / interval.valueAsNumber) * limit;
+  const ceiling = () => estimate() + reserve.valueAsNumber;
+  const initialBudget = Math.max(reserve.valueAsNumber, Math.min(saved.budget ?? ceiling(), ceiling()));
+  const budget = input("budget", initialBudget, reserve.valueAsNumber, ceiling());
+  const automatic = el("input", {type: "checkbox", id: prefix + "-auto-budget", checked: saved.budget == null});
+  const boost = el("input", {type: "checkbox", id: prefix + "-boost", checked: saved.boost});
+  const planned = el("div", {role: "status"});
+  let followEstimate = saved.budget == null;
+  let priorBudget = initialBudget;
   const update = () => {
-    const bytes = estimate();
-    planned.textContent = hasNumber(bytes) ? `按当前间隔，最多计划 ${measure(bytes, "B")} 应用载荷（含每次探针上限）。达到预算后停止主动探针。` : "";
-  };
-  for (const input of [duration, interval]) input.addEventListener("input", () => {
-    const bytes = estimate();
-    if (hasNumber(bytes)) {
-      budget.max = bytes;
-      if (!editedBudget || budget.valueAsNumber > bytes) budget.value = bytes;
+    const base = estimate(), extra = reserve.valueAsNumber;
+    const total = base + extra;
+    const valid = hasNumber(total) && total >= 0;
+    const automaticBudget = useAutomaticBudget && automatic.checked;
+    budget.disabled = automaticBudget;
+    if (valid) {
+      budget.min = extra;
+      budget.max = total;
+      if (automaticBudget || !useAutomaticBudget && followEstimate) budget.value = total;
     }
+    const confirmed = automaticBudget ? total : budget.valueAsNumber;
+    planned.replaceChildren(valid ? meta([
+      ["常规估算", measure(base, "B")], ["异常预留", measure(extra, "B")],
+      ["会话总预算", measure(confirmed, "B")], ["可用于常规探针", measure(Math.max(0, confirmed - extra), "B")],
+    ]) : el("p", {class: "hint"}, "请填写时长、采样间隔和预留以查看估算。"));
+  };
+  budget.addEventListener("input", () => { followEstimate = false; update(); });
+  for (const control of [duration, interval, reserve]) control.addEventListener("input", update);
+  automatic.addEventListener("change", () => {
+    if (automatic.checked) priorBudget = budget.valueAsNumber;
+    else if (hasNumber(priorBudget)) budget.value = priorBudget;
     update();
   });
   update();
-  const inputs = [duration, interval, passive, failures, budget];
+  return {
+    inputs: [duration, interval, passive, failures, reserve, budget],
+    read: () => ({duration: span(), interval: interval.valueAsNumber, passive_interval: passive.valueAsNumber,
+      max_failures: failures.valueAsNumber, budget: budget.disabled ? null : budget.valueAsNumber,
+      boost: boost.checked, reserve: reserve.valueAsNumber}),
+    content: el("div", {class: "stack"},
+      el("div", {class: "fields inline"}, field("时长（分钟）", duration), field("HTTPS 间隔（秒）", interval),
+        field("网卡采样间隔（秒）", passive), field("连续失败提醒次数", failures, "未测和暂停不计入失败。"),
+        field("异常采样预留（B）", reserve, "额度包含在会话总预算中。"),
+        field("应用载荷总预算（B）", budget, "总预算和预留均为 0 时仅观测网卡。")),
+      useAutomaticBudget && el("label", {for: automatic.id}, automatic, "按时长和间隔自动估算总预算"),
+      el("label", {for: boost.id}, boost, "连续失败时自动开始短时加密采样"),
+      el("p", {class: "hint"}, `常规探针每次以 16 KiB 为目标。短时加密采样每 ${boostInterval} 秒一次，最长 ${boostWindow} 秒，冷却 ${cooldown} 秒。未预留、预算不足或正在冷却时会记录跳过原因。主动预算用完后继续采集网卡。`),
+      planned),
+  };
+}
+
+function monitorDialog(seconds) {
   const config = currentProfile()?.settings;
-  const dialog = modal(seconds ? `观察 ${seconds / 60} 分钟` : "持续监测", el("div", {class: "fields"},
-    meta([["当前线路", text(config?.name)], ["协议", protocol(config)], ["检测方式", "显式 SOCKS5"],
+  const ingress = select("monitor-entry-method", entryMethods, defaultIngress(config));
+  const controls = monitorConfiguration("monitor", state.preferences?.monitor || {}, seconds, false);
+  const dialog = modal(seconds ? `观察 ${seconds / 60} 分钟` : "持续监测", el("div", {class: "stack"},
+    meta([["当前线路", text(config?.name)], ["协议", protocol(config)],
       ["本地代理地址", proxy(config)], ["接入网络", text(state.environment?.network_name)],
-      ["当前 TUN 声明", tun(state.environment)], ["主动探针目标", "Cloudflare HTTPS"], ["单次目标载荷", "16 KiB"]]),
-    el("div", {class: "fields inline"}, field("时长（分钟）", duration), field("HTTPS 间隔（秒）", interval),
-      field("网卡采样间隔（秒）", passive), field("连续失败提醒次数", failures, "默认 3 次。未测和暂停不计入失败。"),
-      field("应用载荷预算（B）", budget, "设为 0 时仅观测网卡。")),
-    planned, el("p", {class: "hint"}, "网卡采样统计本机接口总流量。关掉标签页后，监测继续到设定时限或手动停止。")),
+      ["当前 TUN 声明", tun(state.environment)], ["主动探针目标", "Cloudflare HTTPS"]]),
+    ingressField(ingress), controls.content,
+    el("p", {class: "hint"}, "关掉标签页后，监测继续到设定时限或手动停止。临时更改只用于本次会话。")),
   "确认启动", async () => {
-    if (!inputs.every((input) => input.reportValidity())) return;
-    await api("/api/monitor/start", {duration: duration.valueAsNumber * 60, interval: interval.valueAsNumber,
-      passive_interval: passive.valueAsNumber, max_failures: failures.valueAsNumber, budget: budget.valueAsNumber, confirmed: true});
+    if (!controls.inputs.every((control) => control.reportValidity())) return;
+    await api("/api/monitor/start", {...controls.read(), ingress: ingress.value, confirmed: true});
     monitorSessionId = "";
+    monitorEventId = "";
     monitorMinutes = "60";
+    window.history.replaceState(null, "", "?view=monitor");
     dialog.close();
     await loadMonitor();
     showNotice("监测已启动。");
+  });
+}
+
+function markMonitor() {
+  const boost = el("input", {type: "checkbox", id: "manual-monitor-boost"});
+  const dialog = modal("标记此刻网络异常", el("div", {class: "stack"},
+    el("p", {}, "记下现在的时间，稍后可以查看前后两分钟的网卡、网关和 HTTPS 响应。"),
+    el("label", {for: boost.id}, boost, "同时请求短时加密采样"),
+    el("p", {class: "hint"}, "标记本身不发请求。加密采样只用会话预留并受冷却限制，不会启动 4 MB 快测。")),
+  "保存异常标记", async () => {
+    await api("/api/monitor/mark", {boost: boost.checked});
+    dialog.close();
+    await loadMonitor();
+    showNotice(boost.checked ? "已保存异常标记。可在监测事件中查看加密采样结果。" : "已保存异常标记。");
   });
 }
 
@@ -1519,9 +1832,16 @@ function monitorFilters(data) {
   const sessionInput = select("monitor-session", {"": "最近监测", ...available}, monitorSessionId);
   const range = select("monitor-range", {1: "近 1 分钟", 5: "近 5 分钟", 15: "近 15 分钟", 60: "近 1 小时",
     240: "近 4 小时", 1440: "完整会话（最长 24 小时）"}, monitorMinutes);
-  sessionInput.addEventListener("change", () => { monitorSessionId = sessionInput.value; loadMonitor(); });
-  range.addEventListener("change", () => { monitorMinutes = range.value; loadMonitor(); });
-  return el("div", {class: "fields inline"}, field("监测会话", sessionInput), field("时间范围", range));
+  const eventEntries = Object.fromEntries((data.event_index || []).filter((event) => pathId(event.event_id))
+    .map((event) => [event.event_id, `${eventDate(event.utc)}（${monitorEvent(event.kind)}）`]));
+  const eventInput = select("monitor-event", {"": "按上方时间范围浏览", ...eventEntries}, monitorEventId);
+  const go = (session, event_id) => navigate("monitor", {session, event_id, minutes: range.value}, true, false);
+  sessionInput.addEventListener("change", () => go(sessionInput.value, ""));
+  range.addEventListener("change", () => go(sessionInput.value, ""));
+  eventInput.addEventListener("change", () => go(eventInput.value ? data.selected?.id || "" : sessionInput.value, eventInput.value));
+  return el("div", {class: "fields"}, el("div", {class: "fields inline"},
+    field("监测会话", sessionInput), field("时间范围", range)),
+    field("回看异常前后", eventInput, Object.keys(eventEntries).length ? "选择一次标记或连续失败事件。" : "会话暂无已记录的异常事件。"));
 }
 
 function monitorStatus(status) {
@@ -1539,13 +1859,14 @@ function monitorAvailable() {
   const statistics = data.summary || {};
   const startDisabled = !currentProfile() || active || stopped;
   const headerActions = active ?
-    button(monitorStopping ? "正在停止" : "停止监测", () => confirmAction("停止本次监测",
+    actions(button("标记此刻网络异常", markMonitor, "primary", {disabled: current.status !== "running" || Boolean(monitorStopping)}),
+      button(monitorStopping ? "正在停止" : "停止监测", () => confirmAction("停止本次监测",
       "确认后，NetLab 将结束采样并保存已取得的记录。你仍可浏览历史或继续快测。", "确认停止", async () => {
       const result = await api("/api/monitor/stop", {confirmed: true});
       if (result.stopping || result.stopped) monitorStopping = current.id;
       await loadMonitor();
       return "已请求停止监测。";
-    }, true), "destructive", {disabled: current.status === "stopping" || Boolean(monitorStopping)}) :
+    }, true), "destructive", {disabled: current.status === "stopping" || Boolean(monitorStopping)})) :
     actions(button("观察 1 分钟", () => monitorDialog(60), "primary", {disabled: startDisabled}),
       button("观察 5 分钟", () => monitorDialog(300), "", {disabled: startDisabled}),
       button("持续监测", () => monitorDialog(), "", {disabled: startDisabled}));
@@ -1554,9 +1875,14 @@ function monitorAvailable() {
     el("div", {class: "monitor-controls"},
       section("监测状态", el("div", {class: "stack"},
         current ? meta([["状态", monitorStatus(monitorStopping ? "stopping" : current.status)],
-          ["线路", current.settings?.name], ["本次接入网络", current.environment?.network_name], ["本次 TUN 声明", tun(current.environment)]]) :
+          ["线路", current.settings?.name], ["实际检测方式", actualIngress(current)],
+          ["本次接入网络", current.environment?.network_name], ["本次 TUN 声明", tun(current.environment)]]) :
           el("p", {class: "hint"}, currentProfile() ? "当前没有监测任务。" : "请选择当前档案后启动监测。"),
-        headerActions), button("调整当前网络", () => navigate("settings"), "link")),
+        headerActions), button("调整当前网络", () => {
+          navigate("settings");
+          $("settings-current-network").open = true;
+          $("current-network").focus();
+        }, "link")),
       section("监测历史", monitorFilters(data))),
     selected && monitorDetails(data, selected, statistics),
   ];
@@ -1567,10 +1893,15 @@ function monitorDetails(data, selected, stats) {
   const events = data.events || [];
   const end = selected.ended_utc ? new Date(selected.ended_utc).getTime() : Date.now();
   const started = new Date(selected.started_utc).getTime();
-  const domain = [Math.max(started || end, end - Number(monitorMinutes) * 60000), end];
+  const window = data.window;
+  const domain = window ? [Date.parse(window.start_utc), Date.parse(window.end_utc)]
+    : [Math.max(started || end, end - Number(monitorMinutes) * 60000), end];
   if (domain[0] >= domain[1]) domain[0] = domain[1] - 1;
   const passive = points.filter((point) => point.kind === "passive");
   const active = points.filter((point) => point.kind === "active");
+  const attemptedInWindow = active.filter((point) => !["paused", "not_measured", "cancelled", "skipped"].includes(point.status));
+  const failedInWindow = attemptedInWindow.filter((point) => point.status !== "ok").length;
+  const failurePercent = attemptedInWindow.length ? failedInWindow * 100 / attemptedInWindow.length : null;
   const href = allowedLink(selected.report_url || data.report_url,
     pathId(selected.id) ? `/api/monitor/${selected.id}/report` : "/api/monitor/invalid/");
   const used = selected.used ?? stats.used;
@@ -1580,7 +1911,7 @@ function monitorDetails(data, selected, stats) {
   return el("div", {class: "stack"},
     section("会话摘要", el("div", {class: "stack"},
       meta([["开始时间", date(selected.started_utc)], ["结束时间", selected.ended_utc ? date(selected.ended_utc) : "进行中"],
-        ["本次线路", selected.settings?.name], ["协议", protocol(selected.settings)],
+        ["本次线路", selected.settings?.name], ["协议", protocol(selected.settings)], ["实际检测方式", actualIngress(selected)],
         ["本次接入网络", selected.environment?.network_name], ["本次 TUN 声明", tun(selected.environment)],
         ["状态", monitorStatus(selected.status)]]),
       el("div", {class: "metrics"},
@@ -1590,12 +1921,22 @@ function monitorDetails(data, selected, stats) {
         metric("HTTPS 中位首字节", ttfb, "ms", `P95 ${measure(stats.ttfb_p95_ms, "ms", "测量样本不足")}`)),
       meta([["采样时长", measure(stats.elapsed_seconds, "秒")], ["探针应用载荷", measure(used, "B")],
         ["应用载荷预算", measure(selected.budget, "B")],
-        ["剩余预算", hasNumber(used) && hasNumber(selected.budget) ? measure(Math.max(0, selected.budget - used), "B") : "未记录"]]),
+        ["剩余预算", hasNumber(used) && hasNumber(selected.budget)
+          ? measure(Math.max(0, selected.budget - used - (stats.unobserved_reserved_bytes || 0)), "B") : "未记录"],
+        ["常规探针实收", measure(stats.base_used, "B")], ["异常采样实收", measure(stats.boost_used, "B")],
+        ["异常预留", measure(selected.reserve, "B")], ["自动加密", selected.boost === true ? "开启" : "关闭"],
+        ["会话 HTTPS 请求失败率", measure(stats.active_failure_pct, "%")],
+        ["无法确认用量的预扣", measure(stats.unobserved_reserved_bytes, "B", "未记录")]]),
       el("details", {id: "monitor-comparison"}, el("summary", {}, "峰值与时段对照"),
         kv([["接收峰值", measure(stats.rx_peak_mbps, "Mbps")], ["发送峰值", measure(stats.tx_peak_mbps, "Mbps")],
           ["空闲和繁忙时段的响应", text(stats.comparison, "当前可比较的样本不足。")]]),
         el("p", {class: "hint"}, "时段对照仅表示同时观察到的变化。探针成功率属于固定 HTTPS 请求，网卡统计涵盖本机全部流量。"))),
       href && link("打开离线报告", href, true)),
+    section(window?.event_id ? "异常前后时间窗" : "所选时间窗", el("div", {class: "stack"}, meta([
+      ["开始时间", date(domain[0])], ["结束时间", date(domain[1])],
+      ["有效 HTTPS 请求", attemptedInWindow.length], ["失败请求", failedInWindow], ["HTTPS 请求失败率", measure(failurePercent, "%")],
+      ["有效网卡窗口", passive.filter((point) => point.status === "ok").length],
+    ]), el("p", {class: "hint"}, "统计覆盖下方显示的记录。未测、暂停和取消不计入请求失败率，该指标不代表实际包丢失。"))),
     el("div", {class: "monitor-graphs"},
       section("网卡流量", el("div", {class: "stack"},
         monitorChart("网卡接收与发送", "Mbps", passive, events, domain,
@@ -1608,15 +1949,18 @@ function monitorDetails(data, selected, stats) {
             ["rtt_ms", "网关 RTT", "#8d5200"]], selected.interval || 30),
         el("p", {class: "hint"}, "探针失败、暂停和环境变化见下方事件。"),
         el("details", {id: "active-samples"}, el("summary", {}, "主动样本"), monitorSamples(active))))),
-    section("监测事件", events.length ? table(["本地时间", "事件", "记录"], events.slice().reverse().map((event) => [
-      date(event.utc), monitorEvent(event.kind), text(event.detail, "未记录"),
+    section("监测事件", events.length ? table(["本地时间", "事件", "失败阶段", "记录", "操作"], events.slice().reverse().map((event) => [
+      eventDate(event.utc), monitorEvent(event.kind), text(event.failure_stage_label, "—"), text(event.detail, "未记录"),
+      ["manual_mark", "failure"].includes(event.kind) && pathId(event.event_id) && event.event_id !== monitorEventId
+        ? button("回看前后", () => navigate("monitor", {session: selected.id, event_id: event.event_id, minutes: monitorMinutes}), "link") : "—",
     ])) : el("p", {class: "empty"}, "所选时段暂无记录。")));
 }
 
 function monitorEvent(kind) {
   const labels = {start: "开始", started: "开始", stop: "停止", stopped: "停止", interrupted: "中断",
     end: "结束", context_changed: "线路或环境改变", quick_pause: "快测暂停主动探针",
-    failure: "探针失败", probe_failure: "探针失败", recovery: "探针恢复", recovered: "探针恢复",
+    manual_mark: "手动标记异常", failure: "连续失败", probe_failure: "单次探针失败", recovery: "探针恢复", recovered: "探针恢复",
+    boost_start: "开始短时加密采样", boost_end: "结束短时加密采样", boost_skipped: "跳过短时加密采样",
     pause: "探针暂停", resumed: "采样恢复", environment: "环境变化", gap: "采样缺失",
     budget: "达到主动预算", cooldown: "异常冷却"};
   return labels[kind] || text(kind, "未知");
@@ -1627,14 +1971,16 @@ function monitorSamples(points) {
   if (!sample.length) return el("p", {class: "empty"}, "所选时段暂无样本。");
   if (sample[0].kind === "active") {
     return el("div", {class: "stack"},
-      table(["本地时间", "HTTPS 状态", "失败阶段", "HTTPS 首字节", "HTTPS 总耗时", "网关结果", "网关 RTT", "应用载荷", "说明"], sample.map((point) =>
-        [date(point.utc), badge(point.status), text(point.failure_stage_label, "—"), measure(point.ttfb_ms, "ms"),
+      table(["本地时间", "入口", "采样", "HTTPS 状态", "失败阶段", "HTTPS 首字节", "HTTPS 总耗时", "网关结果", "网关 RTT", "应用载荷", "说明"], sample.map((point) =>
+        [eventDate(point.utc), actualIngress(point), point.cadence === "boost" ? "加密" : "常规",
+          badge(point.status), text(point.failure_stage_label, "—"), measure(point.ttfb_ms, "ms"),
           measure(point.total_ms, "ms"), text(point.gateway_result_label || statusNames[point.gateway_status], "未记录"),
-          measure(point.rtt_ms, "ms"), measure(point.actual_bytes, "B"), text(point.reason, "—")]), [3, 4, 6, 7]),
-      sample.filter((point) => point.gateway_selection).map((point) =>
-        el("details", {id: `gateway-${point.utc}`}, el("summary", {}, `${date(point.utc)} 的网关证据`),
+          measure(point.rtt_ms, "ms"), measure(point.actual_bytes, "B"), probeReason(point.reason)]), [5, 6, 8, 9]),
+      sample.filter((point) => point.gateway_selection || point.stages?.length).map((point) =>
+        el("details", {id: `gateway-${point.utc}`}, el("summary", {}, `${eventDate(point.utc)} 的探针证据`),
           kv([["网关结果", text(point.gateway_result_label || statusNames[point.gateway_status], "未记录")],
-            ["应答或错误码", text(point.gateway_code, "未记录")]]), gatewayEvidence(point.gateway_selection))));
+            ["应答或错误码", text(point.gateway_code, "未记录")]]),
+          stageTable(point.stages), gatewayEvidence(point.gateway_selection))));
   }
   return el("div", {class: "stack"}, table(["本地时间", "状态", "报表接口", "接收", "发送", "说明"], sample.map((point) =>
     [date(point.utc), badge(point.status), text(point.interface_name, "未记录"),
@@ -1670,7 +2016,7 @@ function monitorChart(title, unit, samples, events, [start, end], series, interv
     const max = values.reduce((peak, value) => Math.max(peak, value), 1);
     const x = (time) => 48 + (time - start) / Math.max(1, end - start) * (width - 60);
     const y = (value) => height - 10 - value / max * (height - 22);
-    ctx.font = "14px system-ui";
+    ctx.font = getComputedStyle(canvas).getPropertyValue("--text-secondary") + " system-ui";
     ctx.textBaseline = "middle";
     for (const value of [0, max / 2, max]) {
       ctx.fillStyle = "#4e666d";
@@ -1704,7 +2050,8 @@ function monitorChart(title, unit, samples, events, [start, end], series, interv
           previous = undefined;
           continue;
         }
-        if (previous && time - previous.time <= interval * 1500 && time >= previous.time) {
+        const sampleInterval = sample.cadence === "boost" ? state.monitor?.defaults?.boost_interval || 5 : interval;
+        if (previous && time - previous.time <= sampleInterval * 1500 && time >= previous.time) {
           ctx.beginPath();
           ctx.moveTo(x(previous.time), y(previous.value));
           ctx.lineTo(x(time), y(value));
@@ -1722,6 +2069,18 @@ function monitorChart(title, unit, samples, events, [start, end], series, interv
     el("div", {class: "trend-axis"}, el("span", {}, date(start)), el("span", {}, date(end))));
 }
 
+async function sendActivity() {
+  if (stopped || !csrf || document.visibilityState !== "visible") return;
+  try {
+    await api("/api/activity", {visible: true});
+    $("service-status").textContent = "本机服务已连接";
+  } catch (error) {
+    if (error.status === 404) return;
+    $("service-status").textContent = "本机服务未连接";
+    showNotice(error.message, true);
+  }
+}
+
 async function connect() {
   const fragment = new URLSearchParams(location.hash.slice(1));
   const key = fragment.get("key");
@@ -1735,11 +2094,15 @@ async function connect() {
     await syncState(false);
     $("service-status").textContent = "本机服务已连接";
     goFromUrl(false);
-    poller = window.setInterval(pollJob, 1000);
+    await sendActivity();
+    activityPoller = window.setInterval(sendActivity, 30000);
+    poller = window.setInterval(() => {
+      if (document.visibilityState === "visible") pollJob();
+    }, 1000);
     if (state.monitor_available) {
       if (page !== "monitor") loadMonitor({refresh: true});
       monitorPoller = window.setInterval(() => {
-        if (page === "monitor" || state.monitor_active) loadMonitor({refresh: true});
+        if (document.visibilityState === "visible" && (page === "monitor" || state.monitor_active)) loadMonitor({refresh: true});
       }, 4000);
     }
   } catch (error) {
@@ -1758,8 +2121,14 @@ for (const anchor of document.querySelectorAll("[data-view]")) {
   });
 }
 window.addEventListener("popstate", () => { if (csrf && !stopped) goFromUrl(true); });
+document.addEventListener("visibilitychange", () => {
+  if (!csrf || stopped || document.visibilityState !== "visible") return;
+  sendActivity();
+  pollJob();
+  if (state.monitor_available) loadMonitor({refresh: true});
+});
 $("switch-line").addEventListener("click", () => switchDialog());
-$("quick-start").addEventListener("click", () => startQuick().catch((error) => showNotice(error.message, true)));
+$("quick-start").addEventListener("click", () => startQuick({}, true).catch((error) => showNotice(error.message, true)));
 $("dialog-close").addEventListener("click", () => $("dialog").close());
 $("dialog").addEventListener("close", () => {
   if ($("dialog").open) return;

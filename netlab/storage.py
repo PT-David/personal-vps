@@ -11,7 +11,7 @@ from uuid import uuid4
 from backup import create_backup, copy_database, report_path, validate_database
 from probes import utc_now
 from profiles import normalize_settings
-from run_context import TUN, parameter_id
+from run_context import TUN, ingress_mode, parameter_id
 
 
 VERSION = 4
@@ -84,6 +84,8 @@ RUN_COLUMNS = (
     "CASE WHEN json_type(r.details, '$.environment') IS NOT NULL "
     "THEN json_extract(r.details, '$.environment.network_id') ELSE v.network END AS network, "
     "COALESCE(json_extract(r.details, '$.environment.tun'), json_extract(c.settings, '$.tun')) AS tun, "
+    "COALESCE(json_extract(r.details, '$.entry_method'), CASE WHEN "
+    "json_extract(r.details, '$.mode')='explicit_http_connect' THEN 'http_connect' ELSE 'socks5' END) AS ingress, "
     "v.line, v.node, v.protocol "
     "FROM runs r JOIN config_versions c ON c.id = r.revision JOIN revision_index v ON v.revision = r.revision"
 )
@@ -277,7 +279,7 @@ class Store:
                 return True
         return False
 
-    def begin_run(self, revision, *, environment=None, variant=None):
+    def begin_run(self, revision, *, environment=None, variant=None, ingress="socks5"):
         run_id = uuid4().hex
         start = utc_now()
         with closing(self.connect()) as conn, conn:
@@ -297,7 +299,9 @@ class Store:
                 index_revision(conn, revision, settings)
                 details["temporary_variant"] = True
             if environment is not None:
-                details.update(environment=environment, parameter_id=parameter_id(settings), mode="explicit_socks")
+                details.update(environment=environment, parameter_id=parameter_id(settings))
+            if environment is not None or ingress != "socks5":
+                details.update(mode=ingress_mode(ingress), entry_method=ingress)
             conn.execute("INSERT INTO runs(id, revision, mode, start_utc, status, details) "
                          "VALUES (?, ?, 'quick', ?, 'running', ?)",
                          (run_id, revision, start, json.dumps(details, ensure_ascii=False)))
@@ -335,7 +339,7 @@ class Store:
         parts = []
         args = []
         for key, column in {
-            **{key: key for key in DIMENSIONS}, "tun": "tun", "revision": "revision", "exclude": "id",
+            **{key: key for key in DIMENSIONS}, "tun": "tun", "ingress": "ingress", "revision": "revision", "exclude": "id",
             "on_or_after": "start_utc", "before": "start_utc", "status": "display_status", "profile": "profile_id",
         }.items():
             if key in filters:

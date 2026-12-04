@@ -9,9 +9,10 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 from urllib.error import URLError
+from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 import webbrowser
 
@@ -23,6 +24,8 @@ from app_service import Services, make_environment, require_flag
 from backup import create_backup
 from local_lock import Busy, FileLease
 from monitor import render_report
+from diagnostics import THRESHOLDS
+from preferences import read_preferences, save_preferences
 
 
 COOKIE = "netlab_session"
@@ -39,6 +42,7 @@ def make_app(services, server_state, shutdown):
     csrf = token_urlsafe(32)
     signature = token_hex(32).encode()
     previews = {}
+    cleanup_reviews = {}
     exports = {}
     guard = Lock()
     traffic = {"read": (20.0, time.monotonic()), "write": (14.0, time.monotonic())}
@@ -103,7 +107,9 @@ def make_app(services, server_state, shutdown):
             if not (safe_same(request.cookies.get(COOKIE), session) and
                     safe_same(request.headers.get("X-NetLab-CSRF"), csrf)):
                 abort(401, "管理会话未建立。请从 Start.cmd 重新打开。")
-            return handler(*args, **kwargs)
+            interactive = request.endpoint not in {"job", "monitoring", "activity"}
+            with services.activity.request(interactive=interactive):
+                return handler(*args, **kwargs)
         return check
 
     def payload():
@@ -155,7 +161,7 @@ def make_app(services, server_state, shutdown):
     def health():
         if not safe_same(request.headers.get("X-NetLab-Ready"), key):
             abort(404)
-        return {"ready": True}
+        return {"ready": services.runtime_state()["status"] != "stopping"}
 
     @app.route("/api/session", methods=["GET", "POST"])
     def sign_in():
@@ -163,7 +169,8 @@ def make_app(services, server_state, shutdown):
             return authenticated(lambda: {"csrf": csrf})()
         if not safe_same(payload().get("key"), key):
             abort(403, "本次启动链接无效。请从 Start.cmd 重新打开。")
-        response = make_response(jsonify(csrf=csrf))
+        with services.activity.request(interactive=True):
+            response = make_response(jsonify(csrf=csrf))
         response.set_cookie(COOKIE, session, httponly=True, samesite="Strict", path="/")
         return response
 
@@ -222,7 +229,36 @@ def make_app(services, server_state, shutdown):
     @app.get("/api/job")
     @authenticated
     def job():
-        return {"job": services.jobs.view()}
+        return {"job": services.jobs.view(), "runtime": services.runtime_state()}
+
+    @app.post("/api/activity")
+    @authenticated
+    def activity():
+        visible = payload().get("visible")
+        if type(visible) is not bool:
+            raise ValueError("窗口状态无效。")
+        if visible:
+            services.activity.visible()
+        return {"runtime": services.runtime_state()}
+
+    @app.post("/api/preferences")
+    @authenticated
+    def preferences():
+        item = payload()
+        return {"preferences": save_preferences(services.store, item.get("group"), item.get("values"))}
+
+    @app.post("/api/preferences/reset")
+    @authenticated
+    def reset_preferences():
+        item = payload()
+        return {"preferences": save_preferences(services.store, item.get("group"), {}, reset=True,
+                                                 field=item.get("field"))}
+
+    @app.post("/api/data/open")
+    @authenticated
+    def open_data():
+        services.open_data_folder(payload().get("area"))
+        return {"opened": True}
 
     @app.post("/api/jobs/quick")
     @authenticated
@@ -315,7 +351,8 @@ def make_app(services, server_state, shutdown):
     @authenticated
     def thresholds():
         item = payload()
-        services.store.set_reference_thresholds(float(item.get("severe")), float(item.get("degraded")))
+        values = THRESHOLDS if item.get("reset") is True else (float(item.get("severe")), float(item.get("degraded")))
+        services.store.set_reference_thresholds(*values)
         return {"saved": True}
 
     @app.post("/api/settings/compact")
@@ -337,21 +374,27 @@ def make_app(services, server_state, shutdown):
     @authenticated
     def monitoring():
         minutes = int(request.args.get("minutes", 60))
-        data = services.monitor.status(request.args.get("session"), minutes)
+        data = services.monitor.status(request.args.get("session"), minutes, event_id=request.args.get("event_id"))
         if data["selected"] and data["selected"]["status"] != "running":
             identifier = data["selected"]["id"]
-            data["selected"]["report_url"] = (
-                f"/api/monitor/{identifier}/report?view={token_for('monitor', identifier)}&minutes={minutes}"
-            )
+            query = {"view": token_for("monitor", identifier), "minutes": minutes}
+            if event_id := (data.get("window") or {}).get("event_id"):
+                query["event_id"] = event_id
+            data["selected"]["report_url"] = f"/api/monitor/{identifier}/report?{urlencode(query)}"
         return data
 
     @app.post("/api/monitor/start")
     @authenticated
     def monitor_start():
-        data = payload()
-        require_flag(data, "confirmed", "请确认本次目标、时间、间隔和流量预算。")
-        profile = services.profile(None, require_active=True)
-        return {"session": services.monitor.start(profile, services.store.environment(), data)}, 202
+        return {"session": services.start_monitor(payload())}, 202
+
+    @app.post("/api/monitor/mark")
+    @authenticated
+    def monitor_mark():
+        boost = payload().get("boost", False)
+        if type(boost) is not bool:
+            raise ValueError("请选择是否加密采样。")
+        return services.monitor.mark(boost=boost)
 
     @app.post("/api/monitor/stop")
     @authenticated
@@ -359,23 +402,49 @@ def make_app(services, server_state, shutdown):
         require_flag(payload(), "confirmed", "请确认停止本次监测。")
         return {"stopping": services.monitor.stop()}
 
+    @app.post("/api/monitor/cleanup-preview")
+    @authenticated
+    def monitor_cleanup_preview():
+        days = payload().get("days", read_preferences(services.store)["data"]["retention_days"])
+        preview = services.monitor.cleanup_preview(days)
+        token = token_urlsafe(24)
+        with guard:
+            if len(cleanup_reviews) >= 8:
+                cleanup_reviews.pop(next(iter(cleanup_reviews)))
+            cleanup_reviews[token] = (time.monotonic(), preview)
+        return {**preview, "confirmation": token}
+
     @app.post("/api/monitor/cleanup")
     @authenticated
     def monitor_cleanup():
-        require_flag(payload(), "confirmed", "请确认清理 14 天前已结束会话的原始采样。")
-        return {"removed": services.monitor.cleanup()}
+        item = payload()
+        require_flag(item, "confirmed", "请确认清理预览中的原始监测样本。")
+        require_flag(item, "backup", "清理前须备份本地数据。")
+        token = item.get("confirmation")
+        with guard:
+            review = cleanup_reviews.pop(token, None) if isinstance(token, str) else None
+        if review is None or time.monotonic() - review[0] > 300:
+            raise ValueError("清理预览已失效，请重新查看。")
+        _, preview = review
+        if preview["count"] == 0:
+            return {"removed": 0}
+        archive = create_backup(services.store.root, services.store.db)
+        removed = services.monitor.cleanup(preview["days"], before=preview["before"],
+                                           expected_count=preview["count"])
+        return {"removed": removed, "backup": archive.name}
 
     @app.get("/api/monitor/<identifier>/report")
     def monitor_report(identifier):
         enforce_view("monitor", identifier)
-        data = services.monitor.status(identifier, int(request.args.get("minutes", 60)))
+        data = services.monitor.status(identifier, int(request.args.get("minutes", 60)), event_id=request.args.get("event_id"))
         return app.response_class(render_report(data), mimetype="text/html")
 
     @app.post("/api/shutdown")
     @authenticated
     def close():
         require_flag(payload(), "confirmed", "请确认停止本地服务。")
-        Thread(target=shutdown, daemon=True).start()
+        if services.activity.stop():
+            Thread(target=shutdown, daemon=True).start()
         return {"stopping": True}
 
     return app
@@ -446,14 +515,36 @@ def serve(store, version, run, *, port=0):
     state = {"key": token_urlsafe(32), "port": port}
     services = Services(store, version, run)
     server = None
+    closed = Event()
 
     def shutdown():
         services.jobs.stop()
         services.monitor.stop()
-        services.jobs.wait(4)
-        services.monitor.join(2)
+        services.jobs.wait(45)
+        services.monitor.join(4)
         time.sleep(0.2)
         server.close()
+
+    def wait_until_idle():
+        while not closed.wait(15):
+            try:
+                seconds = 60 * read_preferences(store)["runtime"]["idle_minutes"]
+                if not services.activity.possibly_idle(seconds):
+                    continue
+                if services.active_monitor() or services.active_job():
+                    services.activity.visible()
+                    continue
+                with FileLease(store.root, "quick"), FileLease(store.root, "active-probe"):
+                    expire = services.activity.stop_if_idle(seconds, lambda: services.active_monitor()
+                                                            or services.active_job() is not None)
+                if expire:
+                    shutdown()
+                    return
+            except Busy:
+                services.activity.visible()
+            except (OSError, sqlite3.Error):
+                # A storage problem must never be interpreted as permission to stop.
+                continue
 
     try:
         services.monitor.recover()
@@ -462,8 +553,10 @@ def serve(store, version, run, *, port=0):
                                max_request_body_size=24_576, channel_timeout=25, clear_untrusted_proxy_headers=True)
         state["port"] = int(server.effective_port)
         write_state(filename, state)
+        Thread(target=wait_until_idle, name="netlab-idle", daemon=True).start()
         server.run()
     finally:
+        closed.set()
         services.monitor.stop()
         services.monitor.join(2)
         if server:

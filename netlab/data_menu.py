@@ -7,7 +7,7 @@ import sqlite3
 from backup import create_backup, restore_backup
 from environment_ui import environment_fields
 from history import display_bytes, display_number, display_ttfb, download_sample, local_stamp
-from run_context import effective_environment, ENTRY_METHOD
+from run_context import effective_environment, ENTRY_METHOD, ingress_label, recorded_ingress
 from profiles import protocol_label
 from report import status_text, target_text
 from terminal import Back
@@ -81,7 +81,8 @@ def sample_detail(ui, sample):
         ui.fields((("检测目标", "Cloudflare" if domain == "speed.cloudflare.com" else domain or "未知"),
                    ("目标域名", domain or "未知"), ("请求载荷上限", display_bytes(sample.get("expected_bytes"), missing="未固定" if sample["target"] == "exit_trace" else "未记录")),
                    ("HTTP 状态", sample.get("http") or "未取得"),
-                   ("代理入口方式", ENTRY_METHOD if "SOCKS5" in (sample.get("method") or "") else "未知")))
+                   ("代理入口方式", ingress_label(sample["entry_method"]) if sample.get("entry_method") else
+                    ENTRY_METHOD if "SOCKS5" in (sample.get("method") or "") else "未知")))
     family_label = "出口观察 IP 版本" if sample["target"] == "exit_trace" else "目标 IP 版本"
     ui.field(family_label, sample.get("family") or "未知")
     if sample.get("failure_stage_label"):
@@ -144,7 +145,7 @@ def show_history_run(store, run_id, ui, open_path, extra=None):
                    ("节点", settings.get("node_name") or "未设置"),
                    ("参数版本", settings.get("variant_note") or ("临时变体" if item["details"].get("temporary_variant") else "档案快照")),
                    *environment_fields(environment),
-                   ("检测路径", "显式 SOCKS5" if item["details"].get("mode") == "explicit_socks" else "未记录")))
+                   ("检测路径", ingress_label(recorded_ingress(item["details"])))))
         download = download_sample(samples)
         ui.fields((("应用下载", display_number(download.get("mbps"), "Mbps")),
                    ("首字节响应", display_ttfb(download)),

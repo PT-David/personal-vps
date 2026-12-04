@@ -3,7 +3,7 @@ from diagnostics import short_summary
 from history import display_bytes, display_number, display_ttfb, local_stamp
 from profiles import protocol_label
 from report import gateway_reason_text, status_text, target_text
-from run_context import effective_environment, tun_label
+from run_context import effective_environment, ingress_label, recorded_ingress, tun_label
 
 
 HTTPS_KEYS = ("exit_trace", "https_small", "https_small_32k", "https_download")
@@ -23,7 +23,8 @@ def quick_summary(profile, details, samples, status, *, started=None):
     local_time = started or details.get("local_time") or profile.get("start_utc")
     time_text = local_stamp(local_time).replace("T", " ")[:19] if local_time else "未记录"
     elapsed = display_number(details.get("elapsed_seconds"), "秒")
-    pathway = "显式 SOCKS5" if details.get("mode") == "explicit_socks" else "未记录"
+    ingress = recorded_ingress(details)
+    pathway = ingress_label(ingress)
     network = environment.get("network_name") or "未知"
     successes = sum(by_target.get(key, {}).get("status") == "ok" for key in HTTPS_KEYS)
     count_text = f"四项中成功{successes}项" if any(by_target.get(key) for key in HTTPS_KEYS) else "未测"
@@ -33,12 +34,16 @@ def quick_summary(profile, details, samples, status, *, started=None):
         for key in HTTPS_KEYS if (row := by_target.get(key, {})).get("status") != "ok"
     ]
     evidence = [by_target.get(key, {}) for key in HTTPS_KEYS]
+    handshake_key = "http_connect" if ingress == "http_connect" else "socks_handshake"
+    handshake_title = "HTTP CONNECT 应答" if ingress == "http_connect" else "SOCKS5 握手"
     handshake_stages = [stage for row in evidence for stage in row.get("stages", [])
-                        if stage.get("key") == "socks_handshake"]
+                        if stage.get("key") == handshake_key]
     if any(stage.get("status") == "ok" for stage in handshake_stages):
-        handshake = "成功，至少一项完成握手"
-    elif any(row.get("socks_handshake") == "ok" or row.get("http") or row.get("status") == "tls_verify_failed"
-           for row in evidence):
+        handshake = "成功，至少一项获得代理接受"
+    elif any(stage.get("status") in {"failed", "timeout"} for stage in handshake_stages):
+        handshake = "失败，可查逐请求应答或超时"
+    elif ingress == "socks5" and any(row.get("socks_handshake") == "ok" or row.get("http")
+                                     or row.get("status") == "tls_verify_failed" for row in evidence):
         handshake = "成功，至少一项获得代理接受"
     elif any(row.get("status") == "socks_handshake_failed" for row in evidence):
         handshake = "失败，代理未接受请求"
@@ -103,7 +108,7 @@ def quick_summary(profile, details, samples, status, *, started=None):
     return {
         "headline": f"检测{status_text(status)}" if status in {"complete", "failed"} else status_text(status),
         "verdict": verdict,
-        "scope": "检测走显式 SOCKS5。TUN 开启可能影响本机路由或代理核心，TUN 转发能力、线路容量和故障位置未核验。",
+        "scope": f"检测使用 {pathway}。TUN 为本次声明，转发能力、UDP 质量、线路容量及故障位置未核验。",
         "overview": fields(("检测时间", time_text), ("整次耗时", elapsed), ("声明线路", current_route),
                            ("代理协议", protocol), ("本地代理", f"{route}（{pathway}）"),
                            ("接入网络", network), ("TUN 声明", tun), ("HTTPS 检测", count_text),
@@ -118,7 +123,7 @@ def quick_summary(profile, details, samples, status, *, started=None):
                 ("网关选择", gateway_reason_text(selection.get("reason"))),
                 ("网关指标", "单次 ICMP 响应，只反映本地网关对这次请求的应答。"))},
             {"id": "proxy", "title": "代理与外部可达", "fields": fields(
-                ("SOCKS5 握手", handshake), ("HTTPS 检测", count_text),
+                (handshake_title, handshake), ("HTTPS 检测", count_text),
                 ("出口观察地区", trace.get("country") or "未知"), ("出口观察 IP 版本", trace.get("family") or "未知"),
                 ("下载目标 IP 版本", download.get("family") or "未知"),
                 *((("失败与缺测", "；".join(failure_details)),) if failure_details and samples else ()))},
@@ -140,7 +145,7 @@ def quick_summary(profile, details, samples, status, *, started=None):
                 ("网卡口径", "各接口独立统计。字节包含本机应用及协议开销。"))},
             {"id": "history", "title": "历史性能参考", "fields": history_fields},
         ],
-        "facts": {"https_ok": successes, "https_total": len(HTTPS_KEYS), "download_mbps": download.get("mbps"),
+        "facts": {"entry_method": ingress, "https_ok": successes, "https_total": len(HTTPS_KEYS), "download_mbps": download.get("mbps"),
                   "download_status": download.get("status"), "download_expected_bytes": download.get("expected_bytes"),
                   "download_actual_bytes": download.get("actual_bytes"), "download_failure_stage": download.get("failure_stage_label"),
                   "download_ttfb_ms": download["ttfb_s"] * 1000 if download.get("ttfb_s") is not None else None,

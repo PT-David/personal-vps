@@ -7,19 +7,19 @@ from urllib.parse import urlsplit
 from backup import report_path
 from diagnostics import render_analysis
 from history import display_bytes, display_number, display_ttfb, download_sample, render_observations
-from run_context import effective_environment, tun_label
+from run_context import effective_environment, ingress_label, recorded_ingress, tun_label
 from profiles import TRANSPORTS, protocol_label
 
 
 STATUSES = {
     "ok": "成功", "partial": "部分完成", "timeout": "超时", "timeout_partial": "超时，收到部分数据",
-    "failed": "失败", "invalid_response": "无效响应", "socks_unavailable": "SOCKS 不可用",
+    "failed": "失败", "invalid_response": "无效响应", "socks_unavailable": "本地代理端口无法连接",
     "curl_unsupported": "curl 版本不足", "unavailable": "工具不可用", "cancelled": "已取消",
     "not_measured": "未测", "not_applicable": "不适用", "unknown": "未知", "no_reply": "未应答",
     "budget_limit": "达到载荷上限", "budget_exhausted": "预算不足，跳过",
     "curl_missing": "curl 未找到", "curl_startup_timeout": "curl 版本检查超时",
     "curl_bad_version": "curl 版本无法解析", "curl_start_failed": "curl 启动或版本命令失败",
-    "socks_handshake_failed": "SOCKS 握手失败", "tls_verify_failed": "TLS 证书校验失败", "complete": "完成", "running": "进行中", "interrupted": "未完成（可能中断）",
+    "socks_handshake_failed": "SOCKS 握手失败", "http_connect_failed": "HTTP CONNECT 失败", "tls_verify_failed": "TLS 证书校验失败", "complete": "完成", "running": "进行中", "interrupted": "未完成（可能中断）",
 }
 
 TARGETS = {
@@ -96,6 +96,8 @@ def summary_text(status, samples, details):
         return "运行已取消，已保存可用样本。"
     if any(s["status"] == "socks_unavailable" for s in samples):
         return "本地代理端口无法连接。请确认代理客户端已启动并核对端口。"
+    if any(s["status"] == "http_connect_failed" for s in samples):
+        return "有请求未通过 HTTP CONNECT。可查看代理应答码，例如 407 表示需要认证。"
     if any(s.get("failure_stage") == "socks_connect" for s in samples):
         return "有请求未通过 SOCKS5 CONNECT。可查看代理应答码和其余请求的独立结果。"
     if any(s["status"] == "socks_handshake_failed" for s in samples):
@@ -126,6 +128,7 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
         return "<td>" + escape(str(value) if value is not None else "—") + "</td>"
 
     settings = profile["settings"]
+    ingress = ingress_label(recorded_ingress(details))
     download = download_sample(samples)
     gateway = next((s for s in samples if s["target"] == "gateway_icmp"), {})
     selection = details.get("gateway_selection") or {}
@@ -197,7 +200,7 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
     environment = effective_environment(current)
     summary_fields = [
         ("声明线路", settings["name"]), ("代理协议", protocol_label(settings)),
-        ("本地代理地址", f'127.0.0.1:{settings["port"]}'), ("检测方式", "显式 SOCKS5"),
+        ("本地代理地址", f'127.0.0.1:{settings["port"]}'), ("检测方式", ingress),
         ("接入网络", environment.get("network_name") or "未知"), ("TUN 声明", tun_label(environment.get("tun"))),
         ("HTTPS 成功数", f"四项中成功{sum(sample['status'] == 'ok' for sample in samples if sample.get('target_url'))}项"),
         ("限量下载", status_text(download.get("status", "not_measured"))),
@@ -245,8 +248,8 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
         ("TUN 声明", tun_label(environment.get("tun"))), ("本地代理端口", f'127.0.0.1:{settings["port"]}'),
         ("本地入口类型声明", {"mixed": "Mixed", "socks5": "SOCKS5", "http": "HTTP"}
          .get(settings.get("proxy_mode"), "未知")),
-        ("实际检测路径", "显式 SOCKS5"), ("TUN 转发路径", "未测"),
-        ("SOCKS 监听 PID（观察）", ", ".join(map(str, details["socks_owners"])) or "未知"),
+        ("实际检测路径", ingress), ("TUN 转发路径", "未测"),
+        ("代理监听 PID（观察）", ", ".join(map(str, details["socks_owners"])) or "未知"),
         ("节点核验状态", "未知"), ("外部直连", "未测"),
         ("出口国家观察", trace.get("country") or "未知"),
         ("出口观察 IP 版本", trace.get("family") or "未知"), ("下载目标 IP 版本", download.get("family") or "未知"),
@@ -303,7 +306,7 @@ td,th{border-bottom:1px solid #d3e1e2;padding:8px;text-align:left;min-width:5em}
     html = f"""{header}
 <section><h2>本次快测：{escape(status_text(status))}</h2><p>{escape(summary_text(status, samples, details))}</p>
 <dl>{top}</dl>
-<p>TUN 是本次的用户声明。开启 TUN 可能影响系统路由或代理核心。本次经显式 SOCKS5 检测，TUN 转发能力和实际故障位置未核验。</p></section>
+<p>TUN 是本次的用户声明。开启 TUN 可能影响系统路由或代理核心。本次检测使用 {escape(ingress)}。TUN 转发能力、UDP 质量和实际故障位置未核验。</p></section>
 <section><h2>逐请求证据</h2>
 <p>HTTPS 请求使用 Cloudflare 小对象和 4 MB 限量目标。下载上限 12 秒，应用速率按实收和请求总耗时计算。出口观察 IP 版本与实际下载目标 IP 版本分别保留。</p>
 <div class="scroll"><table><thead><tr><th>检测项目</th><th>结果</th><th>失败阶段</th><th>实收数据</th>

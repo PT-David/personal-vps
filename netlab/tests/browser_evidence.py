@@ -1,4 +1,4 @@
-"""End-to-end of the unpacked dashboard with disposable SOCKS/TLS test data."""
+"""End-to-end checks of the unpacked dashboard against a disposable Mixed proxy."""
 from pathlib import Path
 import json
 import os
@@ -90,6 +90,7 @@ def run_checks(output, folder, fixture):
             expect(evidence.locator("..").get_by_role("cell", name="SOCKS5 CONNECT", exact=True)).to_be_visible()
             completed = store.history({"profile": profile["id"]}, limit=1)[0]
             assert completed["details"]["modules"]["https"] == "complete"
+            assert completed["details"]["entry_method"] == "socks5"
             assert completed["application_bytes"] >= 4_000_000
             page.get_by_role("link", name="概览").click()
             page.locator("#current-tun").select_option("on")
@@ -97,15 +98,19 @@ def run_checks(output, folder, fixture):
             expect(page.get_by_text("当前网络设置已保存。")).to_be_visible()
             fixture.server.scenario = "incomplete_download"
             try:
-                page.get_by_role("button", name="立即快测").click()
+                page.get_by_role("link", name="即时检测", exact=True).click()
+                page.locator("#quick-entry-method").select_option("http_connect")
+                page.get_by_role("button", name="再测一次").click()
                 expect(page.get_by_text("部分速率", exact=True).first).to_be_visible(timeout=18000)
                 expect(page.get_by_role("cell", name="接收响应载荷", exact=True).first).to_be_visible()
                 page.screenshot(path=output / "05-partial-1280x720.png")
                 partial = store.history({"profile": profile["id"]}, limit=1)[0]
                 assert partial["details"]["environment"]["tun"] == "on"
                 assert partial["details"]["modules"]["https"] == "partial"
+                assert partial["details"]["entry_method"] == "http_connect"
                 outcome = next(s for s in store.samples(partial["id"]) if s["target"] == "https_download")
                 assert outcome["failure_stage"] == "payload" and outcome["actual_bytes"] == 8192
+                assert any(stage["key"] == "http_connect" and stage.get("code") == 200 for stage in outcome["stages"])
             finally:
                 fixture.server.scenario = ""
             page.get_by_role("link", name="历史与报告").click()
@@ -136,6 +141,14 @@ def run_checks(output, folder, fixture):
             page.get_by_role("button", name="确认移除").click()
             expect(page.get_by_text("档案入口已移除。")).to_be_visible()
             page.get_by_role("link", name="设置").click()
+            font = page.locator("#display-text-size")
+            expect(font).to_have_value("100")
+            font.select_option("125")
+            assert page.evaluate("parseFloat(getComputedStyle(document.body).fontSize)") == 20
+            page.get_by_role("button", name="保存显示设置").click()
+            expect(page.get_by_text("设置已保存。", exact=True)).to_be_visible()
+            page.reload()
+            expect(font).to_have_value("125")
             page.get_by_role("button", name="创建私人备份").click()
             expect(page.get_by_text("已创建私人备份", exact=False)).to_be_visible()
             page.get_by_role("button", name="恢复备份").click()
@@ -157,8 +170,12 @@ def run_checks(output, folder, fixture):
             page.set_viewport_size({"width": 1280, "height": 720})
             page.get_by_role("link", name="监测", exact=True).click()
             page.get_by_role("button", name="观察 1 分钟").click()
+            page.locator("#monitor-entry-method").select_option("http_connect")
             page.get_by_role("button", name="确认启动").click()
             expect(page.get_by_role("button", name="停止监测")).to_be_visible()
+            page.get_by_role("button", name="标记此刻网络异常").click()
+            page.get_by_role("button", name="保存异常标记").click()
+            expect(page.get_by_text("已保存异常标记。")).to_be_visible()
             # A replacement browser tab can observe the still-running service.
             page.close()
             page = browser.new_page(viewport={"width": 1280, "height": 720}, locale="zh-CN")
@@ -173,6 +190,8 @@ def run_checks(output, folder, fixture):
                 return data.summary?.used === 16384 &&
                     (data.summary.valid_windows >= 1 || data.points.some(p => p.reason === 'not_applicable'));
             }""", polling=500, timeout=12000)
+            page.locator("#monitor-event").select_option(index=1)
+            expect(page.locator("#monitor-event")).not_to_have_value("")
             page.screenshot(path=output / "04-monitor-1280x720.png")
             page.get_by_role("button", name="停止监测").click()
             page.get_by_role("button", name="确认停止").click()
@@ -199,8 +218,8 @@ def run_checks(output, folder, fixture):
             finally:
                 zoomed.close()
             assert not non_local, non_local
-            print("Extracted dashboard: normal and partial SOCKS/TLS, profile/backup/history, guide and native monitoring")
-            print("Layout: all 7 views at 800px and at 1024 CSS px rendered at 1.25 DPR (1280 px)")
+            print("Extracted dashboard: SOCKS5 complete, HTTP CONNECT partial, 16 KiB HTTP CONNECT monitoring and event replay")
+            print("Layout: all 7 views at 800px with 125% app font and at 1024 CSS px rendered at 1.25 DPR (1280 px)")
         finally:
             if page.evaluate("sessionStorage.getItem('netlab-csrf')"):
                 page.evaluate("""() => fetch('/api/shutdown', {

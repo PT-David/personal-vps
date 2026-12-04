@@ -38,8 +38,9 @@ from local_lock import Busy, FileLease
 from probes import (LINE_BUDGET, QUICK_DOWNLOAD, QUICK_LIGHT, ProcessGroup, curl_diagnostics,
                     background, icmp_probe, skipped, socket_probe, utc_now)
 from profiles import TRANSPORTS, entry_checks, protocol_label
+from preferences import read_preferences
 from profile_ui import new_profile
-from run_context import parameter_id, tun_label
+from run_context import parameter_id, tun_label, INGRESS, ingress_label, ingress_mode, resolve_ingress
 from report import number, reason_text, scope_text, status_text, summary_text, target_text, write_report
 from session_ui import main_menu, manage_profiles, run_session, select_line, tools_menu
 from storage import Store
@@ -114,6 +115,7 @@ def run_quick(store, profile, show, *, concise=False, environment=None, cancel=N
 def _run_quick(store, profile, show, wall_start, *, concise=False, environment=None, cancel=None):
     stop_probes = wall_start + 41
     settings = profile["settings"]
+    ingress = resolve_ingress(settings, profile.get("run_ingress"), read_preferences(store)["quick"]["ingress"])
     environment = store.environment() if environment is None else environment
     variant = {**profile, "revision": uuid4().hex} if profile.get("template_revision") else None
     if variant:
@@ -124,11 +126,11 @@ def _run_quick(store, profile, show, wall_start, *, concise=False, environment=N
         show(f"代理协议  {protocol_label(settings)}")
         show(f"TUN 声明  {tun_label(environment.get('tun'))}")
     show("第 1 步  检查本地网卡及代理入口")
-    show(f"本地代理  127.0.0.1:{settings['port']}（显式 SOCKS5）")
+    show(f"本地代理  127.0.0.1:{settings['port']}（{ingress_label(ingress)}）")
     show("应用载荷预算  10 MB")
     try:
         run_id, started = store.begin_run(profile.get("template_revision", profile["revision"]),
-                                          environment=environment, variant=variant)
+                                          environment=environment, variant=variant, ingress=ingress)
     except (OSError, ValueError, sqlite3.Error) as error:
         show(f"无法开始快测。{error}")
         return QuickResult(None, "failed", None, {}, [], str(error))
@@ -148,6 +150,11 @@ def _run_quick(store, profile, show, wall_start, *, concise=False, environment=N
         target = targets_by_id.get(key)
         if target is not None:
             sample["target_url"] = target.url
+            sample.setdefault("entry_method", ingress)
+            if ingress == "http_connect":
+                sample.setdefault("method", "HTTPS / HTTP CONNECT / stdlib")
+                if sample["method"] == "HTTPS / SOCKS5h":
+                    sample["method"] = "HTTPS / HTTP CONNECT / stdlib"
         saved[key] = sample
         if "sqlite_samples" not in persistence:
             try:
@@ -158,8 +165,8 @@ def _run_quick(store, profile, show, wall_start, *, concise=False, environment=N
         if not concise:
             show_sample(show, sample)
 
-    def submit(key, function, *arguments):
-        job = background(function, *arguments)
+    def submit(key, function, *arguments, **keywords):
+        job = background(function, *arguments, **keywords)
         pending[job] = key
         return job
 
@@ -233,7 +240,7 @@ def _run_quick(store, profile, show, wall_start, *, concise=False, environment=N
         remaining_budget -= amount
         if load_start is None:
             load_start = time.monotonic_ns()
-        job = submit(target.key, transfer, port, target, processes)
+        job = submit(target.key, transfer, port, target, processes, ingress=ingress)
         https_jobs.append(job)
         return job
 
@@ -363,7 +370,7 @@ def _run_quick(store, profile, show, wall_start, *, concise=False, environment=N
         "modules": {"https": https_state, **local_states},
         "windows_queries": queries, "application_bytes": used, "budget_bytes": LINE_BUDGET,
         "elapsed_seconds": elapsed, "local_time": datetime.fromisoformat(started).astimezone().isoformat(),
-        "path_verification": "unknown", "mode": "explicit_socks", "environment": environment,
+        "path_verification": "unknown", "mode": ingress_mode(ingress), "entry_method": ingress, "environment": environment,
         "parameter_id": parameter_id(settings), "timing_target_exceeded": elapsed > 45,
         "persistence": persistence,
     }
@@ -414,7 +421,7 @@ def _run_quick(store, profile, show, wall_start, *, concise=False, environment=N
             status = "partial"
     if not concise:
         if sock_owners:
-            show("SOCKS 监听 PID（观察） " + " / ".join(map(str, sock_owners)) + "。节点仍待核验。")
+            show("代理监听 PID（观察） " + " / ".join(map(str, sock_owners)) + "。节点仍待核验。")
         if gateway_rows:
             show("网关（观察） " + " / ".join(address for row in gateway_rows for address in row["gateways"]))
         featured, folded = partition_interfaces(usage["rows"], {row["id"] for row in gateway_rows},
@@ -427,7 +434,7 @@ def _run_quick(store, profile, show, wall_start, *, concise=False, environment=N
         if folded:
             show(f"另外 {len(folded)} 个接口的原始数据见报告。")
         show(f"{status_text(status)} · HTTPS {status_text(https_state)} · 网卡 {status_text(usage['status'])}"
-             f" · 网关 {status_text(local_states['gateways'])} · SOCKS 归属 {status_text(local_states['owners'])}")
+             f" · 网关 {status_text(local_states['gateways'])} · 代理监听归属 {status_text(local_states['owners'])}")
         if usage["reason"]:
             show(reason_text(usage["reason"]))
         total = time.monotonic() - wall_start
@@ -447,7 +454,7 @@ def open_path(path):
         raise OSError("未找到可打开报告的浏览器。")
 
 
-def application(store, ui, command, notice=None):
+def application(store, ui, command, notice=None, ingress=None):
     def history_actions(item, samples):
         return actions(store, ui, item, samples, VERSION)
 
@@ -458,17 +465,29 @@ def application(store, ui, command, notice=None):
         return history_actions(item, result.samples) if item else {}
 
     def run_interactive(profile, environment=None):
-        return run_session(store, ui, profile, run_quick, open_path, result_actions, history_actions, environment)
+        return run_session(store, ui, profile, run_quick, open_path, result_actions, history_actions, environment,
+                           ingress=ingress)
+
+    def run_once(profile):
+        return run_quick(store, {**profile, "run_ingress": ingress}, ui.write).exit_code
 
     if command == "quick":
         profile = store.latest_profile()
+        if profile is not None and not read_preferences(store)["quick"]["reuse_recent"]:
+            if not ui.interactive:
+                ui.write("已关闭最近线路复用，请用 Start.cmd 选择线路后快测。")
+                return 1
+            try:
+                profile = select_line(store, ui)
+            except Back:
+                profile = None
         if profile is None:
             notice = "没有选中的启用档案。请从 Start.cmd 新建、选择或启用档案。"
             if not ui.interactive:
                 ui.write(notice)
                 return 1
         elif not ui.interactive:
-            return run_quick(store, profile, ui.write).exit_code
+            return run_once(profile)
         elif run_interactive(profile) == "q":
             return 0
     while True:
@@ -483,7 +502,7 @@ def application(store, ui, command, notice=None):
                 if selected is None:
                     notice = "请先选择或启用一个档案。"
                 elif not ui.interactive:
-                    return run_quick(store, selected, ui.write).exit_code
+                    return run_once(selected)
                 elif run_interactive(selected) == "q":
                     return 0
             elif action == "2":
@@ -515,6 +534,7 @@ def main():
     parser.add_argument("--web", action="store_true", help="打开本机浏览器管理")
     parser.add_argument("--port", type=int, default=0, help="本机管理端口，默认自动选")
     parser.add_argument("--no-browser", action="store_true", help="保留本机服务，稍后用 Start 打开")
+    parser.add_argument("--ingress", choices=INGRESS, help="本次快测的本地代理入口")
     parser.add_argument("--plain", action="store_true", help="关闭颜色")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--once", action="store_true", help="快测结束后退出")
@@ -550,7 +570,7 @@ def main():
             launch(store.root, port=args.port, open_browser=not args.no_browser)
             return 0
         if args.command in ("start", "quick"):
-            return application(store, ui, args.command, notice)
+            return application(store, ui, args.command, notice, args.ingress)
         if args.command == "history":
             history_menu(store, ui, open_path, lambda item, samples: actions(store, ui, item, samples, VERSION))
         elif args.command == "backup":
