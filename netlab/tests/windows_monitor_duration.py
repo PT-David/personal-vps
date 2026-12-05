@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import time
 from zipfile import ZipFile
 
-from browser_evidence import launch_package
+from browser_evidence import exited_process, launch_package
 from monitor_archive import monitor_report_state
 from package_windows import build
 from storage import Store
@@ -20,6 +20,7 @@ def verify(folder, fixture):
     with ZipFile(archive) as package:
         package.extractall(root)
     store = Store(root)
+    root = store.root
     store.save_profile({"name": "合成五分钟线路", "protocol": "hysteria2", "port": fixture.port}, None)
     store.save_environment({"network_id": "fixture", "network_name": "夹具网络", "tun": "off"})
     launch_package(root, fixture.certificate)
@@ -56,6 +57,7 @@ def verify(folder, fixture):
                     break
                 time.sleep(.05)
     assert not descriptor.exists()
+    exited_process(instance["pid"])
     assert "完整会话报告" in output.read_text(encoding="utf-8")
     print(f"Five-minute package monitoring: {elapsed:.2f}s, 10/10 HTTP CONNECT, "
           f"{summary['used']} B, {summary['valid_windows']} native counter windows, offline file survived exit")

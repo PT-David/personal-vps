@@ -1,7 +1,8 @@
 """End-to-end checks of the unpacked dashboard against a disposable Mixed proxy."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
+from http.client import HTTPException
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ from package_windows import build
 from local_lock import Busy, FileLease
 from storage import Store
 from test_quick import HttpsTests
+from test_service_lifecycle import request, session
 
 
 def browser_binary():
@@ -71,6 +73,7 @@ def run_checks(output, folder, fixture):
     with ZipFile(archive) as data:
         data.extractall(root)
     store = Store(root)
+    root = store.root
     profile = store.save_profile({"name": "合成 CS", "protocol": "hy2", "port": fixture.port,
                                   "device_name": "演示 VPS", "entry_allowed": False}, None)
     store.save_environment({"network_id": "fixture-lan", "network_name": "验证 Wi-Fi", "tun": "off"})
@@ -325,15 +328,19 @@ def run_checks(output, folder, fixture):
             print("Extracted dashboard: SOCKS5 complete, HTTP CONNECT partial, 16 KiB HTTP CONNECT monitoring and event replay")
             print("Layout: all 7 views at 800px with 125% app font and at 1024 CSS px rendered at 1.25 DPR (1280 px)")
         finally:
-            if page.url.startswith(origin + "/?") or page.url in {origin, origin + "/"}:
-                page.evaluate("""() => fetch('/api/shutdown', {
-                    method:'POST', headers:{'Content-Type':'application/json',
-                    'X-NetLab-CSRF':sessionStorage.getItem('netlab-csrf')}, body:'{"confirmed":true}'
-                }).catch(() => {})""")
+            current = None
+            if descriptor.exists():
+                with suppress(OSError, HTTPException, AssertionError):
+                    current = json.loads(descriptor.read_text(encoding="utf-8"))
+                    client, headers = session(current)
+                    with closing(client):
+                        request(client, "POST", "/api/shutdown", headers=headers, body={"confirmed": True})
             deadline = time.monotonic() + 8
             while descriptor.exists() and time.monotonic() < deadline:
                 page.wait_for_timeout(100)
             assert not descriptor.exists(), "Dashboard did not release its instance state"
+            if current:
+                exited_process(current["pid"])
             if saved_monitor:
                 offline = browser.new_page()
                 if sys.platform == "win32":
@@ -352,7 +359,7 @@ if __name__ == "__main__":
     output.mkdir(parents=True, exist_ok=True)
     HttpsTests.setUpClass()
     try:
-        with TemporaryDirectory(prefix="NetLab-browser-") as directory:
+        with TemporaryDirectory(prefix="NetLab-browser-", ignore_cleanup_errors=True) as directory:
             run_checks(output, Path(directory), HttpsTests)
     finally:
         HttpsTests.doClassCleanups()
