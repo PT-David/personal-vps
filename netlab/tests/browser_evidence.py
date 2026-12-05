@@ -172,9 +172,10 @@ def monitor_interactions(page, store, output):
     expect(zoom).to_be_enabled()
 
     raw = page.locator("#passive-samples")
-    summary = raw.locator("summary")
+    summary = raw.locator(":scope > summary")
+    samples = raw.get_by_role("table").filter(has=page.get_by_role("columnheader", name="报表接口", exact=True))
     summary.click()
-    expect(raw.locator("table")).to_be_visible(timeout=10000)
+    expect(samples).to_be_visible(timeout=10000)
     summary.evaluate("(node) => window.monitorTestFocus = node")
     summary.focus()
     page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
@@ -186,7 +187,7 @@ def monitor_interactions(page, store, output):
     assert abs(page.evaluate("scrollY") - before) <= 2
     assert page.evaluate("window.monitorTestFocus === document.activeElement")
     expect(raw).to_have_attribute("open", "")
-    expect(raw.locator("table")).to_be_visible()
+    expect(samples).to_be_visible()
     expect(clear).to_be_enabled()
     expect(page.get_by_role("button", name="关闭固定点", exact=True)).to_be_enabled()
 
@@ -298,6 +299,7 @@ def run_checks(output, folder, fixture):
             positions = [float(graph.locator(f'[data-run="{identifier}"] circle').first.get_attribute("cx")) for identifier in timeline[:3]]
             assert positions[2] - positions[1] > 3 * (positions[1] - positions[0])
             expect(graph.locator(f'[data-run="{timeline[-1]}"] path')).to_have_attribute("stroke", "#a51d2b")
+            graph.scroll_into_view_if_needed()
             page.screenshot(path=output / "11-history-time-axis.png")
             focus_range = page.get_by_role("button", name="聚焦常见范围").first
             focus_range.click()
