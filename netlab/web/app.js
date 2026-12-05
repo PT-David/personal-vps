@@ -1502,10 +1502,17 @@ function trend(label, unit, records, getter) {
       shape("text", {x: left - 8, y: y(value) + 4, "text-anchor": "end"}, num(value)),
     ]);
     const timeTicks = axes.timeTicks(first, last, 4);
+    const from = new Date(first), to = new Date(last);
+    const tickStyle = from.toDateString() === to.toDateString()
+      ? new Intl.DateTimeFormat("zh-CN", {hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+        ...(last - first < 60000 ? {second: "2-digit"} : {})})
+      : from.getFullYear() !== to.getFullYear()
+        ? new Intl.DateTimeFormat("zh-CN", {year: "numeric", month: "numeric", day: "numeric"})
+        : last - first < 86400000 ? dateStyle : shortDateStyle;
     const times = timeTicks.flatMap((time, index) => [
       shape("line", {x1: x(time), x2: x(time), y1: top, y2: 142, stroke: "#d5e1e4"}),
-      shape("text", {x: x(time), y: 160, "text-anchor": index === 0 ? "start" : index === timeTicks.length - 1 ? "end" : "middle"},
-        date(new Date(time).toISOString(), true)),
+      shape("text", {x: x(time), y: 160, "data-time-tick": "", "text-anchor": index === 0 ? "start" : index === timeTicks.length - 1 ? "end" : "middle"},
+        tickStyle.format(time)),
     ]);
     const marks = visible.map((sample) => {
       const bx = x(sample.time);

@@ -298,6 +298,8 @@ def run_checks(output, folder, fixture):
             expect(peak).to_have_attribute("data-value", "50000")
             positions = [float(graph.locator(f'[data-run="{identifier}"] circle').first.get_attribute("cx")) for identifier in timeline[:3]]
             assert positions[2] - positions[1] > 3 * (positions[1] - positions[0])
+            ticks = graph.locator("[data-time-tick]").all_text_contents()
+            assert len(set(ticks)) == len(ticks) >= 2 and all(":" in tick for tick in ticks), ticks
             expect(graph.locator(f'[data-run="{timeline[-1]}"] path')).to_have_attribute("stroke", "#a51d2b")
             graph.scroll_into_view_if_needed()
             page.screenshot(path=output / "11-history-time-axis.png")

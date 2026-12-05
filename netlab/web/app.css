@@ -195,7 +195,7 @@ form.stack > .actions, .card > .actions:last-child { margin-top: 4px; }
 .trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .trend figcaption { margin-bottom: 4px; font-weight: 690; }
 .history-chart-plot { position: relative; }
-.history-chart-plot svg { display: block; width: 100%; height: auto; overflow: visible; }
+.history-chart-plot svg { display: block; width: 100%; height: auto; overflow: visible; stroke: none; }
 .history-chart-plot svg text { fill: #344e56; font-size: 13px; }
 .history-chart-plot svg [role="button"] { cursor: pointer; outline: none; }
 .history-chart-focus { opacity: 0; }
