@@ -20,7 +20,6 @@ from package_windows import build
 from local_lock import Busy, FileLease
 from storage import Store
 from test_quick import HttpsTests
-from test_service_lifecycle import request, session
 
 
 def browser_binary():
@@ -68,6 +67,8 @@ def exited_process(pid):
 
 
 def run_checks(output, folder, fixture):
+    from test_service_lifecycle import request, session
+
     archive, _ = build(folder)
     root = folder / "便携 测试目录"
     with ZipFile(archive) as data:

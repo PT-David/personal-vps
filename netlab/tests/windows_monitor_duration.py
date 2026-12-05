@@ -26,10 +26,11 @@ def verify(folder, fixture):
     launch_package(root, fixture.certificate)
     descriptor = root / "data/local-dashboard.json"
     instance = json.loads(descriptor.read_text(encoding="utf-8"))
-    client, headers = session(instance)
     try:
-        status, _, body = request(client, "POST", "/api/monitor/start", headers=headers,
-                                  body={"duration": 300, "ingress": "http_connect", "confirmed": True})
+        client, headers = session(instance)
+        with closing(client):
+            status, _, body = request(client, "POST", "/api/monitor/start", headers=headers,
+                                      body={"duration": 300, "ingress": "http_connect", "confirmed": True})
         assert status == 202, body
         identifier = body["session"]["id"]
         started = time.monotonic()
@@ -47,26 +48,27 @@ def verify(folder, fixture):
         assert summary["used"] == 10 * 16_384 and summary["valid_windows"] >= 90, summary
         assert report["status"] == "ready", report
         output = root / report["path"]
+        print(f"Five-minute package monitoring: {elapsed:.2f}s, 10/10 HTTP CONNECT, "
+              f"{summary['used']} B, {summary['valid_windows']} native counter windows", flush=True)
     finally:
-        try:
-            request(client, "POST", "/api/shutdown", headers=headers, body={"confirmed": True})
-        finally:
-            client.close()
-            for _ in range(100):
-                if not descriptor.exists():
-                    break
-                time.sleep(.05)
+        client, headers = session(instance)
+        with closing(client):
+            status, _, body = request(client, "POST", "/api/shutdown", headers=headers, body={"confirmed": True})
+            assert status == 200, body
+        for _ in range(100):
+            if not descriptor.exists():
+                break
+            time.sleep(.05)
     assert not descriptor.exists()
     exited_process(instance["pid"])
     assert "完整会话报告" in output.read_text(encoding="utf-8")
-    print(f"Five-minute package monitoring: {elapsed:.2f}s, 10/10 HTTP CONNECT, "
-          f"{summary['used']} B, {summary['valid_windows']} native counter windows, offline file survived exit")
+    print("Offline monitor file survived process exit")
 
 
 if __name__ == "__main__":
     HttpsTests.setUpClass()
     try:
-        with TemporaryDirectory(prefix="NetLab duration ") as directory:
+        with TemporaryDirectory(prefix="NetLab duration ", ignore_cleanup_errors=True) as directory:
             verify(Path(directory), HttpsTests)
     finally:
         HttpsTests.doClassCleanups()
