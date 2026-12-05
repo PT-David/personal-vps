@@ -7,6 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <title>概览（NetLab）</title>
   <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/monitor_charts.js"></script>
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
@@ -29,11 +30,15 @@
   </aside>
   <div class="workspace">
     <header class="topbar">
-      <div class="top-context" id="context"></div>
-      <div class="actions top-actions">
-        <button type="button" class="button" id="switch-line" disabled>切换线路</button>
-        <button type="button" class="button primary" id="quick-start" disabled><span aria-hidden="true">▷</span> 立即快测</button>
+      <div class="top-row">
+        <div class="top-context" id="context"></div>
+        <div class="actions top-actions">
+          <button type="button" class="button" id="switch-line" aria-controls="conditions-editor" aria-expanded="false" disabled>调整检测条件</button>
+          <button type="button" class="button" id="restore-condition" hidden>恢复常用</button>
+          <button type="button" class="button primary" id="quick-start" disabled><span aria-hidden="true">▷</span> 立即快测</button>
+        </div>
       </div>
+      <section class="conditions-editor" id="conditions-editor" aria-label="调整检测条件" hidden></section>
     </header>
     <main id="main" tabindex="-1">
       <div id="sample-label" class="sample-label" hidden>合成示例，仅用于界面验证</div>

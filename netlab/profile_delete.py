@@ -43,8 +43,8 @@ def remove_profile(store, profile_id, expected, *, permanent=False):
             if any(status == "running" and started >= interrupted_cutoff()
                    for _, _, status, started in expected[1]):
                 raise ValueError("这个档案仍在使用，结束快测后再删除。")
-        conn.execute("DELETE FROM app_state WHERE (key='selected_profile' AND value=?) OR key=?",
-                     (profile_id, "favorite:" + profile_id))
+        conn.execute("DELETE FROM app_state WHERE (key='selected_profile' AND value=?) OR key IN (?,?)",
+                     (profile_id, "favorite:" + profile_id, "common_ingress:" + profile_id))
         conn.execute("DELETE FROM profiles WHERE id=?", (profile_id,))
         if permanent:
             for run_id, *_ in expected[1]:
@@ -82,15 +82,18 @@ def clean_reports(store):
     return remaining
 
 
-def compact_database(store):
+def compact_database(store, *, details=False):
     with closing(store.connect()) as conn:
+        conn.execute("PRAGMA busy_timeout = 1000")
         before = store.db.stat().st_size
         if shutil.disk_usage(store.db.parent).free < 2 * before:
             raise ValueError("剩余空间不足，未整理数据库。")
         validate_database(conn)
         conn.execute("VACUUM")
         validate_database(conn)
-    return max(0, before - store.db.stat().st_size)
+    after = store.db.stat().st_size
+    released = max(0, before - after)
+    return {"before_bytes": before, "after_bytes": after, "bytes": released} if details else released
 
 
 def delete_screen(store, ui, profile):

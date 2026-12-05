@@ -124,6 +124,13 @@ jobs:
           name: netlab-windows-browser
           path: ${{ runner.temp }}/netlab-browser
           if-no-files-found: ignore
+      - name: Run the five-minute preset from the unpacked Windows package
+        if: matrix.python == '3.13'
+        shell: pwsh
+        run: |
+          $env:PATH += ";$env:ProgramFiles\Git\usr\bin"
+          python netlab/tests/windows_monitor_duration.py
+          exit $LASTEXITCODE
 
   windows-idle:
     runs-on: windows-2025

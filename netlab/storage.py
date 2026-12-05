@@ -11,7 +11,7 @@ from uuid import uuid4
 from backup import create_backup, copy_database, report_path, validate_database
 from probes import utc_now
 from profiles import normalize_settings
-from run_context import TUN, ingress_mode, parameter_id
+from run_context import INGRESS_PREFERENCES, TUN, ingress_mode, parameter_id, recorded_ingress, replay_environment, replay_profile
 
 
 VERSION = 4
@@ -199,6 +199,14 @@ class Store:
             ).fetchone()
             return profile_row(row) if row else None
 
+    def profile(self, profile_id, *, active_only=False):
+        with closing(self.connect()) as conn:
+            row = conn.execute("SELECT c.id, c.profile_id, c.settings, p.active, f.key IS NOT NULL AS favorite "
+                               "FROM profiles p JOIN config_versions c ON c.id=p.current_revision "
+                               "LEFT JOIN app_state f ON f.key='favorite:' || p.id "
+                               "WHERE p.id=? AND (?=0 OR p.active=1)", (profile_id, int(active_only))).fetchone()
+            return profile_row(row) if row else None
+
     def select_profile(self, profile):
         with closing(self.connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -250,14 +258,39 @@ class Store:
             raise ValueError("TUN 声明无效。")
         environment = {**environment, "source": "用户声明", "updated_utc": utc_now()}
         with closing(self.connect()) as conn, conn:
-            conn.execute("INSERT INTO app_state VALUES ('current_environment', ?) "
-                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                         (json.dumps(environment, ensure_ascii=False),))
+            self._save_environment(conn, environment)
+        return environment
+
+    @staticmethod
+    def _save_environment(conn, environment):
+        conn.execute("INSERT INTO app_state VALUES ('current_environment', ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (json.dumps(environment, ensure_ascii=False),))
+
+    def condition_ingresses(self):
+        with closing(self.connect()) as conn:
+            return {key.removeprefix("common_ingress:"): value for key, value in conn.execute(
+                "SELECT key, value FROM app_state WHERE key GLOB 'common_ingress:*'") if value in INGRESS_PREFERENCES}
+
+    def save_conditions(self, profile, ingress, environment):
+        if ingress not in INGRESS_PREFERENCES or environment.get("tun") not in TUN:
+            raise ValueError("检测方式或 TUN 声明无效。")
+        environment = {**environment, "source": "用户声明", "updated_utc": utc_now()}
+        with closing(self.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT 1 FROM profiles WHERE id=? AND current_revision=? AND active=1",
+                                (profile["id"], profile["revision"])).fetchone():
+                raise ValueError("档案已变化或已停用，请重新选择。")
+            self._select(conn, profile["id"])
+            conn.execute("INSERT INTO app_state VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                         ("common_ingress:" + profile["id"], ingress))
+            self._save_environment(conn, environment)
         return environment
 
     def networks(self):
         with closing(self.connect()) as conn:
-            rows = conn.execute("SELECT details FROM runs ORDER BY start_utc DESC")
+            rows = conn.execute("SELECT details, start_utc AS started FROM runs UNION ALL "
+                                "SELECT context, started_utc FROM monitor_sessions ORDER BY started DESC")
             networks = {}
             for row in rows:
                 environment = json.loads(row["details"]).get("environment") or {}
@@ -279,18 +312,60 @@ class Store:
                 return True
         return False
 
-    def begin_run(self, revision, *, environment=None, variant=None, ingress="socks5"):
+    def repeat_reason(self, run):
+        if run["status"] == "running":
+            return "run_in_progress"
+        port = run["settings"].get("port")
+        if run["mode"] != "quick" or type(port) is not int or not 1 <= port <= 65535:
+            return "snapshot_unavailable"
+        profile = self.profile(run["profile_id"])
+        if not profile:
+            return "profile_missing"
+        if not profile["active"]:
+            return "profile_archived"
+        return None
+
+    def prepare_repeat(self, identifier):
+        if not isinstance(identifier, str) or not identifier or len(identifier) > 160:
+            raise ValueError("历史运行标识无效。")
+        run = self.details(identifier)
+        if run is None:
+            raise LookupError("找不到这次历史运行。")
+        reason = self.repeat_reason(run)
+        if reason:
+            raise ValueError({"run_in_progress": "历史运行尚未结束。", "snapshot_unavailable": "历史快照不完整。",
+                              "profile_missing": "历史运行的档案已移除。", "profile_archived": "历史运行的档案已归档。"}[reason])
+        return replay_profile(run), replay_environment(run)
+
+    def begin_run(self, revision, *, environment=None, variant=None, ingress="socks5", repeat_run_id=None,
+                  accepted_profile_id=None):
         run_id = uuid4().hex
         start = utc_now()
         with closing(self.connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            active = conn.execute(
-                "SELECT p.id, c.settings FROM profiles p JOIN config_versions c ON c.id=p.current_revision "
-                "WHERE c.id=? AND p.active=1", (revision,)).fetchone()
-            if not active:
-                raise ValueError("档案已停用或已修改，请重新选择后快测。")
-            settings = normalize_settings(json.loads(active["settings"]))
             details = {}
+            if repeat_run_id is not None:
+                row = conn.execute(RUN_COLUMNS + " JOIN profiles p ON p.id=c.profile_id "
+                                   "WHERE r.id=? AND r.revision=? AND r.mode='quick' AND p.active=1 "
+                                   "AND (r.status<>'running' OR r.start_utc<?)",
+                                   (repeat_run_id, revision, interrupted_cutoff())).fetchone()
+                if not row or variant:
+                    raise ValueError("历史快照已不可复测，请重新查看这次运行。")
+                source = run_row(row)
+                settings = source["settings"]
+                environment = replay_environment(source)
+                ingress = recorded_ingress(source["details"])
+                details["repeat_run_id"] = repeat_run_id
+                if source["details"].get("temporary_variant"):
+                    details["temporary_variant"] = True
+            else:
+                active = conn.execute(
+                    "SELECT p.id, c.settings FROM profiles p JOIN config_versions c ON c.profile_id=p.id "
+                    "WHERE c.id=? AND p.active=1 AND ((? IS NULL AND c.id=p.current_revision) OR p.id=?)",
+                    (revision, accepted_profile_id, accepted_profile_id)).fetchone()
+                if not active:
+                    raise ValueError("档案已停用或已修改，请重新选择后快测。")
+                settings = normalize_settings(json.loads(active["settings"]))
             if variant:
                 settings = normalize_settings(variant["settings"])
                 revision = variant["revision"]

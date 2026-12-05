@@ -9,12 +9,12 @@ from environment_ui import edit_environment, environment_fields
 from history import display_bytes, display_number, download_sample, local_stamp
 from preferences import read_preferences
 from profile_delete import clean_reports, compact_database, delete_screen
-from profile_ui import choose_profile, edit_profile, new_profile, prepare_variant
+from profile_ui import FIELDS, choose_profile, edit_profile, new_profile, prepare_variant
 from profiles import protocol_label
 from quick_summary import quick_summary
 from report import status_text
 from storage import import_alpha1
-from run_context import ingress_label, resolve_ingress
+from run_context import current_ingress, ingress_label, resolve_ingress, tun_label
 from terminal import Back
 
 
@@ -36,7 +36,7 @@ def main_menu(store, ui, notice):
     ui.screen("主菜单", notice=notice)
     if selected is not None:
         default = read_preferences(store)["quick"]["ingress"]
-        selected = {**selected, "run_ingress": resolve_ingress(selected["settings"], default=default)}
+        selected = {**selected, "run_ingress": current_ingress(store, selected, default)}
     context(ui, selected, store.environment())
     if selected:
         recent = store.history({"profile": selected["id"]}, limit=1)
@@ -239,10 +239,39 @@ def result_details(ui, result, summary):
             page += 1 if choice == "n" else -1
 
 
+def repeat_menu(store, ui, previous, previous_environment):
+    current = store.latest_profile()
+    current_environment = store.environment()
+    ui.screen("再测一次", "请在代理客户端确认实际线路、入口及 TUN。")
+    if current:
+        default = read_preferences(store)["quick"]["ingress"]
+        method = current_ingress(store, current, default)
+        fields = [("线路", previous["settings"]["name"], current["settings"]["name"]),
+                  ("检测方式", ingress_label(previous["run_ingress"]), ingress_label(method)),
+                  ("接入网络", previous_environment.get("network_name"), current_environment.get("network_name")),
+                  ("TUN", tun_label(previous_environment.get("tun")), tun_label(current_environment.get("tun")))]
+        fields.extend((FIELDS[key][0], previous["settings"].get(key), current["settings"].get(key))
+                      for key in ("protocol", "port", "transport", "hy2_up_mbps", "hy2_down_mbps", "hy2_congestion",
+                                  "transport_tag", "entry", "entry_port", "entry_allowed"))
+        differences = [(label, f"上次 {old if old is not None else '未知'} → 当前 {new if new is not None else '未知'}")
+                       for label, old, new in fields if old != new]
+        if previous["id"] != current["id"] and previous["settings"]["name"] == current["settings"]["name"]:
+            differences.insert(0, ("线路", "当前为另一条同名线路。"))
+        if differences:
+            ui.fields(differences)
+        elif previous["revision"] != current["revision"]:
+            ui.write("当前档案版本已变化。可按上次快照复测。", indent=2)
+    choices = {"1": "确认已恢复上次条件，按上次复测"}
+    if current:
+        choices.update({"2": "确认当前条件，开始新快测", "e": "临时覆写当前接入环境"})
+    return ui.menu({**choices, "0": "返回结果"}), current
+
+
 def run_session(store, ui, profile, run, open_path, extra=None, history_extra=None, environment=None, *, ingress=None):
     while True:
         default = read_preferences(store)["quick"]["ingress"]
-        actual_ingress = resolve_ingress(profile["settings"], ingress, default)
+        requested = profile.get("run_ingress") if profile.get("repeat_run_id") else ingress
+        actual_ingress = current_ingress(store, profile, default, requested)
         profile = {**profile, "run_ingress": actual_ingress}
         selected_environment = store.environment() if environment is None else environment
         ui.screen("正在快测", datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"))
@@ -263,19 +292,31 @@ def run_session(store, ui, profile, run, open_path, extra=None, history_extra=No
             if action == "1":
                 notice = open_report(result.report, open_path)
             elif action == "2":
-                ui.screen("再测一次", "将使用当前接入环境生成一条新运行记录。")
-                choice = ui.menu({"1": "开始新快测", "e": "覆写本次环境", "0": "返回结果"})
+                choice, current = repeat_menu(store, ui, profile, selected_environment)
                 if choice == "1":
+                    try:
+                        if result.run_id and store.details(result.run_id):
+                            profile, environment = store.prepare_repeat(result.run_id)
+                        else:
+                            ingress, environment = actual_ingress, selected_environment
+                    except (ValueError, LookupError) as error:
+                        notice = str(error)
+                        continue
+                    break
+                if choice == "2":
+                    profile, ingress = current, None
                     break
                 if choice == "e":
                     try:
                         environment = edit_environment(store, ui, once=True)
+                        profile, ingress = current, None
                         break
                     except Back:
                         continue
             elif action == "3":
                 try:
                     profile = select_line(store, ui)
+                    ingress = None
                     break
                 except Back:
                     notice = "已返回，本次不会追加测量。"

@@ -40,7 +40,7 @@ from probes import (LINE_BUDGET, QUICK_DOWNLOAD, QUICK_LIGHT, ProcessGroup, curl
 from profiles import TRANSPORTS, entry_checks, protocol_label
 from preferences import read_preferences
 from profile_ui import new_profile
-from run_context import parameter_id, tun_label, INGRESS, ingress_label, ingress_mode, resolve_ingress
+from run_context import current_ingress, parameter_id, tun_label, INGRESS, ingress_label, ingress_mode
 from report import number, reason_text, scope_text, status_text, summary_text, target_text, write_report
 from session_ui import main_menu, manage_profiles, run_session, select_line, tools_menu
 from storage import Store
@@ -115,7 +115,7 @@ def run_quick(store, profile, show, *, concise=False, environment=None, cancel=N
 def _run_quick(store, profile, show, wall_start, *, concise=False, environment=None, cancel=None):
     stop_probes = wall_start + 41
     settings = profile["settings"]
-    ingress = resolve_ingress(settings, profile.get("run_ingress"), read_preferences(store)["quick"]["ingress"])
+    ingress = current_ingress(store, profile, read_preferences(store)["quick"]["ingress"], profile.get("run_ingress"))
     environment = store.environment() if environment is None else environment
     variant = {**profile, "revision": uuid4().hex} if profile.get("template_revision") else None
     if variant:
@@ -130,7 +130,9 @@ def _run_quick(store, profile, show, wall_start, *, concise=False, environment=N
     show("应用载荷预算  10 MB")
     try:
         run_id, started = store.begin_run(profile.get("template_revision", profile["revision"]),
-                                          environment=environment, variant=variant, ingress=ingress)
+                                          environment=environment, variant=variant, ingress=ingress,
+                                          repeat_run_id=profile.get("repeat_run_id"),
+                                          accepted_profile_id=profile.get("accepted_profile_id"))
     except (OSError, ValueError, sqlite3.Error) as error:
         show(f"无法开始快测。{error}")
         return QuickResult(None, "failed", None, {}, [], str(error))

@@ -21,7 +21,9 @@ from profile_delete import compact_database, deletion_plan, remove_profile
 from profile_service import EDITABLE, apply_fields, change_vps, choices_for, fresh_settings, node_snapshot
 from profiles import PROTOCOLS
 from quick_summary import quick_summary
-from run_context import INGRESS, TUN, effective_environment, parameter_id, recorded_ingress, resolve_ingress
+from run_context import (INGRESS, INGRESS_PREFERENCES, TUN, common_ingress, condition_token, current_ingress,
+                         effective_environment, parameter_id, recorded_ingress, replay_environment, replay_profile,
+                         resolve_ingress)
 from share_export import export_run
 
 
@@ -34,8 +36,11 @@ def make_environment(store, raw, *, once=False):
     if not isinstance(raw, dict) or raw.keys() - {"network_name", "tun"}:
         raise ValueError("接入环境格式无效。")
     name = raw.get("network_name", "")
+    if name is None:
+        name = ""
     tun = raw.get("tun", "unknown")
-    if not isinstance(name, str) or len(name) > 100 or any(ord(char) < 32 for char in name) or tun not in TUN:
+    if (not isinstance(name, str) or len(name) > 100 or any(ord(char) < 32 for char in name)
+            or not isinstance(tun, str) or tun not in TUN):
         raise ValueError("接入网络或 TUN 声明无效。")
     name = name.strip()
     known = next((key for key, label in store.networks().items() if label.casefold() == name.casefold()), None)
@@ -68,6 +73,12 @@ def public_profile(profile):
             "parameter_id": parameter_id(profile["settings"]), "device_id": profile["settings"].get("device_id")}
 
 
+def condition_snapshot(profile, environment, ingress):
+    public = public_profile(profile)
+    return {"profile_id": profile["id"], "revision": profile["revision"], "ingress": ingress,
+            "environment": environment, "settings": public["settings"], "parameter_id": public["parameter_id"]}
+
+
 def public_sample(sample):
     keys = ("target", "status", "sample_id", "utc", "http", "error", "socks_handshake", "expected_bytes",
             "actual_bytes", "ttfb_s", "total_s", "wall_s", "rtt_ms", "mbps", "icmp_code", "method",
@@ -97,12 +108,14 @@ class Jobs:
         with self.guard:
             return dict(self.current) if self.current else None
 
-    def start(self, kind, task):
+    def start(self, kind, task, *, conditions=None):
         with self.guard:
             if self.worker and self.worker.is_alive():
                 raise Busy("本地已有一个任务正在运行。")
             job_id = uuid4().hex
             self.current = {"id": job_id, "kind": kind, "status": "running", "stage": "正在准备", "run_id": None}
+            if conditions is not None:
+                self.current["conditions"] = conditions
             self.cancel = Event()
 
             def progress(message):
@@ -161,11 +174,15 @@ class Services:
 
     def start_monitor(self, data):
         require_flag(data, "confirmed", "请确认本次目标、时间、间隔和流量预算。")
-        profile = self.profile(None, require_active=True)
+        if {"settings", "repeat_run_id"} & data.keys():
+            raise ValueError("监测请选择常用或临时检测条件。")
+        selected = self.store.latest_profile()
+        common_environment = self.store.environment()
+        profile, environment = self.prepare_conditions(data)
         preferences = read_preferences(self.store)
-        ingress = resolve_ingress(profile["settings"], data.get("ingress"), preferences["quick"]["ingress"])
-        options = monitor_defaults(preferences, {**data, "ingress": ingress})
-        return self.monitor.start(profile, self.store.environment(), options)
+        options = monitor_defaults(preferences, {**data, "ingress": profile["run_ingress"]})
+        reference = {"selected_profile_id": selected["id"] if selected else None, "environment": common_environment}
+        return self.monitor.start({**profile, "condition_reference": reference}, environment, options)
 
     def open_data_folder(self, area):
         if area not in ("root", "backups") or os.name != "nt":
@@ -179,8 +196,9 @@ class Services:
         if identifier is None:
             profile = self.store.latest_profile()
         else:
-            profile = next((item for item in self.store.profiles(active_only=require_active)
-                            if item["id"] == identifier), None)
+            if not isinstance(identifier, str) or len(identifier) > 160:
+                raise ValueError("档案标识无效。")
+            profile = self.store.profile(identifier, active_only=require_active)
         if profile is None:
             raise ValueError("请先选择启用的档案。" if require_active else "档案不存在。")
         return profile
@@ -214,11 +232,60 @@ class Services:
                                         select=operation == "create")
         return public_profile(saved)
 
-    def prepare_quick(self, payload):
+    def conditions(self, selected, environment, profiles, default):
+        preferences = self.store.condition_ingresses()
+        methods = {profile["id"]: common_ingress(profile["settings"], preferences.get(profile["id"]), default)
+                   for profile in profiles}
+        common = None
+        if selected:
+            method = common_ingress(selected["settings"], preferences.get(selected["id"]), default)
+            common = {**condition_snapshot(selected, environment, method["ingress"]), **method,
+                      "token": condition_token(selected, method["ingress"], environment)}
+        return {"default_ingress": default, "common": common, "profiles": methods}
+
+    def save_conditions(self, payload):
+        require_flag(payload, "confirmed", "请在代理客户端确认实际线路、入口与 TUN 后保存常用条件。")
+        if not payload.get("profile_id"):
+            raise ValueError("请选择要设为常用的线路。")
+        profile = self.profile(payload["profile_id"], require_active=True)
+        if payload.get("expected_revision") != profile["revision"]:
+            raise ValueError("档案已变化，请重新选择。")
+        preference = payload.get("ingress")
+        if not isinstance(preference, str) or preference not in INGRESS_PREFERENCES:
+            raise ValueError("请选择跟随程序默认、SOCKS5 或 HTTP CONNECT。")
+        environment = self.store.save_conditions(profile, preference,
+                                                 make_environment(self.store, payload.get("environment"), once=True))
+        default = read_preferences(self.store)["quick"]["ingress"]
+        return {"conditions": self.conditions(profile, environment, self.store.profiles(), default),
+                "selected_profile_id": profile["id"], "environment": environment}
+
+    def prepare_conditions(self, payload):
         selected = self.store.latest_profile()
         requested = self.profile(payload.get("profile_id"), require_active=True)
-        if not selected or selected["id"] != requested["id"] or payload.get("settings"):
+        expected = payload.get("expected_revision")
+        if expected is not None and expected != requested["revision"]:
+            raise ValueError("档案已变化，请重新预览检测条件。")
+        if (not selected or selected["id"] != requested["id"] or payload.get("settings")
+                or expected is not None and (payload.get("ingress") is not None or payload.get("environment") is not None)):
             require_flag(payload, "confirmed", "请在代理客户端切换线路或应用参数后确认。")
+        environment = (make_environment(self.store, payload["environment"], once=True)
+                       if payload.get("environment") is not None else self.store.environment())
+        default = read_preferences(self.store)["quick"]["ingress"]
+        ingress = current_ingress(self.store, requested, default, payload.get("ingress"))
+        if "condition_token" in payload:
+            token = payload["condition_token"]
+            if ({"profile_id", "expected_revision", "environment", "ingress", "settings"} & payload.keys()
+                    or token != condition_token(requested, ingress, environment)):
+                raise ValueError("常用检测条件已变化，请重新确认。")
+        return {**requested, "run_ingress": ingress}, environment
+
+    def prepare_quick(self, payload):
+        if "repeat_run_id" in payload:
+            if {"profile_id", "expected_revision", "environment", "ingress", "settings", "condition_token"} & payload.keys():
+                raise ValueError("历史复测使用保存快照，请勿混用当前或临时条件。")
+            require_flag(payload, "confirmed", "请在代理客户端恢复上次实际条件后确认复测。")
+            return self.store.prepare_repeat(payload["repeat_run_id"])
+        requested, environment = self.prepare_conditions(payload)
         if payload.get("settings"):
             if payload.get("expected_revision") != requested["revision"]:
                 raise ValueError("档案已变化，请重新预览参数。")
@@ -228,20 +295,19 @@ class Services:
             config = apply_fields(requested["settings"], payload["settings"])
             if config != requested["settings"]:
                 requested = {**requested, "settings": config, "template_revision": requested["revision"]}
-        environment = (make_environment(self.store, payload["environment"], once=True)
-                       if payload.get("environment") is not None else None)
-        default = read_preferences(self.store)["quick"]["ingress"]
-        ingress = resolve_ingress(requested["settings"], payload.get("ingress"), default)
-        return {**requested, "run_ingress": ingress}, environment
+        return {**requested, "accepted_profile_id": requested["id"]}, environment
 
     def start_quick(self, payload):
         profile, environment = self.prepare_quick(payload)
+        source = ("history" if profile.get("repeat_run_id") else "temporary"
+                  if {"profile_id", "ingress", "environment", "settings"} & payload.keys() else "common")
+        conditions = {**condition_snapshot(profile, environment, profile["run_ingress"]), "source": source}
 
         def perform(show, cancel):
             result = self.run(self.store, profile, show, concise=True, environment=environment, cancel=cancel)
             return {"status": result.status, "run_id": result.run_id, "message": result.error}
 
-        return self.jobs.start("quick", perform)
+        return self.jobs.start("quick", perform, conditions=conditions)
 
     def history(self, arguments, *, max_items=30):
         query = {}
@@ -295,24 +361,32 @@ class Services:
         basis["reference_samples"] = [{"start_utc": row["start_utc"], "reason": row["reason"],
                                        "reason_label": REASON[row["reason"]], "included": row["included"]}
                                       for row in reference["reference_samples"]]
+        replay = replay_profile(run)
+        reason = self.store.repeat_reason(run)
+        repeat = {"available": reason is None, "reason": reason,
+                  "snapshot": condition_snapshot(replay, replay_environment(run), replay["run_ingress"])}
         return {"run": self.run_card(run), "samples": [public_sample(row) for row in samples],
                 "reference": basis, "gateway_selection": gateway,
                 "interface_usage": {"status": usage.get("status"), "seconds": usage.get("seconds"), "rows": interfaces},
                 "socks_owners": [pid for pid in details.get("socks_owners", []) if type(pid) is int],
-                "summary": quick_summary(run, details, samples, run["status"], started=run["start_utc"])}
+                "summary": quick_summary(run, details, samples, run["status"], started=run["start_utc"]), "repeat": repeat}
 
     def state(self):
         latest = self.store.latest_profile()
+        profiles = self.store.profiles()
+        preferences = read_preferences(self.store)
+        environment = self.store.environment()
         recent = self.store.history(limit=1)
         low, high = self.store.reference_thresholds() or THRESHOLDS
-        return {"version": self.version, "profiles": [public_profile(item) for item in self.store.profiles()],
-                "selected_profile_id": latest["id"] if latest else None, "environment": self.store.environment(),
+        return {"version": self.version, "profiles": [public_profile(item) for item in profiles],
+                "selected_profile_id": latest["id"] if latest else None, "environment": environment,
+                "conditions": self.conditions(latest, environment, profiles, preferences["quick"]["ingress"]),
                 "networks": self.store.networks(), "job": self.jobs.view(),
                 "latest_run": self.run_card(recent[0]) if recent else None,
                 "fields": fields_catalog(), "ingress_options": INGRESS, "thresholds": {"severe": low, "degraded": high},
                 "protocols": {key: protocol.name for key, protocol in PROTOCOLS.items()},
                 "transports": {key: list(protocol.transports) for key, protocol in PROTOCOLS.items()},
-                "preferences": read_preferences(self.store), "runtime": self.runtime_state(),
+                "preferences": preferences, "runtime": self.runtime_state(),
                 "storage": {"root": str(self.store.root), "database_bytes": self.store.db.stat().st_size,
                             "can_open": os.name == "nt", "has_backups": (self.store.root / "backups").is_dir()},
                 "monitor_available": True}
@@ -361,5 +435,8 @@ class Services:
         return self.jobs.start("self-check", perform)
 
     def compact(self):
-        with FileLease(self.store.root, "active-probe"):
-            return compact_database(self.store)
+        with (FileLease(self.store.root, "quick"), FileLease(self.store.root, "active-probe"),
+              self.monitor.gate):
+            if self.active_monitor() or self.active_job():
+                raise Busy("请等监测、快测或本地任务结束后再整理。")
+            return compact_database(self.store, details=True)

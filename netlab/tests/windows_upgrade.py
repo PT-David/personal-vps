@@ -88,7 +88,9 @@ def run(legacy_zip, root, hotfix_zip):
                 wait_for(lambda: listener_closed(old["port"]))
                 blocked = start(root, python_command)
                 output = "".join(blocked.stdout.split())
-                assert blocked.returncode == 1 and "上一实例仍占用本地管理锁" in output and "完全退出原浏览器" in output, blocked.stdout
+                assert blocked.returncode == 1 and "上一实例仍占用本地管理锁" in output, blocked.stdout
+                assert "无法核实当前持锁进程" in output and "".join(str(root.resolve()).split()) in output, blocked.stdout
+                assert "完全退出原浏览器" not in output, blocked.stdout
                 assert legacy.poll() is None, "The old socket must keep the legacy process alive"
             assert legacy.wait(timeout=5) == 0
         finally:

@@ -24,7 +24,7 @@ def report_name(value):
         raise ValueError("报告路径格式无效。")
     path = PurePosixPath(value)
     reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
-    if (path.parts[:2] != ("reports", "quick") or path.suffix.lower() != ".html"
+    if (path.parts[:2] not in {("reports", "quick"), ("reports", "monitor")} or path.suffix.lower() != ".html"
             or path.as_posix() != value or any(part in {".", ".."} or part.endswith((" ", "."))
                 or part.split(".")[0].upper() in reserved
                 or (len(part.split(".")[0]) == 4 and part[:3].upper() in {"COM", "LPT"}
@@ -59,7 +59,13 @@ def validate_database(conn, expected=None):
 
 
 def referenced_reports(conn):
-    return {report_name(row[0]) for row in conn.execute("SELECT DISTINCT report FROM runs WHERE report IS NOT NULL")}
+    names = {report_name(row[0]) for row in conn.execute("SELECT DISTINCT report FROM runs WHERE report IS NOT NULL")}
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state'").fetchone():
+        for (value,) in conn.execute("SELECT value FROM app_state WHERE key GLOB 'monitor_report:*'"):
+            item = json.loads(value)
+            if item.get("status") == "ready":
+                names.add(report_name(item["path"]))
+    return names
 
 
 def fingerprint(path):

@@ -1,9 +1,11 @@
 """Local dashboard transport. All network tests remain in the existing probe engine."""
+from contextlib import closing
 from functools import wraps
 from hmac import compare_digest, digest
 import json
 import os
 from pathlib import Path
+import re
 from secrets import token_hex, token_urlsafe
 import sqlite3
 import subprocess
@@ -22,21 +24,25 @@ from waitress.wasyncore import close_all
 from werkzeug.exceptions import HTTPException
 
 from app_service import Services, make_environment, require_flag
-from backup import create_backup
+from backup import create_backup, report_path
+from data_usage import data_usage
 from local_lock import Busy, FileLease
-from monitor import render_report
+from monitor_archive import ensure_monitor_report, monitor_report_state
+from monitor_report import chart_digest, chart_source, monitor_report_policy, render_report
 from diagnostics import THRESHOLDS
 from preferences import read_preferences, save_preferences
+from service_activity import SHUTDOWN_SECONDS
 from version import VERSION
 
 
 COOKIE = "netlab_session"
 SCRIPT = Path(__file__).with_name("netlab.py")
 WEB = Path(__file__).with_name("web")
-ALLOWED_ASSETS = {"app.css", "app.js"}
+ALLOWED_ASSETS = {"app.css", "app.js", "monitor_charts.js"}
+STARTUP_SECONDS = 6
 
 
-def make_app(services, server_state, shutdown):
+def make_app(services, server_state, shutdown, *, wake_idle=lambda: None):
     app = Flask(__name__, static_folder=None, template_folder=WEB)
     app.config.update(MAX_CONTENT_LENGTH=24_576)
     key = server_state["key"]
@@ -48,6 +54,8 @@ def make_app(services, server_state, shutdown):
     exports = {}
     guard = Lock()
     traffic = {"read": (20.0, time.monotonic()), "write": (14.0, time.monotonic())}
+    runtime_settings = Lock()
+    services.activity.configure_idle(read_preferences(services.store)["runtime"]["idle_minutes"])
 
     def before_limit(mode, capacity, refill):
         now = time.monotonic()
@@ -90,6 +98,7 @@ def make_app(services, server_state, shutdown):
 
     @app.after_request
     def response_headers(response):
+        content_policy = response.headers.get("Content-Security-Policy")
         response.headers.update({
             "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
@@ -97,7 +106,9 @@ def make_app(services, server_state, shutdown):
                                        "img-src 'self'; connect-src 'self'; form-action 'none'; "
                                        "base-uri 'none'; frame-ancestors 'none'",
         })
-        if request.path.endswith("/report"):
+        if content_policy:
+            response.headers["Content-Security-Policy"] = content_policy
+        elif request.path.endswith("/report"):
             response.headers["Content-Security-Policy"] = (
                 "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
             )
@@ -109,8 +120,10 @@ def make_app(services, server_state, shutdown):
             if not (safe_same(request.cookies.get(COOKIE), session) and
                     safe_same(request.headers.get("X-NetLab-CSRF"), csrf)):
                 abort(401, "管理会话未建立。请从 Start.cmd 重新打开。")
+            if request.endpoint in {"close", "shutdown_status"}:
+                return handler(*args, **kwargs)
             interactive = request.endpoint not in {"job", "monitoring", "activity"}
-            with services.activity.request(interactive=interactive):
+            with services.activity.request(interactive=interactive, write=interactive and request.method == "POST"):
                 return handler(*args, **kwargs)
         return check
 
@@ -163,7 +176,9 @@ def make_app(services, server_state, shutdown):
     def health():
         if not safe_same(request.headers.get("X-NetLab-Ready"), key):
             abort(404)
-        return {"ready": services.runtime_state()["status"] != "stopping", "version": services.version}
+        runtime = services.runtime_state()
+        return {"ready": runtime["status"] != "stopping", "version": services.version,
+                "status": runtime["status"], "shutdown": runtime["shutdown"]}
 
     @app.route("/api/session", methods=["GET", "POST"])
     def sign_in():
@@ -184,6 +199,14 @@ def make_app(services, server_state, shutdown):
     @app.get("/api/history")
     @authenticated
     def history():
+        if request.args.get("kind") == "monitor":
+            result = services.monitor.history(profile=request.args.get("profile") or None,
+                                              from_date=request.args.get("from") or None,
+                                              to_date=request.args.get("to") or None,
+                                              offset=int(request.args.get("offset") or 0))
+            for session in result["sessions"]:
+                session.update(monitor_links(session))
+            return result
         return services.history(request.args)
 
     @app.get("/api/runs/<identifier>")
@@ -236,31 +259,50 @@ def make_app(services, server_state, shutdown):
     @app.post("/api/activity")
     @authenticated
     def activity():
-        visible = payload().get("visible")
-        if type(visible) is not bool:
+        item = payload()
+        visible, tab = item.get("visible"), item.get("tab_id")
+        if type(visible) is not bool or not isinstance(tab, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", tab):
             raise ValueError("窗口状态无效。")
-        if visible:
-            services.activity.visible()
+        services.activity.observe_tab(tab, visible)
         return {"runtime": services.runtime_state()}
+
+    def update_preferences(item, *, reset=False):
+        group = item.get("group")
+        updates = {} if reset else item.get("values")
+        field = item.get("field") if reset else None
+        if group != "runtime":
+            return save_preferences(services.store, group, updates, reset=reset, field=field)
+        with runtime_settings:
+            saved = save_preferences(services.store, group, updates, reset=reset, field=field)
+            services.activity.configure_idle(saved["runtime"]["idle_minutes"])
+            wake_idle()
+            return saved
 
     @app.post("/api/preferences")
     @authenticated
     def preferences():
-        item = payload()
-        return {"preferences": save_preferences(services.store, item.get("group"), item.get("values"))}
+        return {"preferences": update_preferences(payload())}
 
     @app.post("/api/preferences/reset")
     @authenticated
     def reset_preferences():
-        item = payload()
-        return {"preferences": save_preferences(services.store, item.get("group"), {}, reset=True,
-                                                 field=item.get("field"))}
+        return {"preferences": update_preferences(payload(), reset=True)}
 
     @app.post("/api/data/open")
     @authenticated
     def open_data():
         services.open_data_folder(payload().get("area"))
         return {"opened": True}
+
+    @app.get("/api/data/usage")
+    @authenticated
+    def usage():
+        return data_usage(services.store)
+
+    @app.post("/api/conditions")
+    @authenticated
+    def save_conditions():
+        return services.save_conditions(payload())
 
     @app.post("/api/jobs/quick")
     @authenticated
@@ -361,7 +403,7 @@ def make_app(services, server_state, shutdown):
     @authenticated
     def compact():
         require_flag(payload(), "confirmed", "请确认整理 SQLite。")
-        return {"bytes": services.compact()}
+        return services.compact()
 
     @app.post("/api/runs/<identifier>/excluded")
     @authenticated
@@ -372,18 +414,49 @@ def make_app(services, server_state, shutdown):
         services.store.set_run_excluded(identifier, data["excluded"])
         return {"excluded": data["excluded"]}
 
+    def monitor_options():
+        return {"minutes": int(request.args.get("minutes", 60)), "event_id": request.args.get("event_id"),
+                "anchor": request.args.get("anchor"), "full": request.args.get("full") == "1",
+                "start_utc": request.args.get("start_utc"), "end_utc": request.args.get("end_utc")}
+
+    def monitor_links(session, *, selected_range=None):
+        identifier = session["id"]
+        report = session.get("report")
+        if report is None:
+            with closing(services.store.connect()) as connection:
+                report = monitor_report_state(connection, identifier, services.store.root)
+        path = f"/api/monitor/{identifier}/report"
+        query = {"view": token_for("monitor", identifier)}
+        complete_url = f"{path}?{urlencode(query)}" if report["status"] == "ready" else None
+        window_url = None
+        download_url = None
+        if selected_range:
+            options = {key: value for key, value in selected_range.items() if value is not None and value is not False}
+            if options.get("full") is True:
+                options["full"] = "1"
+            window_url = f"{path}?{urlencode({**query, **options, 'scope': 'window'})}"
+            download_url = f"{window_url}&download=1"
+        return {"report_state": report["status"], "report_path": report.get("path"),
+                "report_url": complete_url, "window_report_url": window_url, "window_download_url": download_url}
+
     @app.get("/api/monitor")
     @authenticated
     def monitoring():
-        minutes = int(request.args.get("minutes", 60))
-        data = services.monitor.status(request.args.get("session"), minutes, event_id=request.args.get("event_id"))
-        if data["selected"] and data["selected"]["status"] != "running":
-            identifier = data["selected"]["id"]
-            query = {"view": token_for("monitor", identifier), "minutes": minutes}
-            if event_id := (data.get("window") or {}).get("event_id"):
-                query["event_id"] = event_id
-            data["selected"]["report_url"] = f"/api/monitor/{identifier}/report?{urlencode(query)}"
+        options = monitor_options()
+        data = services.monitor.status(request.args.get("session"), **options)
+        if (selected := data["selected"]) is not None:
+            # Freeze a selected live time window before exporting it to avoid a drifting right edge.
+            if (window := data.get("window")) and not options["full"]:
+                options = {**options, "start_utc": window["start_utc"], "end_utc": window["end_utc"],
+                           "event_id": None, "full": False}
+            selected.update(monitor_links(selected, selected_range=options))
         return data
+
+    @app.get("/api/monitor/samples")
+    @authenticated
+    def monitor_samples():
+        return services.monitor.samples(request.args.get("session"), **monitor_options(),
+                                        kind=request.args.get("kind"), offset=int(request.args.get("offset") or 0))
 
     @app.post("/api/monitor/start")
     @authenticated
@@ -435,19 +508,47 @@ def make_app(services, server_state, shutdown):
                                            expected_count=preview["count"])
         return {"removed": removed, "backup": archive.name}
 
+    @app.post("/api/monitor/<identifier>/report")
+    @authenticated
+    def generate_monitor_report(identifier):
+        record = ensure_monitor_report(services.monitor, identifier)
+        return monitor_links({"id": identifier, "report": record})
+
     @app.get("/api/monitor/<identifier>/report")
     def monitor_report(identifier):
         enforce_view("monitor", identifier)
-        data = services.monitor.status(identifier, int(request.args.get("minutes", 60)), event_id=request.args.get("event_id"))
-        return app.response_class(render_report(data), mimetype="text/html")
+        if request.args.get("scope") == "window":
+            selected = services.monitor.status(identifier, **monitor_options())
+            source = chart_source()
+            response = app.response_class(render_report({**selected, "report_kind": "window"}, source=source),
+                                          mimetype="text/html")
+            if request.args.get("download") == "1":
+                response.headers["Content-Disposition"] = 'attachment; filename="NetLab-monitor-window.html"'
+            chart_hash = chart_digest(source)
+        else:
+            with closing(services.store.connect()) as connection:
+                record = monitor_report_state(connection, identifier, services.store.root)
+            if record["status"] != "ready":
+                abort(404, "完整会话报告尚未生成或已移动，请从监测历史重新生成。")
+            response = send_file(report_path(services.store.root, record["path"]), mimetype="text/html")
+            chart_hash = record["chart_digest"]
+        response.headers["Content-Security-Policy"] = monitor_report_policy(chart_hash, sandbox=True)
+        return response
 
     @app.post("/api/shutdown")
     @authenticated
     def close():
         require_flag(payload(), "confirmed", "请确认停止本地服务。")
-        if services.activity.stop():
+        requested = services.activity.stop()
+        runtime = services.runtime_state()
+        if requested:
             Thread(target=shutdown, daemon=True).start()
-        return {"stopping": True}
+        return {"stopping": True, "runtime": runtime}
+
+    @app.get("/api/shutdown")
+    @authenticated
+    def shutdown_status():
+        return {"runtime": services.runtime_state()}
 
     return app
 
@@ -469,31 +570,53 @@ def write_state(path, state):
         temp_path.unlink(missing_ok=True)
 
 
-def dashboard_state(root):
+def descriptor(root):
     try:
         data = json.loads(state_file(root).read_text(encoding="utf-8"))
         if type(data["port"]) is not int or not 1 <= data["port"] <= 65535:
             return None
+        return data
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        return None
+
+
+def dashboard_state(root):
+    data = descriptor(root)
+    if not data:
+        return None
+    try:
         url = f"http://127.0.0.1:{data['port']}/health"
         check = Request(url, headers={"X-NetLab-Ready": data["key"]})
         with build_opener(ProxyHandler({})).open(check, timeout=0.4) as reply:
             health = json.load(reply)
-            return {**data, "ready": health.get("ready") is True, "version": health.get("version")}
+            return {**data, "ready": health.get("ready") is True, "version": health.get("version"),
+                    "status": health.get("status"), "shutdown": health.get("shutdown")}
     except (AttributeError, KeyError, TypeError, ValueError, OSError, URLError):
         return None
 
 
 def launch(root, *, port=0, open_browser=True):
-    deadline = time.monotonic() + 6
+    deadline = time.monotonic() + STARTUP_SECONDS
     child = None
     previous_locked = False
+    observed_shutdown = False
     while time.monotonic() < deadline:
         data = dashboard_state(root)
         if data and data["ready"]:
             if data["version"] != VERSION:
-                raise OSError("同一目录的旧版管理服务仍在运行。请在原网页停止服务，再从浏览器菜单完全退出原浏览器，"
-                              "然后重新双击 Start.cmd。")
+                raise OSError(f"同一目录的旧版管理服务仍在运行（本机端口 {data['port']}）。"
+                              f"请在这个实例的管理页停止服务，再从此目录双击 Start.cmd：{root}")
             break
+        if not observed_shutdown:
+            draining = data.get("shutdown") if data else None
+            remaining = draining.get("remaining_s") if isinstance(draining, dict) else None
+            if data is None and (previous := descriptor(root)):
+                until = previous.get("stopping_until")
+                if type(until) in {int, float}:
+                    remaining = until - time.time()
+            if type(remaining) in {int, float} and 0 <= remaining <= SHUTDOWN_SECONDS:
+                deadline = max(deadline, time.monotonic() + remaining + STARTUP_SECONDS)
+                observed_shutdown = True
         exit_code = child.poll() if child is not None else 0
         if exit_code not in {None, 0}:
             raise OSError("本地管理服务未能启动，请核对端口与数据目录。")
@@ -514,8 +637,9 @@ def launch(root, *, port=0, open_browser=True):
         time.sleep(0.1)
     else:
         if previous_locked:
-            raise OSError("上一实例仍占用本地管理锁。若已在旧网页停止服务，请从菜单完全退出原浏览器，再双击 Start.cmd。"
-                          "关闭标签页后，浏览器仍可能保留连接。")
+            raise OSError(f"上一实例仍占用本地管理锁，无法核实当前持锁进程。数据目录：{root}。"
+                          "若此目录的旧管理页仍可响应，请在该页停止服务。等本次写入完成后从此目录重试 Start.cmd。"
+                          "若旧页持续无响应，请保存其他工作后正常重启 Windows，再从此目录启动。")
         raise OSError("本地管理服务启动超时。")
     if open_browser:
         link = f"http://127.0.0.1:{data['port']}/#key={data['key']}"
@@ -530,50 +654,83 @@ def serve(store, version, run, *, port=0):
         lease = FileLease(store.root, "dashboard").acquire()
     except Busy:
         return 0
-    filename = state_file(store.root)
-    state = {"key": token_urlsafe(32), "port": port}
-    services = Services(store, version, run)
+    filename = None
+    services = None
     server = None
     closed = Event()
+    idle_changed = Event()
     connections = {}
 
     def close_connections():
-        server.close()
-        close_all(connections, ignore_all=True)
+        try:
+            server.close()
+        finally:
+            close_all(connections, ignore_all=True)
 
-    def shutdown():
+    def active_work():
+        return services.active_monitor() or services.active_job() is not None
+
+    def stop_work():
         services.jobs.stop()
         services.monitor.stop()
-        services.jobs.wait(45)
-        services.monitor.join(4)
-        time.sleep(0.2)
-        server.task_dispatcher.shutdown(timeout=2)
-        server.trigger.pull_trigger(close_connections)
+
+    def shutdown():
+        deadline = time.monotonic() + SHUTDOWN_SECONDS
+
+        def remaining():
+            return max(0, deadline - time.monotonic())
+
+        services.activity.set_shutdown_stage("saving")
+        stop_work()
+        # Start can still recognize an orderly drain when all HTTP workers are busy.
+        try:
+            write_state(filename, {**state, "stopping_until": time.time() + remaining()})
+        except OSError:
+            pass
+        # Already-admitted requests may still be saving or returning a newly started task.
+        if not services.activity.wait_requests(remaining()):
+            services.activity.set_shutdown_stage("unconfirmed")
+            return
+        stop_work()
+        services.jobs.wait(remaining())
+        services.monitor.join(remaining())
+        if active_work() or (services.jobs.worker and services.jobs.worker.is_alive()):
+            services.activity.set_shutdown_stage("unconfirmed")
+            return
+        services.activity.set_shutdown_stage("closing")
+        if closed.wait(0.55):
+            return
+        try:
+            server.task_dispatcher.shutdown(timeout=2)
+        finally:
+            server.trigger.pull_trigger(close_connections)
 
     def wait_until_idle():
-        while not closed.wait(15):
+        while not closed.is_set():
             try:
-                seconds = 60 * read_preferences(store)["runtime"]["idle_minutes"]
-                if not services.activity.possibly_idle(seconds):
-                    continue
-                if services.active_monitor() or services.active_job():
-                    services.activity.visible()
-                    continue
-                with FileLease(store.root, "quick"), FileLease(store.root, "active-probe"):
-                    expire = services.activity.stop_if_idle(seconds, lambda: services.active_monitor()
-                                                            or services.active_job() is not None)
-                if expire:
-                    shutdown()
-                    return
+                seconds = 60 * services.activity.idle_minutes
+                if seconds:
+                    services.activity.observe_work(active_work())
+                    if services.activity.possibly_idle(seconds):
+                        with FileLease(store.root, "quick"), FileLease(store.root, "active-probe"):
+                            if services.activity.stop_if_idle(seconds, active_work):
+                                shutdown()
+                                return
             except Busy:
                 services.activity.visible()
             except (OSError, sqlite3.Error):
                 # A storage problem must never be interpreted as permission to stop.
-                continue
+                pass
+            idle_changed.wait(1 if seconds else 15)
+            idle_changed.clear()
 
     try:
+        filename = state_file(store.root)
+        services = Services(store, version, run)
+        state = {"key": token_urlsafe(32), "port": port, "pid": os.getpid(),
+                 "started_utc": services.activity.started_utc}
         services.monitor.recover()
-        app = make_app(services, state, shutdown)
+        app = make_app(services, state, shutdown, wake_idle=idle_changed.set)
         server = create_server(app, map=connections, host="127.0.0.1", port=port, threads=4, connection_limit=24,
                                max_request_body_size=24_576, channel_timeout=25, clear_untrusted_proxy_headers=True)
         state["port"] = int(server.effective_port)
@@ -582,10 +739,19 @@ def serve(store, version, run, *, port=0):
         server.run()
     finally:
         closed.set()
-        services.monitor.stop()
-        services.monitor.join(2)
-        if server:
-            filename.unlink(missing_ok=True)
-            server.close()
-        lease.close()
+        idle_changed.set()
+        try:
+            if services:
+                stop_work()
+                services.monitor.join(2)
+            if server:
+                close_connections()
+                for _ in range(5):
+                    try:
+                        filename.unlink(missing_ok=True)
+                        break
+                    except PermissionError:
+                        time.sleep(0.04)
+        finally:
+            lease.close()
     return 0

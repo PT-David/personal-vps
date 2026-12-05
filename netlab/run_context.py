@@ -5,6 +5,7 @@ import json
 TUN = {"on": "已开启", "off": "已关闭", "unknown": "未知"}
 ENTRY_METHOD = "SOCKS5"
 INGRESS = {"socks5": "显式 SOCKS5", "http_connect": "HTTP CONNECT"}
+INGRESS_PREFERENCES = {"default": "跟随程序默认", **INGRESS}
 INGRESS_MODES = {"socks5": "explicit_socks", "http_connect": "explicit_http_connect"}
 TECHNICAL_FIELDS = (
     "device_id", "line_id", "node_id", "protocol", "transport", "hops", "port",
@@ -19,6 +20,28 @@ def resolve_ingress(settings, requested=None, default="socks5"):
         return requested
     configured = settings.get("ingress")
     return configured if isinstance(configured, str) and configured in INGRESS else default
+
+
+def common_ingress(settings, preference, default):
+    if preference in INGRESS:
+        return {"ingress": preference, "ingress_preference": preference, "ingress_source": "common"}
+    declared = settings.get("ingress")
+    if preference != "default" and isinstance(declared, str) and declared in INGRESS:
+        return {"ingress": declared, "ingress_preference": declared, "ingress_source": "profile"}
+    return {"ingress": default, "ingress_preference": "default", "ingress_source": "program_default"}
+
+
+def current_ingress(store, profile, default, requested=None):
+    if requested is not None:
+        return resolve_ingress(profile["settings"], requested)
+    preference = store.condition_ingresses().get(profile["id"])
+    return common_ingress(profile["settings"], preference, default)["ingress"]
+
+
+def condition_token(profile, ingress, environment):
+    identity = [profile["id"], profile["revision"], ingress,
+                *(environment.get(key) for key in ("network_id", "network_name", "tun"))]
+    return sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
 
 def ingress_mode(method):
@@ -50,6 +73,19 @@ def effective_environment(run):
     settings = run["settings"]
     return {"network_id": settings.get("network_id"), "network_name": settings.get("network_name"),
             "tun": settings.get("tun"), "source": "旧档案快照"}
+
+
+def replay_environment(run):
+    environment = effective_environment(run)
+    environment = dict(environment) if isinstance(environment, dict) else {}
+    if not isinstance(environment.get("tun"), str) or environment["tun"] not in TUN:
+        environment["tun"] = "unknown"
+    return environment
+
+
+def replay_profile(run):
+    return {"id": run["profile_id"], "revision": run["revision"], "settings": run["settings"], "active": True,
+            "run_ingress": recorded_ingress(run["details"]), "repeat_run_id": run["id"]}
 
 
 def tun_label(value):
