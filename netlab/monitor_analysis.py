@@ -22,7 +22,8 @@ def stamp(value):
 
 
 def instant(value):
-    return datetime.fromisoformat(value)
+    # Browser Date.toISOString() uses Z, which Python 3.10 does not parse directly.
+    return datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
 
 
 def latency_fields(values, key, median_key):
@@ -32,15 +33,22 @@ def latency_fields(values, key, median_key):
             median_key: median(values) if values else None}
 
 
+def p95(values):
+    return sorted(values)[ceil(0.95 * len(values)) - 1] if len(values) >= P95_COUNT else None
+
+
 class Totals:
     def __init__(self, *, passive_interval=3, active_interval=30):
         self.passive_interval = passive_interval
         self.active_interval = active_interval
         self.received = self.sent = self.used = self.attempts = self.ok = 0
         self.base_used = self.boost_used = self.unobserved_reserved_bytes = 0
+        self.base_attempts = self.boost_attempts = 0
         self.rx_peak = self.tx_peak = None
         self.latest_rate = self.rx_latest = self.tx_latest = self.last_passive = None
-        self.last_probe = self.rtt_latest = self.last_status = self.last_active = None
+        self.last_passive_status = self.last_interface = None
+        self.last_probe = self.last_success = self.rtt_latest = self.rtt_latest_utc = None
+        self.last_status = self.last_active = None
         self.passive_count = self.valid_windows = self.passive_seconds = 0
         self.passive_gaps = self.active_missing = self.active_paused = self.active_cancelled = 0
         self.failure_streak = self.longest_failure = 0
@@ -54,8 +62,11 @@ class Totals:
         if kind == "passive":
             self.passive_count += 1
             self.latest_rate = None
+            self.last_passive_status = data["status"]
             if data["status"] != "ok" or not all(number(data.get(key)) for key in
                                                  ("rx_bytes", "tx_bytes", "rx_mbps", "tx_mbps")):
+                if self.last_passive_status == "ok":
+                    self.last_passive_status = "not_measured"
                 self.passive_gaps += 1
                 return
             self.valid_windows += 1
@@ -66,6 +77,7 @@ class Totals:
             self.rx_peak = max(self.rx_peak or 0, self.rx_latest)
             self.tx_peak = max(self.tx_peak or 0, self.tx_latest)
             self.last_passive = data.get("utc")
+            self.last_interface = data.get("interface_name")
             self.latest_rate = max(self.rx_latest, self.tx_latest)
             self.passive_seconds += data.get("window_s") or 0
             return
@@ -90,14 +102,20 @@ class Totals:
             self.failure_streak = 0
         self.last_probe = probe or self.last_probe
         self.attempts += 1
+        if data.get("cadence") == "boost":
+            self.boost_attempts += 1
+        else:
+            self.base_attempts += 1
         if number(data.get("rtt_ms")):
             self.rtt_latest = data["rtt_ms"]
+            self.rtt_latest_utc = data.get("utc") or probe
         if status != "ok":
             self.failure_streak += 1
             self.longest_failure = max(self.longest_failure, self.failure_streak)
             return
         self.failure_streak = 0
         self.ok += 1
+        self.last_success = data.get("utc") or probe
         first_byte = data.get("ttfb_ms")
         if number(data.get("total_ms")):
             self.durations.append(data["total_ms"])
@@ -123,9 +141,11 @@ class Totals:
         groups = {label: {"count": len(values), "ttfb_median_ms": median(values) if values else None,
                           "needed": max(0, COHORT_COUNT - len(values))} for label, values in self.cohorts.items()}
         low, high = groups["low"], groups["high"]
+        delta = None
         if low["needed"] or high["needed"]:
             comparison = f"低流量组还需 {low['needed']} 次，较高流量组还需 {high['needed']} 次有效请求。"
         else:
+            delta = high["ttfb_median_ms"] - low["ttfb_median_ms"]
             comparison = (f"低流量时首字节中位 {low['ttfb_median_ms']:.0f} ms，"
                           f"较高流量时 {high['ttfb_median_ms']:.0f} ms。仅描述同时观察到的关联。")
         return {"rx_bytes": self.received if self.valid_windows else None,
@@ -136,23 +156,28 @@ class Totals:
                 "passive_coverage_pct": measured_seconds * 100 / elapsed if elapsed > 0 else None,
                 "used": self.used, "base_used": self.base_used, "boost_used": self.boost_used,
                 "unobserved_reserved_bytes": self.unobserved_reserved_bytes, "active_attempts": self.attempts,
+                "base_attempts": self.base_attempts, "boost_attempts": self.boost_attempts,
                 "active_ok": self.ok, "active_failed": failed, "active_missing": self.active_missing,
                 "active_paused": self.active_paused, "active_cancelled": self.active_cancelled,
                 "active_failure_pct": failed * 100 / self.attempts if self.attempts else None,
                 "longest_failure_streak": self.longest_failure, "last_probe_utc": self.last_probe,
+                "last_success_utc": self.last_success,
                 "last_active_status": self.last_status, "last_active_utc": self.last_active, "elapsed_seconds": elapsed,
                 **latency_fields(self.responses, "ttfb_ms", "ttfb_median_ms"),
                 **latency_fields(self.durations, "total_ms", "total_median_ms"),
-                "ttfb_p95_ms": sorted(self.responses)[ceil(0.95 * len(self.responses)) - 1]
-                if len(self.responses) >= P95_COUNT else None,
+                "ttfb_p95_ms": p95(self.responses), "total_p95_ms": p95(self.durations),
                 "ttfb_valid_samples": len(self.responses), "total_valid_samples": len(self.durations),
                 "ttfb_p95_minimum": P95_COUNT,
                 "base_ttfb_valid_samples": len(self.normal_responses),
                 "base_ttfb_median_ms": median(self.normal_responses) if self.normal_responses else None,
-                "rtt_latest_ms": self.rtt_latest, "rx_latest_mbps": self.rx_latest, "tx_latest_mbps": self.tx_latest,
-                "last_passive_utc": self.last_passive, "rx_peak_mbps": self.rx_peak, "tx_peak_mbps": self.tx_peak,
+                "rtt_latest_ms": self.rtt_latest, "rtt_latest_utc": self.rtt_latest_utc,
+                "rx_latest_mbps": self.rx_latest, "tx_latest_mbps": self.tx_latest,
+                "last_passive_utc": self.last_passive, "last_passive_status": self.last_passive_status,
+                "last_interface_name": self.last_interface, "rx_peak_mbps": self.rx_peak, "tx_peak_mbps": self.tx_peak,
                 "cohorts": {**groups, "ungrouped": self.ungrouped, "low_max_mbps": LOW_RATE,
-                            "high_min_mbps": HIGH_RATE, "minimum_per_group": COHORT_COUNT},
+                            "high_min_mbps": HIGH_RATE, "minimum_per_group": COHORT_COUNT,
+                            "delta_ms": delta, "delta_pct": delta * 100 / low["ttfb_median_ms"]
+                            if delta is not None and low["ttfb_median_ms"] else None},
                 "comparison": comparison}
 
 

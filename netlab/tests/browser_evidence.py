@@ -2,6 +2,7 @@
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 import json
 import os
@@ -66,6 +67,130 @@ def exited_process(pid):
         kernel.CloseHandle(handle)
 
 
+def history_fixture(store, profile):
+    now = datetime.now(timezone.utc)
+    ids = []
+    for hours, rate, ingress in ((10, 5, "socks5"), (9, 6, "http_connect"), (5, 7, "socks5"),
+                                 (4, 50_000, "http_connect"), (3, None, "http_connect")):
+        environment = store.environment()
+        if hours == 10:
+            environment.update(network_name="", network_id=None)
+        run, _ = store.begin_run(profile["revision"], environment=environment, ingress=ingress)
+        stored = store.details(run)
+        start = (now - timedelta(hours=hours)).isoformat(timespec="milliseconds")
+        with closing(store.connect()) as db, db:
+            db.execute("UPDATE runs SET start_utc=? WHERE id=?", (start, run))
+        path = store.root / f"reports/quick/fixtures/{run}.html"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("<h1>合成历史图表报告</h1>", encoding="utf-8")
+        store.save_sample(run, {"target": "https_download", "status": "ok" if rate else "timeout",
+                               "target_url": "https://speed.cloudflare.com/__down?bytes=4000000",
+                               "direction": "download", "expected_bytes": 4_000_000, "actual_bytes": 4_000_000 if rate else 0,
+                               "mbps": rate, "ttfb_s": rate / 100 if rate else None, "method": "HTTPS fixture"})
+        details = {**stored["details"], "application_bytes": 4_000_000 if rate else 0}
+        store.finish_run(run, "complete" if rate else "failed", details, path)
+        ids.append(run)
+    return ids
+
+
+def drag_chart(page, locator, start, end):
+    locator.scroll_into_view_if_needed()
+    rect = locator.bounding_box()
+    y = rect["y"] + rect["height"] / 2
+    page.mouse.move(rect["x"] + rect["width"] * start, y)
+    page.mouse.down()
+    page.mouse.move(rect["x"] + rect["width"] * end, y, steps=8)
+    page.mouse.up()
+
+
+def monitor_interactions(page, store, output):
+    with closing(store.connect()) as db, db:
+        session = db.execute("SELECT id,started_utc,context FROM monitor_sessions WHERE status='running'").fetchone()
+        started = datetime.fromisoformat(session["started_utc"])
+        assert json.loads(session["context"])["duration"] == 600
+        moment = started + timedelta(seconds=1)
+        rows = ((moment, "timeout", {"ttfb_ms": 670, "total_ms": 900, "reason": "合成超时"}),
+                (moment + timedelta(seconds=.5), "not_measured", {"reason": "合成缺测"}),
+                (moment + timedelta(seconds=1), "paused", {"reason": "合成暂停"}))
+        db.executemany("INSERT INTO monitor_samples(session_id,utc,kind,status,data) VALUES (?,?,'active',?,?)",
+                       [(session["id"], time.isoformat(timespec="milliseconds"), status, json.dumps(data))
+                        for time, status, data in rows])
+    graph = page.locator('svg.netlab-chart-svg[data-lane="https"]')
+    area = graph.locator(".netlab-chart-plot-area")
+    axis = graph.locator(".netlab-chart-time-axis")
+    tooltip = graph.locator("..").locator(".netlab-chart-tooltip")
+    for status in ("failure", "missing", "pause"):
+        expect(graph.locator(f'[data-status="{status}"]').first).to_be_attached(timeout=10000)
+    assert datetime.fromisoformat(graph.get_attribute("data-range-start").replace("Z", "+00:00")) == started
+    expect(page.locator("#monitor-range")).to_have_value("auto")
+    page.locator("#monitor-live-status").scroll_into_view_if_needed()
+    page.screenshot(path=output / "04-monitor-1280x720.png")
+
+    area.scroll_into_view_if_needed()
+    position = area.evaluate("""(node, sample) => {
+        const bounds = node.getBoundingClientRect();
+        const {rangeStart, rangeEnd} = node.ownerSVGElement.dataset;
+        const fraction = (Date.parse(sample) - Date.parse(rangeStart)) / (Date.parse(rangeEnd) - Date.parse(rangeStart));
+        return {x: bounds.x + fraction * bounds.width, y: bounds.y + bounds.height / 2};
+    }""", moment.isoformat(timespec="milliseconds"))
+    page.mouse.move(position["x"], position["y"])
+    expect(tooltip).to_contain_text("670 ms")
+    page.mouse.click(position["x"], position["y"])
+    expect(tooltip).to_contain_text("已固定")
+    page.screenshot(path=output / "09-monitor-point.png")
+
+    zoom = page.get_by_role("button", name="放大选段", exact=True)
+    clear = page.get_by_role("button", name="取消选段", exact=True)
+    drag_chart(page, area, .25, .7)
+    expect(clear).to_be_enabled()
+    expect(zoom).to_be_enabled()
+    page.screenshot(path=output / "10-monitor-draft.png")
+    zoom.click()
+    expect(page.get_by_role("button", name="恢复实时", exact=True)).to_be_visible()
+    original = graph.get_attribute("data-range-start"), graph.get_attribute("data-range-end")
+    drag_chart(page, area, .2, .8)
+    expect(clear).to_be_enabled()
+    graph.press("Escape")
+    expect(clear).to_be_disabled()
+    assert original == (graph.get_attribute("data-range-start"), graph.get_attribute("data-range-end"))
+    drag_chart(page, area, .2, .8)
+    clear.click()
+    expect(clear).to_be_disabled()
+    assert original == (graph.get_attribute("data-range-start"), graph.get_attribute("data-range-end"))
+
+    drag_chart(page, axis, .65, .87)
+    assert original[0] != graph.get_attribute("data-range-start")
+    spans = page.locator(".netlab-chart-svg").evaluate_all("(nodes) => nodes.map(n => [n.dataset.rangeStart, n.dataset.rangeEnd])")
+    assert len(spans) == 3 and spans[0] == spans[1] == spans[2]
+    page.get_by_role("button", name="恢复实时", exact=True).click()
+    expect(page.locator("#monitor-range")).to_have_value("auto")
+    for label, fraction in (("设为起点", .2), ("设为终点", .75)):
+        page.get_by_role("button", name=label, exact=True).click()
+        area.scroll_into_view_if_needed()
+        rect = area.bounding_box()
+        page.mouse.click(rect["x"] + rect["width"] * fraction, rect["y"] + rect["height"] / 2)
+    expect(zoom).to_be_enabled()
+
+    raw = page.locator("#passive-samples")
+    summary = raw.locator("summary")
+    summary.click()
+    expect(raw.locator("table")).to_be_visible(timeout=10000)
+    summary.evaluate("(node) => window.monitorTestFocus = node")
+    summary.focus()
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    before = page.evaluate("scrollY")
+    assert before > 500
+    for _ in range(3):
+        with page.expect_response(lambda response: "/api/monitor?" in response.url and response.status == 200, timeout=10000):
+            page.wait_for_timeout(100)
+    assert abs(page.evaluate("scrollY") - before) <= 2
+    assert page.evaluate("window.monitorTestFocus === document.activeElement")
+    expect(raw).to_have_attribute("open", "")
+    expect(raw.locator("table")).to_be_visible()
+    expect(clear).to_be_enabled()
+    expect(page.get_by_role("button", name="关闭固定点", exact=True)).to_be_enabled()
+
+
 def run_checks(output, folder, fixture):
     from test_service_lifecycle import request, session
 
@@ -76,6 +201,7 @@ def run_checks(output, folder, fixture):
     store = Store(root)
     root = store.root
     profile = store.save_profile({"name": "合成 CS", "protocol": "hy2", "port": fixture.port,
+                                  "device_id": "fixture-device", "line_id": "fixture-line", "node_id": "fixture-node",
                                   "device_name": "演示 VPS", "entry_allowed": False}, None)
     store.save_environment({"network_id": "fixture-lan", "network_name": "验证 Wi-Fi", "tun": "off"})
     launch_package(root, fixture.certificate)
@@ -163,8 +289,34 @@ def run_checks(output, folder, fixture):
             assert repeated["id"] != partial["id"]
             assert repeated["details"]["entry_method"] == "http_connect"
             assert repeated["details"]["environment"]["tun"] == "on"
+            timeline = history_fixture(store, profile)
             page.get_by_role("link", name="历史与报告").click()
             page.get_by_role("button", name="应用筛选").click()
+            graph = page.get_by_role("group", name="完整下载速率实际时间轴")
+            peak = graph.locator(f'[data-run="{timeline[3]}"]')
+            expect(peak).to_have_attribute("data-value", "50000")
+            positions = [float(graph.locator(f'[data-run="{identifier}"] circle').first.get_attribute("cx")) for identifier in timeline[:3]]
+            assert positions[2] - positions[1] > 3 * (positions[1] - positions[0])
+            expect(graph.locator(f'[data-run="{timeline[-1]}"] path')).to_have_attribute("stroke", "#a51d2b")
+            page.screenshot(path=output / "11-history-time-axis.png")
+            focus_range = page.get_by_role("button", name="聚焦常见范围").first
+            focus_range.click()
+            expect(peak).to_have_count(0)
+            page.get_by_role("button", name="显示所有数值").first.click()
+            peak.focus()
+            peak.press("Enter")
+            expect(page.get_by_role("link", name="打开该次报告")).to_be_visible()
+            with page.expect_popup() as historic_report:
+                page.get_by_role("link", name="打开该次报告").click()
+            expect(historic_report.value.get_by_role("heading", name="合成历史图表报告")).to_be_visible()
+            assert f"/api/runs/{timeline[3]}/report" in historic_report.value.url
+            historic_report.value.close()
+            graph.locator(f'[data-run="{timeline[0]}"]').click()
+            page.get_by_role("button", name="查看该次详情").click()
+            page.get_by_role("heading", name="历史性能参考").scroll_into_view_if_needed()
+            expect(page.get_by_text("历史参考未建立。缺少接入网络", exact=False)).to_be_visible()
+            page.screenshot(path=output / "12-reference-details.png")
+            page.get_by_role("button", name="返回历史列表").click()
             page.get_by_role("button", name="查看详情").first.click()
             expect(page.get_by_role("heading", name="运行详情")).to_be_visible()
             page.get_by_role("button", name="脱敏导出").click()
@@ -241,7 +393,7 @@ def run_checks(output, folder, fixture):
             expect(font).to_have_value("125")
             page.get_by_role("button", name="查看空间明细").click()
             expect(page.get_by_role("heading", name="本地数据占用")).to_be_visible()
-            expect(page.get_by_text("查看精确字节")).to_be_visible()
+            expect(page.get_by_role("dialog").get_by_text("查看精确字节")).to_be_visible()
             page.locator("#dialog-close").click()
             page.get_by_role("button", name="创建私人备份").click()
             expect(page.get_by_text("已创建私人备份", exact=False)).to_be_visible()
@@ -267,7 +419,7 @@ def run_checks(output, folder, fixture):
             page.get_by_role("button", name="设为常用", exact=True).click()
             page.get_by_role("button", name="确认设为常用").click()
             page.get_by_role("link", name="监测", exact=True).click()
-            page.get_by_role("button", name="观察 1 分钟").click()
+            page.get_by_role("button", name="观察 10 分钟").click()
             page.get_by_role("button", name="确认启动").click()
             expect(page.get_by_role("button", name="停止监测")).to_be_visible()
             page.get_by_role("button", name="标记此刻网络异常").click()
@@ -287,11 +439,12 @@ def run_checks(output, folder, fixture):
                 return data.summary?.used === 16384 &&
                     (data.summary.valid_windows >= 1 || data.points.some(p => p.reason === 'not_applicable'));
             }""", polling=500, timeout=12000)
+            monitor_interactions(page, store, output)
             page.locator("#monitor-event").select_option(index=1)
             expect(page.locator("#monitor-event")).not_to_have_value("")
-            page.screenshot(path=output / "04-monitor-1280x720.png")
             page.get_by_role("button", name="停止监测").click()
             page.get_by_role("button", name="确认停止").click()
+            page.get_by_role("button", name="查看刚结束的会话").click()
             complete_report = page.get_by_role("link", name="打开完整会话报告")
             expect(complete_report).to_be_visible(timeout=10000)
             expect(page.get_by_role("link", name="打开选段报告")).to_be_visible()
@@ -351,6 +504,11 @@ def run_checks(output, folder, fixture):
                     offline.set_content(saved_monitor.read_text(encoding="utf-8"))
                 expect(offline.get_by_role("heading", name="NetLab 监测报告")).to_be_visible()
                 expect(offline.locator("svg.netlab-chart-svg")).to_have_count(3)
+                offline_plot = offline.locator('svg[data-lane="traffic"]')
+                before = offline_plot.get_attribute("data-range-start")
+                drag_chart(offline, offline_plot.locator(".netlab-chart-plot-area"), .2, .8)
+                offline.get_by_role("button", name="放大选段", exact=True).click()
+                assert offline_plot.get_attribute("data-range-start") != before
                 offline.close()
             browser.close()
 

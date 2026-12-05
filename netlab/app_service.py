@@ -356,10 +356,11 @@ class Services:
                        "rx_mbps": row.get("rx_mbps"), "tx_mbps": row.get("tx_mbps"), "reason": row.get("reason")}
                       for row in usage.get("rows", [])]
         basis = {key: reference[key] for key in ("mode", "historical", "retention_percent", "minimum_samples",
-                                                "confidence", "current_reason")}
+                                                "confidence", "current_reason", "current_missing_fields", "app_mbps")}
         basis["current_reason_label"] = REASON[reference["current_reason"]]
-        basis["reference_samples"] = [{"start_utc": row["start_utc"], "reason": row["reason"],
-                                       "reason_label": REASON[row["reason"]], "included": row["included"]}
+        basis["reference_samples"] = [{**{key: row[key] for key in (
+            "start_utc", "reason", "included", "missing_fields", "different_fields", "entry_method", "mbps")},
+            "reason_label": REASON[row["reason"]]}
                                       for row in reference["reference_samples"]]
         replay = replay_profile(run)
         reason = self.store.repeat_reason(run)

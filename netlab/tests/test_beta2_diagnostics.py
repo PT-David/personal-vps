@@ -29,6 +29,22 @@ def run(mbps=10.0, *, status="complete", path="verified", family="IPv4", exclude
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_reference_identifies_which_record_has_missing_or_different_fields(self):
+        from diagnostics import analysis
+
+        current, old, changed = run(), run(), run()
+        current["settings"]["network_id"] = None
+        old["settings"]["network_id"] = None
+        changed["settings"]["tun"] = "on"
+        changed["details"]["entry_method"] = "http_connect"
+        result = analysis(current, [run(), old, changed])
+        self.assertEqual(result["current_missing_fields"], ["接入网络"])
+        known, incomplete, different = result["reference_samples"]
+        self.assertEqual(known["reason"], "current_conditions_unknown")
+        self.assertEqual((incomplete["reason"], incomplete["missing_fields"]), ("conditions_unknown", ["接入网络"]))
+        self.assertEqual((different["reason"], different["different_fields"]), ("conditions_differ", ["TUN 声明", "检测入口"]))
+        self.assertEqual(result["historical"]["count"], 0)
+
     def test_metrics_thresholds_and_baseline_exclusions_are_independent(self):
         from diagnostics import analysis
 

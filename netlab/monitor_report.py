@@ -86,6 +86,7 @@ def render_report(data, *, source=None):
     environment = selected.get("environment", {})
     full = data.get("report_kind") == "full"
     title = "完整会话报告" if full else "监测选段报告"
+    report_title = f"{title} {settings.get('name') or '未知线路'} {local_time(window.get('start_utc'))}"
     end_status = {"running": "进行中", "stopped": "已停止", "complete": "完成", "context_changed": "环境变化后结束",
                   "interrupted": "已中断"}.get(selected["status"], "未记录")
     fields = (
@@ -125,7 +126,7 @@ def render_report(data, *, source=None):
     return (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         f"<meta http-equiv='Content-Security-Policy' content=\"{policy}\">"
-        "<meta name='viewport' content='width=device-width,initial-scale=1'><title>NetLab 监测报告</title>"
+        f"<meta name='viewport' content='width=device-width,initial-scale=1'><title>NetLab {escape(report_title)}</title>"
         f"<style>{REPORT_STYLE}</style></head><body>"
         f"<h1>NetLab 监测报告</h1><p>{title}。日期与时间采用生成报告时电脑的本地时区，时间旁标有 UTC 偏移。</p>"
         f"<section><h2>检测条件与时间</h2>{definition_list(fields)}</section>"

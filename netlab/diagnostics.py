@@ -3,8 +3,8 @@ from html import escape
 from math import isfinite
 from statistics import median
 
-from history import condition, display_number, download_sample, metric
-from run_context import effective_environment
+from history import CONDITION_LABELS, condition, condition_fields, display_number, download_sample, metric
+from run_context import effective_environment, recorded_ingress
 
 
 THRESHOLDS = (50.0, 80.0)
@@ -12,7 +12,7 @@ MIN_SAMPLES = 5
 REASON = {
     "included": "完整成功且条件一致", "user_excluded": "用户标记异常", "run_incomplete": "运行取消、失败或部分完成",
     "sample_incomplete": "限量下载样本未收齐", "conditions_unknown": "比较条件不完整",
-    "conditions_differ": "测量或路径条件不同",
+    "conditions_differ": "测量或路径条件不同", "current_conditions_unknown": "本次缺少匹配条件",
 }
 GRADES = {
     "establishing": "基线建立中", "severe": "低于严重退化参考值",
@@ -37,22 +37,31 @@ def complete(sample):
             and sample.get("actual_bytes") == expected and value(sample.get("mbps"), positive=True) is not None)
 
 
-def evidence_row(run, current_key, *, declared=False):
+def evidence_row(run, current_fields, *, declared=False):
     sample = run["sample"]
+    fields, missing = condition_fields(run, declared=declared)
+    current, current_missing = current_fields
+    differences = [name for name, value in fields.items() if name not in missing
+                   and name not in current_missing and value != current[name]]
     if run.get("excluded"):
         reason = "user_excluded"
     elif run["status"] != "complete":
         reason = "run_incomplete"
     elif not complete(sample):
         reason = "sample_incomplete"
-    elif current_key is None or condition(run, declared=declared) is None:
+    elif missing:
         reason = "conditions_unknown"
-    elif condition(run, declared=declared) != current_key:
+    elif differences:
         reason = "conditions_differ"
+    elif current_missing:
+        reason = "current_conditions_unknown"
     else:
         reason = "included"
     return {
         "included": reason == "included", "reason": reason, "run": run.get("id"), "start_utc": run.get("start_utc"),
+        "missing_fields": [CONDITION_LABELS[name] for name in missing],
+        "different_fields": [CONDITION_LABELS[name] for name in differences],
+        "entry_method": recorded_ingress(run.get("details", {})),
         "actual_bytes": value(sample.get("actual_bytes")), "mbps": value(sample.get("mbps")),
         "total_s": value(sample.get("total_s", sample.get("wall_s"))), "ttfb_s": value(sample.get("ttfb_s")),
     }
@@ -64,7 +73,9 @@ def analysis(current, history, thresholds=THRESHOLDS):
     strict_key = condition(current) if path_verified else None
     key = strict_key or condition(current, declared=True)
     mode = "verified" if strict_key else "declared" if key else "raw"
-    rows = [evidence_row(run, key, declared=mode == "declared") for run in history]
+    declared = mode != "verified"
+    current_fields = condition_fields(current, declared=declared)
+    rows = [evidence_row(run, current_fields, declared=declared) for run in history]
     eligible = [row for row in rows if row["included"]]
     speeds = [row["mbps"] for row in eligible]
     ttfbs = [row["ttfb_s"] for row in eligible if row["ttfb_s"] is not None]
@@ -91,7 +102,8 @@ def analysis(current, history, thresholds=THRESHOLDS):
                        "max_mbps": max(speeds) if speeds else None, "ttfb_median_s": median(ttfbs) if ttfbs else None,
                        "first_mbps": speeds[-1] if speeds else None,
                        "high_anchor_mbps": median(sorted(speeds, reverse=True)[:3]) if len(speeds) >= MIN_SAMPLES else None},
-        "current_reason": evidence_row(current, key, declared=mode == "declared")["reason"],
+        "current_missing_fields": [CONDITION_LABELS[name] for name in current_fields[1]],
+        "current_reason": evidence_row(current, current_fields, declared=declared)["reason"],
         "reference_samples": rows,
     }
 
@@ -104,7 +116,8 @@ def read_analysis(store, run, samples):
 def short_summary(data):
     count = data["historical"]["count"]
     if data["mode"] == "raw":
-        return "参考条件不足。可确认接入网络和 TUN，或从历史查看原值。"
+        fields = "、".join(data.get("current_missing_fields", []))
+        return f"历史参考未建立。缺少{fields}。" if fields else "历史参考未建立。"
     if data["mode"] == "declared":
         retention = data["retention_percent"]
         if count < MIN_SAMPLES:
@@ -140,6 +153,10 @@ def render_analysis(data):
     review = []
     for row in data["reference_samples"]:
         reason = REASON[row["reason"]]
+        if row["reason"] == "conditions_unknown":
+            reason = "历史记录缺少" + "、".join(row["missing_fields"])
+        elif row["reason"] == "conditions_differ":
+            reason = "条件不同（" + "、".join(row["different_fields"]) + "）"
         fields = (row["start_utc"] or "未知", reason, metric(row["mbps"]), metric(row["ttfb_s"], 3))
         review.append("<tr>" + "".join(f"<td>{escape(item)}</td>" for item in fields) + "</tr>")
     rows = "".join(review) or '<tr><td colspan="4">尚无历史。</td></tr>'

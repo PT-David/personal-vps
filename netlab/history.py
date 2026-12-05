@@ -1,7 +1,7 @@
 """Historical observations and offline comparison, without baseline judgments."""
 from datetime import datetime
 from html import escape
-from math import isfinite
+from math import ceil, floor, isfinite, log10
 from os.path import relpath
 from urllib.parse import quote
 
@@ -12,6 +12,13 @@ from run_context import INGRESS_MODES, effective_environment, recorded_ingress
 DOWNLOAD = "https_download"
 IDENTITIES = ("device_id", "line_id", "node_id", "network_id", "protocol", "transport", "tun")
 MEASUREMENT = ("target", "target_url", "direction", "method", "family", "expected_bytes")
+CONDITION_LABELS = {
+    "parameter": "参数版本", "run_mode": "运行模式", "device_id": "VPS 身份", "line_id": "线路身份",
+    "node_id": "节点身份", "network_id": "接入网络", "protocol": "协议", "transport": "传输",
+    "tun": "TUN 声明", "target": "测量项目", "target_url": "测量目标", "direction": "测量方向",
+    "method": "测量方法", "expected_bytes": "目标载荷", "ingress": "检测入口",
+    "family": "目标地址族", "path": "路径核验",
+}
 
 
 def local_stamp(value):
@@ -31,26 +38,33 @@ def download_sample(samples):
     return candidates[-1] if candidates else {}
 
 
-def condition(run, *, declared=False):
+def condition_fields(run, *, declared=False):
     environment = effective_environment(run)
     config = {**run["settings"], **{key: environment.get(key) for key in ("network_id", "tun")}}
     sample = run["sample"]
     details = run.get("details", {})
     family = sample.get("family")
     parameter = details.get("parameter_id")
-    if (config.get("tun") not in {"on", "off"} or config.get("protocol") not in {"vless", "hysteria2", "anytls"}
-            or config.get("transport") in {"unknown", None}):
-        return None
-    if family not in {"IPv4", "IPv6"} and (not declared or not parameter or family not in {None, "", "unknown"}):
-        return None
-    method_fields = (sample.get(key) for key in MEASUREMENT if key != "family")
-    key = (parameter or run.get("revision"), run.get("mode"), *(config.get(name) for name in IDENTITIES),
-           *method_fields)
-    if any(value is None or value == "" for value in key):
-        return None
-    if parameter and details.get("mode") not in INGRESS_MODES.values():
-        return None
-    return (*key, recorded_ingress(details), family or "unknown", details.get("path_verification") or "unknown")
+    fields = {"parameter": parameter or run.get("revision"), "run_mode": run.get("mode"),
+              **{name: config.get(name) for name in IDENTITIES},
+              **{name: sample.get(name) for name in MEASUREMENT if name != "family"},
+              "ingress": recorded_ingress(details), "family": family or "unknown",
+              "path": details.get("path_verification") or "unknown"}
+    missing = [name for name, value in fields.items() if value is None or value == ""]
+    for name, valid in (("tun", config.get("tun") in {"on", "off"}),
+                        ("protocol", config.get("protocol") in {"vless", "hysteria2", "anytls"}),
+                        ("transport", config.get("transport") not in {"unknown", None}),
+                        ("family", family in {"IPv4", "IPv6"} or
+                         declared and parameter and family in {None, "", "unknown"}),
+                        ("ingress", not parameter or details.get("mode") in INGRESS_MODES.values())):
+        if not valid and name not in missing:
+            missing.append(name)
+    return fields, missing
+
+
+def condition(run, *, declared=False):
+    fields, missing = condition_fields(run, declared=declared)
+    return tuple(fields.values()) if not missing else None
 
 
 def display_number(value, unit, digits=2, *, missing="未测"):
@@ -80,18 +94,33 @@ def label(value):
 def figure(values, comparable):
     if not values:
         return ""
-    width = 480
-    highest = max(1, max(value for value in values))
-    points = [(round(28 + i * (width - 56) / max(1, len(values) - 1), 2),
-               round(109 - (value / highest) * 86, 2)) for i, value in enumerate(values)]
-    items = ['<line x1="20" y1="109" x2="460" y2="109" stroke="#9ca3af"/>']
+    width, left, right = 480, 45, 465
+    ordered = sorted((datetime.fromisoformat(when).astimezone(), value) for when, value in values)
+    span = max(1, (ordered[-1][0] - ordered[0][0]).total_seconds())
+    peak = max(value for _, value in ordered) or 1
+    scale = 10 ** floor(log10(peak / 4))
+    step = scale * next(value for value in (1, 2, 2.5, 5, 10) if value * scale >= peak / 4)
+    count = ceil(peak / step)
+    highest = step * count
+    points = [(round(left + (when - ordered[0][0]).total_seconds() / span * (right - left), 2),
+               round(103 - value / highest * 83, 2)) for when, value in ordered]
+    items = []
+    for index in range(count + 1):
+        value = index * step
+        tick = 103 - value / highest * 83
+        items.append(f'<line x1="{left}" y1="{tick}" x2="{right}" y2="{tick}" stroke="#d3dee2"/>'
+                     f'<text x="{left - 7}" y="{tick + 4}" text-anchor="end" font-size="12">{value:g}</text>')
     if comparable and len(points) > 1:
         coordinates = " ".join(f"{x},{y}" for x, y in points)
         items.append(f'<polyline fill="none" stroke="#2563eb" stroke-width="2" points="{coordinates}"/>')
-    for (x, y), value in zip(points, values):
-        items.append(f'<circle cx="{x}" cy="{y}" r="4" fill="#2454a4"><title>{value:.2f} Mbps</title></circle>')
+    for (x, y), (when, value) in zip(points, ordered):
+        items.append(f'<circle cx="{x}" cy="{y}" r="4" fill="#2454a4">'
+                     f'<title>{when:%Y-%m-%d %H:%M:%S} {value:.3f} Mbps</title></circle>')
+    items.append(f'<text x="{left}" y="125" font-size="12">{ordered[0][0]:%m-%d %H:%M:%S}</text>')
+    if ordered[-1][0] != ordered[0][0]:
+        items.append(f'<text x="{right}" y="125" font-size="12" text-anchor="end">{ordered[-1][0]:%m-%d %H:%M:%S}</text>')
     caption = "同一组已记录条件 · 声明路径" if comparable else "历次应用吞吐原值 · 条件不同或未知"
-    return (f'<figure><svg role="img" aria-label="{caption}" viewBox="0 0 {width} 127" width="{width}" '
+    return (f'<figure><svg role="img" aria-label="{caption}" viewBox="0 0 {width} 134" width="{width}" '
             f'style="max-width:100%">{"".join(items)}</svg><figcaption>{caption}（旧 → 新）</figcaption></figure>')
 
 
@@ -118,9 +147,9 @@ def render_observations(root, report_file, current, recent):
         same = current_key is not None and relative_key == current_key
         value = sample.get("mbps")
         if sample.get("status") == "ok" and metric(value) != "—" and value >= 0:
-            for_plot.append(value)
+            for_plot.append((run["start_utc"], value))
             if same:
-                matched.append(value)
+                matched.append((run["start_utc"], value))
         relation = ("本次" if run is current else "记录条件相同" if same
                     else "条件未知 · 原值" if current_key is None or relative_key is None else "条件不同 · 原值")
         values = (local_stamp(run["start_utc"]), run["settings"].get("protocol"), run["revision"],
@@ -130,7 +159,7 @@ def render_observations(root, report_file, current, recent):
                   metric(sample.get("ttfb_s"), 3), metric(value), relation)
         rows.append("<tr>" + "".join(f"<td>{label(item)}</td>" for item in values)
                     + f"<td>{report_link(run) if run is not current else '当前报告'}</td></tr>")
-    plot = figure(list(reversed(matched)), True) if len(matched) >= 2 else figure(list(reversed(for_plot)), False)
+    plot = figure(matched, True) if len(matched) >= 2 else figure(for_plot, False)
     headers = ("本地时间", "协议声明", "配置快照", "接入网络", "TUN", "目标", "方法", "目标地址族",
                "样本状态", "实收 B", "耗时秒", "TTFB 秒", "应用 Mbps", "对照范围", "报告")
     return ("<p>按配置、设备、线路、节点、接入网络、协议、传输、TUN、目标、方向、方法、载荷和地址族比对。"

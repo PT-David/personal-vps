@@ -1,12 +1,12 @@
 """Offline reports from the same request records used by the terminal."""
 from datetime import datetime
-from hashlib import sha256
 from html import escape
 from urllib.parse import urlsplit
 
 from backup import report_path
 from diagnostics import render_analysis
 from history import display_bytes, display_number, display_ttfb, download_sample, render_observations
+from report_names import quick_report_name
 from run_context import effective_environment, ingress_label, recorded_ingress, tun_label
 from profiles import TRANSPORTS, protocol_label
 
@@ -118,17 +118,15 @@ def summary_text(status, samples, details):
 
 def write_report(root, run_id, started, status, profile, details, samples, recent):
     time = datetime.fromisoformat(started).astimezone()
-    line_id = profile["settings"].get("line_id") or profile["id"]
-    line = sha256(line_id.encode("utf-8")).hexdigest()[:8]
-    filename = f"{time:%H%M%S}-line{line}-{run_id}.html"
-    path = report_path(root, f"reports/quick/{time.date().isoformat()}/{filename}")
+    settings = profile["settings"]
+    method = recorded_ingress(details)
+    path = report_path(root, quick_report_name(started, settings, details.get("environment") or settings, method, run_id))
     path.parent.mkdir(parents=True, exist_ok=True)
 
     def cell(value):
         return "<td>" + escape(str(value) if value is not None else "—") + "</td>"
 
-    settings = profile["settings"]
-    ingress = ingress_label(recorded_ingress(details))
+    ingress = ingress_label(method)
     download = download_sample(samples)
     gateway = next((s for s in samples if s["target"] == "gateway_icmp"), {})
     selection = details.get("gateway_selection") or {}
@@ -271,7 +269,7 @@ def write_report(root, run_id, started, status, profile, details, samples, recen
     metadata = "".join(f"<dt>{escape(key)}</dt><dd>{escape(str(value))}</dd>" for key, value in conditions)
     header = """<!doctype html><html lang="zh-Hans"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VPS NetLab 快测</title><style>
+<title>VPS NetLab 快测 {escape(str(settings.get("name") or "未知线路"))} {escape(time.isoformat(timespec="seconds"))}</title><style>
 body{font:16px/1.5 system-ui,"Microsoft YaHei UI",sans-serif;max-width:74rem;margin:auto;padding:16px;color:#17303b;background:#f2f6f6}
 h1{font-size:28px;margin:16px 0}h2{font-size:20px;margin:0 0 8px}
 section{background:white;border:1px solid #d2dfe0;border-radius:8px;padding:16px;margin-bottom:24px;min-width:0}

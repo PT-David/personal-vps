@@ -7,6 +7,7 @@ from storage import interrupted_cutoff
 
 from backup import create_backup, fingerprint, report_path, validate_database
 from history import display_bytes
+from report_names import owns_quick_report
 
 
 def deletion_plan(store, conn, profile_id):
@@ -21,8 +22,7 @@ def deletion_plan(store, conn, profile_id):
     for run in rows:
         runs.append(tuple(run))
         name = run["report"]
-        if name and re.fullmatch(r"[0-9a-f]{32}", run["id"]) and re.fullmatch(
-                rf"reports/quick/\d{{4}}-\d{{2}}-\d{{2}}/\d{{6}}-line[0-9a-f]{{8}}-{run['id']}\.html", name):
+        if name and re.fullmatch(r"[0-9a-f]{32}", run["id"]) and owns_quick_report(name, run["id"]):
             path = report_path(store.root, name)
             shared = conn.execute("SELECT 1 FROM runs WHERE report=? COLLATE NOCASE AND id<>?",
                                   (name, run["id"])).fetchone()

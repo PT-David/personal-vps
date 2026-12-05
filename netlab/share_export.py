@@ -21,7 +21,7 @@ METHODS = {"HTTPS / SOCKS5h", "HTTPS / SOCKS5h / stdlib", "TCP", "ICMP", "ICMP /
            "local TCP", "HTTPS / HTTP CONNECT / stdlib"}
 CATEGORIES = {"declared", "verified", "raw"}
 REASONS = {"included", "user_excluded", "run_incomplete", "sample_incomplete", "conditions_unknown",
-           "conditions_differ"}
+           "conditions_differ", "current_conditions_unknown"}
 METRICS = ("actual_bytes", "expected_bytes", "total_s", "wall_s", "ttfb_s", "mbps", "rtt_ms")
 OWN_METRICS = ("app_mbps", "ttfb_s", "nominal_down_mbps", "nominal_percent", "retention_percent")
 HISTORY_METRICS = ("count", "min_mbps", "max_mbps", "median_mbps", "ttfb_median_s", "first_mbps",

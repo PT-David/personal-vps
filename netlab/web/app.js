@@ -65,15 +65,16 @@ let monitorPoller;
 let monitorRequest = 0;
 let monitorSessionId = "";
 let monitorEventId = "";
-let monitorMinutes = "60";
+let monitorMinutes = "auto";
 let monitorAnchor = "live";
 let monitorFull = false;
 let monitorRange;
 let monitorEventZoom;
-let monitorRawPages = {};
+let monitorEventWindow;
 let monitorRawEpoch = 0;
-let monitorChartHost;
-let monitorChartController;
+let monitorScopeVersion = 0;
+let monitorInFlight;
+let monitorPage;
 let monitorStopping;
 
 function el(tag, options = {}, ...children) {
@@ -377,7 +378,12 @@ function render() {
   }
   document.title = `${titles[page]}（NetLab）`;
   updateTopbar();
-  const renderer = {overview, quick, monitor, profiles, history: historyPage, settings, guide}[page];
+  if (page === "monitor" && state.monitor_available) {
+    updateMonitorPage();
+    updateRuntime();
+    return;
+  }
+  const renderer = {overview, quick, monitor: monitorUnavailable, profiles, history: historyPage, settings, guide}[page];
   $("view").replaceChildren(...renderer().flat(Infinity).filter(Boolean));
   updateRuntime();
 }
@@ -415,16 +421,7 @@ function navigate(view, params = {}, push = true, focus = true) {
   }
   if (view === "settings" && state.backups === undefined) loadBackups();
   if (view === "monitor" && state.monitor_available) {
-    monitorAnchor = params.anchor === "end" ? "end" : "live";
-    monitorEventId = pathId(params.event_id) || "";
-    monitorSessionId = monitorAnchor === "end" || monitorEventId ? pathId(params.session) || "" : "";
-    monitorMinutes = ["1", "5", "15", "60", "240", "1440"].includes(params.minutes) ? params.minutes : "60";
-    monitorFull = monitorAnchor === "end" && params.full === "1";
-    monitorRange = parseMonitorRange(params);
-    monitorEventZoom = parseMonitorRange(params, "zoom_");
-    monitorRawPages = {};
-    monitorRawEpoch++;
-    state.monitorLoading = true;
+    setMonitorScope(params);
     loadMonitor();
   }
   render();
@@ -952,34 +949,49 @@ function interfaceEvidence(usage) {
 function runReference(run) {
   const reference = run.reference || run.details?.diagnostic;
   if (!reference) return null;
-  const knownModes = {raw: "仅显示原值", declared: "声明条件相近（低置信度）", verified: "条件已核验"};
   const reasons = {
     included: "完整成功且条件一致", user_excluded: "用户标记异常",
     run_incomplete: "运行取消、失败或部分完成", sample_incomplete: "限量下载未收齐",
-    conditions_unknown: "比较条件不完整", conditions_differ: "测量或路径条件不同",
+    conditions_unknown: "旧记录缺少比较条件", conditions_differ: "条件不同", current_conditions_unknown: "本次缺少匹配条件",
   };
-  const count = reference.historical?.count;
+  const count = reference.historical?.count ?? 0;
   const minimum = reference.minimum_samples ?? 5;
-  const download = sampleOf(run, "https_download");
-  const tips = [];
-  if (reference.current_reason && reference.current_reason !== "included") {
-    tips.push(`本次未纳入：${reference.current_reason_label || reasons[reference.current_reason] || reference.current_reason}。`);
-  } else if (download.status && download.status !== "ok") {
-    tips.push("本次下载未完整成功。请先检查失败阶段，再按相同条件复测。");
-  }
-  if (reference.mode === "raw") tips.push("条件不足。可填写实际接入网络和 TUN，或到历史查看原始记录。");
-  if (reference.mode === "declared") tips.push("可用相近历史作对照。相近声明的结果保持低置信度，故障段仍未知。");
-  if (hasNumber(count) && count < minimum) tips.push(`至少需要 ${minimum} 个符合条件的历史样本。建议在同一线路、接入网络及 TUN 状态下逐步积累成功结果。`);
+  const missing = reference.current_missing_fields || [];
+  const previous = reference.historical?.median_mbps;
+  const speed = reference.app_mbps;
+  const ratio = reference.retention_percent;
+  const currentComplete = reference.current_reason === "included";
+  const next = missing.length
+    ? `历史参考未建立。缺少${missing.join("、")}。确认可填写的条件后，累计 ${minimum} 次同条件完整快测即可对照。`
+    : count < minimum ? `历史参考建立中。已有 ${count} 次同条件完整快测，还需 ${minimum - count} 次。`
+    : reference.mode === "raw" ? "历史参考未建立，可展开查看历史原值。"
+    : reference.mode === "declared" ? "按相近声明条件对照，置信度低。" : "按已核验条件对照。";
   const audit = reference.reference_samples || [];
+  const selector = select("reference-entry", {"": "全部入口", ...entryMethods}, "");
+  const rows = el("div");
+  function drawRows() {
+    const filtered = audit.filter((row) => !selector.value || row.entry_method === selector.value);
+    rows.replaceChildren(filtered.length ? table(["检测时间", "实际入口", "下载原值", "纳入状态", "依据"], filtered.map((row) => [
+      date(row.start_utc), row.entry_method ? entryMethods[row.entry_method] : "未记录", measure(row.mbps, "Mbps"),
+      row.included ? "纳入" : "排除",
+      [reasons[row.reason] || text(row.reason),
+        row.missing_fields?.length && `旧记录缺少${row.missing_fields.join("、")}`,
+        row.different_fields?.length && `不同字段为${row.different_fields.join("、")}`].filter(Boolean).join("。"),
+    ])) : el("p", {class: "empty"}, "此入口暂无原值。"));
+  }
+  drawRows();
+  selector.addEventListener("change", drawRows);
   return section("历史性能参考", el("div", {class: "stack"},
-    kv([["对照条件", knownModes[reference.mode] || "未记录"], ["有效历史样本", num(count, "未记录")],
-      ["历史下载中位数", measure(reference.historical?.median_mbps, "Mbps", "样本不足")],
-      ["历史保持率", measure(reference.retention_percent, "%", "无可用参考")]]),
-    tips.map((tip) => el("p", {class: "hint"}, tip)),
-    audit.length > 0 && el("details", {}, el("summary", {}, "历史样本纳入与排除依据"),
-      table(["检测时间", "纳入状态", "依据"], audit.map((row) => [
-        date(row.start_utc), row.included ? "纳入" : "排除", row.reason_label || reasons[row.reason] || text(row.reason),
-      ])))));
+    el("p", {}, next),
+    !currentComplete && reference.current_reason && reference.mode !== "raw" &&
+      el("p", {class: "hint"}, reasons[reference.current_reason] || "本次没有可用的完整下载。"),
+    hasNumber(previous) && meta([[currentComplete ? "本次完整下载" : "本次实测速率", measure(speed, "Mbps")],
+      ["历史中位数", measure(previous, "Mbps")], ["有效历史样本", count],
+      ...(hasNumber(ratio) ? [["本次差值", measure(speed - previous, "Mbps")], ["历史保持率", measure(ratio, "%")]] : [])]),
+    missing.includes("接入网络") && button("设置下次接入网络", () => openConditionEditor(), "link"),
+    audit.length > 0 && el("details", {}, el("summary", {}, "按入口查看历史原值与纳入依据"),
+      el("p", {class: "hint"}, "原值供低置信度查看，调整筛选只改变此处显示。"),
+      field("实际入口", selector), rows)));
 }
 
 function runDetails(run) {
@@ -1429,46 +1441,126 @@ async function loadHistory(offset = 0) {
 }
 
 function trend(label, unit, records, getter) {
-  const samples = records.map((run) => ({value: getter(run), time: run.start_utc, name: run.settings?.name}));
-  const values = samples.map(({value}) => value).filter(hasNumber);
-  if (!values.length) return el("figure", {class: "trend"}, el("figcaption", {}, label), el("p", {class: "empty"}, "所选运行暂无此指标。"));
-  const canvas = el("canvas", {role: "img", "aria-label": `${label}（${unit}），${values.length} 条观测，数值见下方运行记录。`});
-  window.requestAnimationFrame(() => {
-    if (!canvas.isConnected) return;
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    const ratio = window.devicePixelRatio || 1;
-    const width = canvas.clientWidth;
-    const height = canvas.clientHeight;
-    canvas.width = width * ratio;
-    canvas.height = height * ratio;
-    context.scale(ratio, ratio);
-    const x = (index) => 40 + index * (width - 52) / Math.max(1, samples.length - 1);
-    const guide = Math.max(1, Math.max(...values));
-    const y = (value) => height - 12 - value / guide * (height - 25);
-    context.font = getComputedStyle(canvas).getPropertyValue("--text-secondary") + " system-ui";
-    context.textBaseline = "middle";
-    for (const value of [0, guide / 2, guide]) {
-      context.fillStyle = "#4e666d";
-      context.fillText(num(value), 0, y(value));
-      context.strokeStyle = "#d9e3e5";
-      context.beginPath();
-      context.moveTo(40, y(value));
-      context.lineTo(width - 5, y(value));
-      context.stroke();
+  const samples = records.map((run) => ({run, value: getter(run), time: Date.parse(run.start_utc),
+    failure: ["failed", "cancelled", "interrupted"].includes(run.status)
+      || Boolean(run.download?.status && run.download.status !== "ok")}))
+    .filter((sample) => hasNumber(sample.time)).sort((left, right) => left.time - right.time);
+  const axes = window.NetLabMonitorCharts;
+  if (!samples.length || !axes?.niceAxis) return el("figure", {class: "trend"}, el("figcaption", {}, label),
+    el("p", {class: "empty"}, "所选运行暂无可绘制的时间记录。"));
+  const values = samples.filter((sample) => !sample.failure && hasNumber(sample.value))
+    .map(({value}) => value).sort((a, b) => a - b);
+  const cap = values.length >= 4 ? 2 * values[Math.floor((values.length - 1) * .75)] : Infinity;
+  const filteredCount = values.filter((value) => value > cap).length;
+  let focused = false, pinned = null, request = 0;
+  const shape = (tag, attributes = {}, content = "") => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    if (content) node.textContent = content;
+    return node;
+  };
+  const svg = shape("svg", {viewBox: "0 0 540 181", role: "group", "aria-label": `${label}实际时间轴`});
+  const hover = el("div", {class: "history-chart-tooltip", role: "tooltip", hidden: true});
+  const detail = el("div", {class: "history-chart-detail", "aria-live": "polite", hidden: true});
+  const caption = el("p", {class: "hint"});
+  const describe = ({run, value, time}) => [eventDate(new Date(time).toISOString()), text(run.settings?.name),
+    actualIngress(run), statusNames[run.status] || "未记录", measure(value, unit)].join(" · ");
+  const focusButton = button("聚焦常见范围", () => {
+    focused = !focused;
+    if (pinned && !pinned.failure && pinned.value > cap && focused) pick(null);
+    draw();
+  }, "link");
+
+  function pick(sample) {
+    pinned = sample;
+    const current = ++request;
+    detail.hidden = !sample;
+    hover.hidden = true;
+    if (!sample) { detail.replaceChildren(); return; }
+    const id = pathId(sample.run.id);
+    const buttons = actions(id && button("查看该次详情", () => navigate("history", {run: id}), "link"),
+      button("关闭选中记录", () => { pick(null); draw(); }, "link"));
+    detail.replaceChildren(el("strong", {}, describe(sample)), buttons);
+    if (id && sample.run.report_available) api(`/api/runs/${id}`).then((result) => {
+      if (request !== current || !detail.isConnected) return;
+      const path = allowedLink(result.report_url, `/api/runs/${id}/report`);
+      if (path) buttons.prepend(link("打开该次报告", path, true));
+    }).catch(() => {});
+  }
+
+  function draw() {
+    const visible = samples.filter((sample) => !focused || sample.failure || !hasNumber(sample.value) || sample.value <= cap);
+    const first = samples[0].time, last = Math.max(first + 1000, samples.at(-1).time);
+    const maximum = visible.reduce((value, sample) => !sample.failure && hasNumber(sample.value) ?
+      Math.max(value, sample.value) : value, 0);
+    const axis = axes.niceAxis(maximum, unit === "Mbps" ? 5 : 200);
+    const left = 59, right = 521, top = 10, bottom = 113;
+    const x = (time) => left + (time - first) * (right - left) / (last - first);
+    const y = (value) => bottom - value * (bottom - top) / axis.max;
+    const grid = axis.ticks.flatMap((value) => [
+      shape("line", {x1: left, x2: right, y1: y(value), y2: y(value), stroke: "#d5e1e4"}),
+      shape("text", {x: left - 8, y: y(value) + 4, "text-anchor": "end"}, num(value)),
+    ]);
+    const timeTicks = axes.timeTicks(first, last, 4);
+    const times = timeTicks.flatMap((time, index) => [
+      shape("line", {x1: x(time), x2: x(time), y1: top, y2: 142, stroke: "#d5e1e4"}),
+      shape("text", {x: x(time), y: 160, "text-anchor": index === 0 ? "start" : index === timeTicks.length - 1 ? "end" : "middle"},
+        date(new Date(time).toISOString(), true)),
+    ]);
+    const marks = visible.map((sample) => {
+      const bx = x(sample.time);
+      const unavailable = !hasNumber(sample.value);
+      const by = sample.failure || unavailable ? 131 : y(sample.value);
+      const color = sample.failure ? "#a51d2b" : recordedHistoryMethod(sample.run) === "http_connect" ? "#684799" : "#00695f";
+      const mark = shape("g", {tabindex: 0, role: "button", "aria-label": describe(sample),
+        "aria-pressed": String(sample === pinned), "data-run": sample.run.id || "",
+        "data-utc": sample.run.start_utc, "data-value": hasNumber(sample.value) ? sample.value : ""});
+      const point = sample.failure
+        ? shape("path", {d: `M${bx - 5},${by - 5}l10,10m0,-10l-10,10`, stroke: color, "stroke-width": 2})
+        : shape("circle", {cx: bx, cy: by, r: 5, fill: unavailable ? "white" : color,
+          stroke: unavailable ? "#4e666d" : color, "stroke-width": 2});
+      mark.append(shape("circle", {cx: bx, cy: by, r: 12, fill: "transparent"}),
+        shape("circle", {cx: bx, cy: by, r: 9, fill: "none", stroke: "#25363d", class: "history-chart-focus"}),
+        point);
+      const show = () => {
+        hover.textContent = describe(sample);
+        hover.style.left = `${Math.max(20, Math.min(80, bx / 540 * 100))}%`;
+        hover.style.top = `${by / 181 * 100}%`;
+        hover.hidden = false;
+      };
+      for (const event of ["pointerenter", "focus"]) mark.addEventListener(event, show);
+      for (const event of ["pointerleave", "blur"]) mark.addEventListener(event, () => { hover.hidden = true; });
+      const selectRun = () => { pick(pinned === sample ? null : sample); updateSelection(); };
+      mark.addEventListener("click", selectRun);
+      mark.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectRun(); }
+        if (event.key === "Escape") { pick(null); updateSelection(); }
+      });
+      return mark;
+    });
+    svg.replaceChildren(...grid, ...times, shape("line", {x1: left, x2: right, y1: 142, y2: 142, stroke: "#d5e1e4"}), ...marks);
+    focusButton.hidden = filteredCount === 0;
+    focusButton.textContent = focused ? "显示所有数值" : "聚焦常见范围";
+    caption.textContent = focused
+      ? `仅绘制 ${measure(cap, unit)} 以内的观测，暂隐藏 ${filteredCount} 个较高值。运行表仍显示全部原值。`
+      : "实心点按入口着色。叉号或空心点单列在数值轴下方。";
+  }
+
+  function updateSelection() {
+    for (const mark of svg.querySelectorAll("[data-run]")) {
+      mark.setAttribute("aria-pressed", String(mark.dataset.run === pinned?.run.id));
     }
-    context.fillStyle = "#0c625c";
-    for (const [index, {value}] of samples.entries()) {
-      if (hasNumber(value)) {
-        context.beginPath();
-        context.arc(x(index), y(value), 4, 0, 2 * Math.PI);
-        context.fill();
-      }
-    }
-  });
-  return el("figure", {class: "trend"}, el("figcaption", {}, `${label}（${unit}）`), canvas,
-    el("div", {class: "trend-axis"}, el("span", {}, date(samples[0].time, true)),
-      el("span", {}, date(samples.at(-1).time, true))));
+  }
+
+  draw();
+  return el("figure", {class: "trend"}, el("figcaption", {}, `${label}（${unit}）`),
+    el("div", {class: "history-chart-plot"}, svg, hover),
+    el("div", {class: "history-chart-legend"}, el("span", {}, "● SOCKS5"), el("span", {}, "● HTTP CONNECT"),
+      el("span", {}, "× 失败"), el("span", {}, "○ 未测")), caption, focusButton, detail);
+}
+
+function recordedHistoryMethod(run) {
+  return run.entry_method || run.details?.entry_method || "socks5";
 }
 
 function historyFilters() {
@@ -1951,88 +2043,106 @@ function parseMonitorRange(params, prefix = "") {
     {start_utc: start, end_utc: end} : undefined;
 }
 
+function setMonitorScope(params) {
+  monitorAnchor = params.anchor === "end" ? "end" : "live";
+  monitorEventId = pathId(params.event_id) || "";
+  monitorRange = parseMonitorRange(params);
+  monitorSessionId = monitorAnchor === "end" || monitorEventId || monitorRange ? pathId(params.session) || "" : "";
+  monitorMinutes = ["1", "5", "15", "60", "240", "1440"].includes(params.minutes) ? params.minutes :
+    monitorAnchor === "live" ? "auto" : "60";
+  monitorFull = monitorAnchor === "end" && params.full === "1";
+  monitorEventZoom = monitorEventId ? parseMonitorRange(params, "zoom_") : undefined;
+  monitorEventWindow = monitorEventId ? parseMonitorRange(params, "event_") : undefined;
+  monitorScopeVersion++;
+  monitorRawEpoch++;
+  state.monitorLoading = true;
+  state.monitorError = undefined;
+}
+
 function monitorQuery() {
-  const params = new URLSearchParams({anchor: monitorAnchor, minutes: monitorMinutes});
+  const params = new URLSearchParams({anchor: monitorAnchor, minutes: monitorMinutes === "auto" ? "60" : monitorMinutes});
   if (monitorSessionId) params.set("session", monitorSessionId);
-  const custom = monitorEventId ? monitorEventZoom : monitorRange;
+  const custom = monitorEventId ? monitorEventZoom || monitorEventWindow : monitorRange;
   if (custom) {
     params.set("start_utc", custom.start_utc);
     params.set("end_utc", custom.end_utc);
   } else if (monitorEventId) params.set("event_id", monitorEventId);
-  else if (monitorFull) params.set("full", "1");
+  else if (monitorFull || monitorMinutes === "auto") params.set("full", "1");
   return params;
 }
 
-function goMonitor(overrides = {}) {
-  const params = {
-    anchor: monitorAnchor, minutes: monitorMinutes, session: monitorSessionId || undefined,
-    full: monitorFull ? "1" : undefined, event_id: monitorEventId || undefined, ...monitorRange,
-    zoom_start_utc: monitorEventZoom?.start_utc, zoom_end_utc: monitorEventZoom?.end_utc, ...overrides,
-  };
-  navigate("monitor", Object.fromEntries(Object.entries(params).filter(([, value]) => value)), true, false);
+function monitorLocation(overrides = {}) {
+  return Object.fromEntries(Object.entries({
+    view: "monitor", anchor: monitorAnchor, minutes: monitorMinutes, session: monitorSessionId,
+    full: monitorFull ? "1" : "", event_id: monitorEventId, ...monitorRange,
+    zoom_start_utc: monitorEventZoom?.start_utc, zoom_end_utc: monitorEventZoom?.end_utc,
+    event_start_utc: monitorEventWindow?.start_utc, event_end_utc: monitorEventWindow?.end_utc, ...overrides,
+  }).filter(([, value]) => value));
 }
 
-function monitorModes() {
-  return actions(
-    button("实时监测", () => goMonitor({anchor: "live", session: "", event_id: "", full: "", start_utc: "", end_utc: "",
-      zoom_start_utc: "", zoom_end_utc: ""}), "", {"aria-pressed": String(monitorAnchor === "live")}),
-    button("历史回看", () => goMonitor({anchor: "end", session: state.monitor?.selected?.ended_utc ? state.monitor.selected.id : "",
-      full: "", event_id: "", start_utc: "", end_utc: "", zoom_start_utc: "", zoom_end_utc: ""}), "",
-    {"aria-pressed": String(monitorAnchor === "end")}));
+function resetMonitorEvent() {
+  return {event_id: "", zoom_start_utc: "", zoom_end_utc: "", event_start_utc: "", event_end_utc: ""};
+}
+
+function goMonitor(overrides = {}, resetChart = false) {
+  const params = monitorLocation(overrides);
+  setMonitorScope(params);
+  if (resetChart) monitorPage?.chartController?.resetRange?.();
+  window.history.replaceState(null, "", "?" + new URLSearchParams(params));
+  updateMonitorPage();
+  return loadMonitor();
+}
+
+function resumeMonitor() {
+  return goMonitor({anchor: "live", minutes: "auto", session: "", full: "", start_utc: "", end_utc: "", ...resetMonitorEvent()}, true);
+}
+
+function reviewMonitor(id) {
+  return goMonitor({anchor: "end", session: id || "", minutes: "60", full: "1", start_utc: "", end_utc: "", ...resetMonitorEvent()}, true);
 }
 
 async function loadMonitor({refresh = false} = {}) {
   if (!state.monitor_available || stopped) return;
+  const inMonitor = page === "monitor";
+  const scope = monitorScopeVersion;
+  if (refresh && monitorInFlight && monitorInFlight.scope === scope) return;
   const request = ++monitorRequest;
-  if (refresh && page === "monitor" && monitorAnchor === "end" && state.monitor?.selected?.report_state !== "pending") return;
-  const params = monitorQuery();
+  monitorInFlight = {scope, request};
+  const params = inMonitor ? monitorQuery() : new URLSearchParams({anchor: "live", minutes: "1"});
   try {
     const data = await api(`/api/monitor?${params}`);
-    if (request !== monitorRequest) return;
-    const changed = JSON.stringify(state.monitor) !== JSON.stringify(data);
+    if (request !== monitorRequest || scope !== monitorScopeVersion) return;
     const wasActive = state.monitor_active;
-    state.monitor = data;
-    state.monitorLoading = false;
-    state.monitorError = undefined;
     state.monitor_active = data.current?.status === "running";
     if (data.current?.id !== monitorStopping) monitorStopping = undefined;
+    if (inMonitor === (page === "monitor")) {
+      if (inMonitor && monitorEventId && !monitorEventZoom && !monitorEventWindow) {
+        monitorEventWindow = parseMonitorRange(data.window || {});
+        if (monitorEventWindow) window.history.replaceState(null, "", "?" + new URLSearchParams(monitorLocation()));
+      }
+      if (monitorEventId && data.window) data.window.event_id = monitorEventId;
+      state.monitor = data;
+      state.monitorLoading = false;
+      state.monitorError = undefined;
+    }
     updateTopbar();
     updateRuntime();
     if (state.monitor_active !== wasActive && page === "overview") $("overview-monitor")?.replaceWith(overviewMonitorAction());
-    if (page === "monitor" && (!refresh || changed)) {
-      const active = document.activeElement;
-      const editing = active?.matches("#monitor-session, #monitor-range, #monitor-event");
-      if (refresh && editing) return;
-      const expanded = refresh ? [...$("view").querySelectorAll("details[open]")].map((item) => item.id) : [];
-      const focusedDisclosure = refresh && active?.matches("summary") ? active.parentElement.id : "";
-      const focusedButton = refresh && $("view").contains(active) && active?.matches("button, a")
-        ? active.textContent.trim() : "";
-      render();
-      for (const id of expanded) if ($(id)) $(id).open = true;
-      if (focusedDisclosure) $(focusedDisclosure)?.querySelector("summary")?.focus({preventScroll: true});
-      if (focusedButton) {
-        const matching = [...$("view").querySelectorAll("button, a")].find((node) => node.textContent.trim() === focusedButton);
-        matching?.focus({preventScroll: true});
-      }
-    }
+    if (inMonitor && page === "monitor") updateMonitorPage();
   } catch (error) {
-    if (page === "monitor" && request === monitorRequest && !refresh) {
+    if (page === "monitor" && request === monitorRequest && scope === monitorScopeVersion) {
       state.monitorLoading = false;
       state.monitorError = error.message;
-      render();
+      updateMonitorPage();
     }
+  } finally {
+    if (monitorInFlight?.request === request) monitorInFlight = undefined;
   }
 }
 
-function monitor() {
-  return [
-    heading("监测", monitorAnchor === "end" ? "以所选会话的结束时间回看，可以打开完整会话或选段报告。"
-      : "按当前时间查看轻量 HTTPS 探针、网卡和本地网关。", monitorModes()),
-    !state.monitor_available ?
-      section("监测暂未开放", el("p", {class: "empty"},
-        "当前服务仅提供即时检测。"),
-      button("前往即时检测", () => navigate("quick"), "link")) : monitorAvailable(),
-  ];
+function monitorUnavailable() {
+  return [heading("监测"), section("监测暂未开放", el("p", {class: "empty"}, "当前服务仅提供即时检测。"),
+    button("前往即时检测", () => navigate("quick"), "link"))];
 }
 
 function monitorConfiguration(prefix, saved, fixedSeconds, useAutomaticBudget) {
@@ -2058,6 +2168,7 @@ function monitorConfiguration(prefix, saved, fixedSeconds, useAutomaticBudget) {
   const automatic = el("input", {type: "checkbox", id: prefix + "-auto-budget", checked: saved.budget == null});
   const boost = el("input", {type: "checkbox", id: prefix + "-boost", checked: saved.boost});
   const planned = el("div", {role: "status"});
+  const preciseBudget = el("div");
   const boostWarning = el("p", {class: "notice", hidden: true}, "自动加密已开启。异常预留为 0 时只记录异常事件，无法加密采样。");
   let followEstimate = saved.budget == null;
   let priorBudget = initialBudget;
@@ -2074,9 +2185,11 @@ function monitorConfiguration(prefix, saved, fixedSeconds, useAutomaticBudget) {
     }
     const confirmed = automaticBudget ? total : budget.valueAsNumber;
     planned.replaceChildren(valid ? meta([
-      ["常规估算", measure(base, "B")], ["异常预留", measure(extra, "B")],
-      ["会话总预算", measure(confirmed, "B")], ["可用于常规探针", measure(Math.max(0, confirmed - extra), "B")],
+      ["常规估算", monitorBytes(base)], ["异常预留", monitorBytes(extra)],
+      ["会话总预算", monitorBytes(confirmed)], ["可用于常规探针", monitorBytes(Math.max(0, confirmed - extra))],
     ]) : el("p", {class: "hint"}, "请填写时长、采样间隔和预留以查看估算。"));
+    preciseBudget.replaceChildren(meta([["总预算", measure(confirmed, "B")], ["常规估算", measure(base, "B")],
+      ["异常预留", measure(extra, "B")]]));
     boostWarning.hidden = !(boost.checked && extra === 0);
   };
   budget.addEventListener("input", () => { followEstimate = false; update(); });
@@ -2099,11 +2212,20 @@ function monitorConfiguration(prefix, saved, fixedSeconds, useAutomaticBudget) {
         field("异常采样预留（B）", reserve, "额度包含在会话总预算中。"),
         field("应用载荷总预算（B）", budget, "总预算和预留均为 0 时仅观测网卡。")),
       useAutomaticBudget && el("label", {for: automatic.id}, automatic, "按时长和间隔自动估算总预算"),
-      el("label", {for: boost.id}, boost, "连续失败时自动开始短时加密采样"),
-      actions(button("预留一次加密窗口", () => { reserve.value = maxReserve; update(); }, "link")),
+      el("label", {for: boost.id}, boost, "连续失败达到提醒次数时提高检测频率"),
+      actions(button("开启异常加频并预留一次窗口", () => {
+        const current = budget.valueAsNumber;
+        const previousReserve = reserve.valueAsNumber;
+        boost.checked = true;
+        reserve.value = maxReserve;
+        if (!budget.disabled && !followEstimate && hasNumber(current) && hasNumber(previousReserve)) {
+          budget.value = Math.min(ceiling(), Math.max(maxReserve, current - previousReserve + maxReserve));
+        }
+        update();
+      }, "link")),
       boostWarning,
       el("p", {class: "hint"}, `常规探针每次以 16 KiB 为目标。短时加密采样每 ${boostInterval} 秒一次，最长 ${boostWindow} 秒，冷却 ${cooldown} 秒。未预留、预算不足或正在冷却时会记录跳过原因。主动预算用完后继续采集网卡。`),
-      planned),
+      planned, el("details", {}, el("summary", {}, "查看精确字节"), preciseBudget)),
   };
 }
 
@@ -2125,17 +2247,8 @@ function monitorDialog(seconds) {
       if (error.status === 409 || error.status === 400) await syncState(false).catch(() => {});
       throw error;
     }
-    monitorSessionId = "";
-    monitorEventId = "";
-    monitorMinutes = "60";
-    monitorAnchor = "live";
-    monitorFull = false;
-    monitorRange = monitorEventZoom = undefined;
-    monitorRawPages = {};
-    monitorRawEpoch++;
-    window.history.replaceState(null, "", "?view=monitor");
     dialog.close();
-    await loadMonitor();
+    await resumeMonitor();
     showNotice("监测已启动。");
   });
 }
@@ -2154,80 +2267,264 @@ function markMonitor() {
   });
 }
 
-function monitorFilters(data) {
-  const available = new Map((data.sessions || []).filter((session) => pathId(session.id) && session.ended_utc)
-    .map((session) => [session.id, `${eventDate(session.ended_utc)}（${text(session.settings?.name)}）`]));
-  if (monitorSessionId && data.selected && !available.has(monitorSessionId)) {
-    available.set(monitorSessionId, `${eventDate(data.selected.started_utc)}（${text(data.selected.settings?.name)}）`);
-  }
-  const anchored = monitorAnchor === "end";
-  const sessionInput = select("monitor-session", [["", "最近结束的会话"], ...available], monitorSessionId);
-  const prefix = anchored ? "结束前" : "近";
-  const ranges = [["1", `${prefix} 1 分钟`], ["5", `${prefix} 5 分钟`], ["15", `${prefix} 15 分钟`],
-    ["60", `${prefix} 1 小时`], ["240", `${prefix} 4 小时`], ["1440", `${prefix} 24 小时`]];
-  if (anchored) ranges.push(["full", "完整会话"]);
-  if (monitorRange) ranges.push(["custom", "自选范围"]);
-  const range = select("monitor-range", ranges, monitorFull ? "full" : monitorRange ? "custom" : monitorMinutes);
-  const eventEntries = (data.event_index || []).filter((event) => pathId(event.event_id))
-    .map((event) => [event.event_id, `${eventDate(event.utc)}（${monitorEvent(event.kind)}）`]);
-  const eventInput = select("monitor-event", [["", "按上方时间范围浏览"], ...eventEntries], monitorEventId);
-  const leaveEvent = () => goMonitor({event_id: "", session: anchored ? monitorSessionId : "",
-    zoom_start_utc: "", zoom_end_utc: ""});
-  sessionInput.addEventListener("change", () => goMonitor({session: sessionInput.value, event_id: "",
-    start_utc: "", end_utc: "", zoom_start_utc: "", zoom_end_utc: ""}));
-  range.addEventListener("change", () => goMonitor({minutes: ["full", "custom"].includes(range.value) ? monitorMinutes : range.value,
-    full: range.value === "full" ? "1" : "", event_id: "", session: anchored ? monitorSessionId : "",
-    start_utc: "", end_utc: "", zoom_start_utc: "", zoom_end_utc: ""}));
-  eventInput.addEventListener("change", () => {
-    if (eventInput.value) goMonitor({session: data.selected?.id, event_id: eventInput.value, zoom_start_utc: "", zoom_end_utc: ""});
-    else leaveEvent();
-  });
-  return el("div", {class: "fields"}, el("div", {class: "fields inline"},
-    anchored && field("监测会话", sessionInput), field("时间范围", range)),
-    eventEntries.length > 0 && field("回看异常前后", eventInput, "选择一次事件，查看前后各两分钟。"),
-    monitorEventId && actions(button("退出事件回看", leaveEvent)));
-}
-
 function monitorStatus(status) {
   const map = {running: "监测中", stopping: "正在停止", stopped: "已停止", complete: "监测完成",
-    completed: "监测完成", context_changed: "路径变化，已结束", interrupted: "已中断", failed: "运行失败", budget: "主动预算用完"};
+    completed: "监测完成", context_changed: "路径变化，已结束", interrupted: "已中断", failed: "运行失败"};
   return badge(status, map[status] || statusNames[status] || text(status));
 }
 
-function monitorAvailable() {
-  const data = state.monitor;
-  if (state.monitorError && !state.monitorLoading) return section("无法读取监测", el("p", {role: "alert"}, state.monitorError));
-  if (!data || state.monitorLoading) return section("监测状态", el("p", {class: "empty", role: "status"}, "正在读取监测状态…"));
-  const current = data.current;
-  const active = ["running", "stopping"].includes(current?.status);
-  const selected = data.selected || current;
-  const statistics = data.summary || {};
-  const startDisabled = !availableCondition() || active || stopped;
-  const headerActions = active ?
-    actions(button("标记此刻网络异常", markMonitor, "primary", {disabled: current.status !== "running" || Boolean(monitorStopping)}),
-      button(monitorStopping ? "正在停止" : "停止监测", () => confirmAction("停止本次监测",
-      "确认后，NetLab 将结束采样并保存已取得的记录。你仍可浏览历史或继续快测。", "确认停止", async () => {
-      const result = await api("/api/monitor/stop", {confirmed: true});
-      if (result.stopping || result.stopped) monitorStopping = current.id;
-      await loadMonitor();
-      return "已请求停止监测。";
-    }, true), "destructive", {disabled: current.status === "stopping" || Boolean(monitorStopping)})) :
-    actions(button("观察 1 分钟", () => monitorDialog(60), "primary", {disabled: startDisabled}),
-      button("观察 5 分钟", () => monitorDialog(300), "", {disabled: startDisabled}),
-      button("持续监测", () => monitorDialog(), "", {disabled: startDisabled}));
+function updateMonitorRegion(node, key, content) {
+  const next = JSON.stringify(key);
+  if (next === node.dataset.renderKey) return;
+  node.dataset.renderKey = next;
+  const active = document.activeElement;
+  const focusKey = node.contains(active) && active.matches("a, button, summary")
+    ? active.dataset.focusKey || active.textContent : "";
+  node.replaceChildren(...[content()].flat(Infinity).filter((item) => item != null && item !== false));
+  if (focusKey) Array.from(node.querySelectorAll("a, button, summary")).find((item) =>
+    (item.dataset.focusKey || item.textContent) === focusKey)?.focus({preventScroll: true});
+}
 
-  return [
-    el("div", {class: "monitor-controls"},
-      section("监测状态", el("div", {class: "stack"},
-        current ? meta([["状态", monitorStatus(monitorStopping ? "stopping" : current.status)],
-          ["线路", current.settings?.name], ["实际检测方式", actualIngress(current)],
-          ["本次接入网络", current.environment?.network_name], ["本次 TUN 声明", tun(current.environment)]]) :
-          el("p", {class: "hint"}, availableCondition() ? "当前没有监测任务。" : "请从顶部确认检测条件后启动监测。"),
-        headerActions), button("查看顶部检测条件", () => openConditionEditor(), "link")),
-      section(monitorAnchor === "end" ? "历史回看范围" : "实时查看范围", monitorFilters(data))),
-    selected ? monitorDetails(data, selected, statistics) : section("所选时间窗质量",
-      el("p", {class: "empty"}, monitorAnchor === "end" ? "暂无已结束的监测会话。" : "当前没有监测任务，所选时间窗没有样本。")),
-  ];
+function updateMonitorSelect(input, choices, value) {
+  const existing = new Map(Array.from(input.options, (option) => [option.value, option]));
+  for (const [key, label] of choices) {
+    const previous = existing.get(key);
+    if (previous) {
+      if (previous.textContent !== label) previous.textContent = label;
+      existing.delete(key);
+    } else input.add(el("option", {value: key}, label));
+  }
+  for (const option of existing.values()) option.remove();
+  if (input.value !== value) input.value = value;
+}
+
+function monitorDetailsShell(id, label) {
+  const body = el("div", {class: "stack"});
+  return {body, shell: el("details", {id, class: "monitor-detail"},
+    el("summary", {}, el("h2", {}, label)), body)};
+}
+
+function createMonitorPage() {
+  const live = button("实时监测", resumeMonitor);
+  const history = button("历史回看", () => reviewMonitor(state.monitor?.sessions?.find((item) => item.ended_utc)?.id));
+  const headingHint = el("p", {class: "hint"});
+  const title = el("div", {class: "page-heading"}, el("div", {}, el("h1", {id: "page-title"}, "监测"), headingHint), actions(live, history));
+  const liveTitle = el("h2", {}, "监测未运行");
+  const liveStatus = el("div", {class: "stack", id: "monitor-live-status"});
+  const liveActions = el("div", {class: "actions"});
+  const primary = el("section", {class: "card monitor-primary"}, el("div", {class: "card-header"}, liveTitle,
+    button("调整检测条件", () => openConditionEditor(), "link")), liveStatus, liveActions);
+  const range = select("monitor-range", [], "");
+  const session = select("monitor-session", [], "");
+  const event = select("monitor-event", [], "");
+  const sessionField = field("监测会话", session);
+  const eventField = field("异常事件", event);
+  const scopeTitle = el("h2", {}, "时间范围");
+  const scopeLabel = el("p", {id: "monitor-scope-status", class: "hint", role: "status"});
+  const reportLinks = el("div");
+  const refocus = () => range.focus({preventScroll: true});
+  const resume = button("恢复实时", () => { resumeMonitor(); refocus(); }, "primary");
+  const exitEvent = button("退出事件回看", () => {
+    const sessionId = monitorAnchor === "end" || monitorRange ? monitorSessionId : "";
+    goMonitor({session: sessionId, ...resetMonitorEvent()}, true);
+    refocus();
+  });
+  const scopeMessage = el("p", {class: "hint monitor-sample-coverage"});
+  const scope = el("section", {class: "card stack monitor-scope"}, el("div", {class: "card-header"},
+    scopeTitle, actions(resume, exitEvent)),
+    el("div", {class: "fields inline monitor-range-fields"}, field("时间范围", range), sessionField, eventField),
+    scopeLabel, scopeMessage, reportLinks);
+  session.addEventListener("change", () => goMonitor({session: session.value, start_utc: "", end_utc: "", ...resetMonitorEvent()}, true));
+  range.addEventListener("change", () => {
+    if (range.value === "custom") return;
+    goMonitor({minutes: range.value === "full" ? "60" : range.value, full: range.value === "full" ? "1" : "",
+      session: monitorAnchor === "end" ? monitorSessionId : "", start_utc: "", end_utc: "", ...resetMonitorEvent()}, true);
+  });
+  event.addEventListener("change", () => {
+    if (event.value) goMonitor({session: state.monitor?.selected?.id, ...resetMonitorEvent(), event_id: event.value}, true);
+    else goMonitor({session: monitorAnchor === "end" || monitorRange ? monitorSessionId : "", ...resetMonitorEvent()}, true);
+  });
+  const chartHost = el("div", {class: "monitor-chart-host"});
+  const chart = section("网卡与响应时间轴", chartHost);
+  chart.hidden = true;
+  const whole = monitorDetailsShell("monitor-whole", "整次会话统计");
+  const selected = monitorDetailsShell("monitor-window", "所选时间窗质量");
+  const recent = monitorDetailsShell("monitor-recent", "5 分钟和 15 分钟质量");
+  const comparison = monitorDetailsShell("monitor-comparison", "低流量时与较高流量时的网页响应");
+  const events = monitorDetailsShell("monitor-events", "监测事件");
+  const budget = monitorDetailsShell("monitor-budget-detail", "采样间隔与预算");
+  const activeRaw = createMonitorRaw("active");
+  const passiveRaw = createMonitorRaw("passive");
+  const detailPanel = el("section", {class: "card monitor-secondary"},
+    el("h2", {}, "统计与样本"),
+    whole.shell, selected.shell, recent.shell, comparison.shell, events.shell, budget.shell, activeRaw.root, passiveRaw.root,
+    el("details", {id: "monitor-explain", class: "monitor-detail"}, el("summary", {}, "判断指南"),
+      el("div", {class: "stack"},
+        el("p", {}, "网卡速率是本机物理接口实际流量。HTTPS 主动探针的表现不能代表所有业务的丢包或线路容量。"),
+        el("p", {}, "P95 至少需要 20 个有效响应。监测历史参考需要每场至少 5 次常规成功和符合条件的历史会话；两项各自计算。"),
+        el("p", {}, "连续变慢单独记录。自动提高检测频率根据连续失败和会话预留执行。"))));
+  detailPanel.hidden = true;
+  const root = el("div", {class: "stack monitor-page"}, title, primary, scope, chart, detailPanel);
+  return {root, headingHint, live, history, liveTitle, liveStatus, liveActions, scopeTitle, scopeLabel,
+    scopeMessage, session, sessionField, range, event, eventField, resume, exitEvent, reportLinks,
+    chart, chartHost, detailPanel, whole, selected, recent, comparison, events, budget, activeRaw, passiveRaw};
+}
+
+function monitorPhase(data) {
+  const phase = data.current_snapshot?.activity || data.activity;
+  const names = {routine: "正在执行轻量 HTTPS 探针", boost: "正在提高检测频率", paused: "主动检测已暂停",
+    routine_complete: "常规探针计划已完成，仅记录网卡流量", passive_only: "只记录网卡流量，已停止主动测试",
+    disabled: "只记录网卡流量，未启用主动检测"};
+  return phase === "passive_only" && data.current?.budget === 0 ? names.disabled : names[phase] || "等待探针记录";
+}
+
+function monitorCurrentQuality(data, stats) {
+  const phase = data.current_snapshot?.activity || data.activity;
+  if (["paused", "passive_only", "routine_complete", "disabled"].includes(phase)) return "当前主动检测停止或暂停";
+  if (data.current_snapshot?.slow_event) return "会话中观察到连续响应变慢";
+  if (!stats.active_attempts) return "等待有效 HTTPS 观测";
+  if (stats.last_active_status === "ok") return stats.active_failed ? "最近探针成功，本次曾有请求失败" : "本次未见 HTTPS 探针失败";
+  if (stats.last_active_status === "not_measured") return "最近采样缺测，当前质量无法判断";
+  return "最近一次 HTTPS 请求未成功";
+}
+
+function updateMonitorPrimary(view, data) {
+  const current = data?.current;
+  const recent = data?.sessions?.find((session) => session.ended_utc);
+  const snapshot = data?.current_snapshot;
+  const running = current?.status === "running";
+  const stopping = running && Boolean(monitorStopping);
+  const phase = data && running ? monitorPhase(data) : "";
+  const stats = snapshot?.stats || current?.summary || {};
+  const iface = snapshot?.interface || {};
+  const ifaceRecent = snapshot ? iface.state === "recent" : true;
+  const quality = running ? monitorCurrentQuality(data, stats) : "";
+  const networkUnknown = running && !snapshot?.environment?.network_name && !current.environment?.network_name &&
+    !activeCondition()?.environment?.network_name;
+  view.liveTitle.textContent = stopping ? "正在停止监测" : running ? "监测运行中" : recent ? "当前未运行，最近会话已结束" : "监测未运行";
+  updateMonitorRegion(view.liveStatus, [running, phase, snapshot, stats, quality, recent?.id, state.monitorLoading], () => {
+    if (!running) return el("p", {class: "hint"}, data ?
+      "选择时长即可开始观察。" : state.monitorLoading ? "正在读取监测状态…" : "暂时无法读取监测状态。");
+    const currentInfo = snapshot || current;
+    return [
+      meta([["线路", text(currentInfo.settings?.name)], ["实际入口", actualIngress(currentInfo)],
+        ["接入网络", text(currentInfo.environment?.network_name)], ["TUN 声明", tun(currentInfo.environment)],
+        ["已运行", elapsedText(snapshot?.elapsed_seconds ?? stats.elapsed_seconds)], ["剩余时间", elapsedText(snapshot?.remaining_seconds)]]),
+      el("p", {class: "monitor-quality-line"}, el("strong", {}, quality), el("span", {}, phase)),
+      el("div", {class: "metrics monitor-primary-metrics"},
+        metric("网卡实际接收", ifaceRecent ? iface.rx_mbps ?? stats.rx_latest_mbps : null, "Mbps",
+          ifaceRecent ? iface.name || "物理网卡" : "暂缺近期网卡观测"),
+        metric("网卡实际发送", ifaceRecent ? iface.tx_mbps ?? stats.tx_latest_mbps : null, "Mbps",
+          ifaceRecent ? iface.name || "物理网卡" : "暂缺近期网卡观测"),
+        metric("HTTPS 成功请求", stats.active_ok, "次", hasNumber(stats.active_attempts) ? `共尝试 ${num(stats.active_attempts)} 次` : "等待采样"),
+        metric("典型首字节", stats.ttfb_median_ms, "ms", "本次有效样本中位数"),
+        metric("最近网关响应", stats.rtt_latest_ms, "ms", "本地网关")),
+      meta([["最近有效 HTTPS 测试", eventDate(stats.last_success_utc || (stats.last_active_status === "ok" ? stats.last_probe_utc : null))],
+        ["最慢首字节", measure(stats.slowest_ttfb_ms, "ms")], ["请求失败", num(stats.active_failed, "未记录")],
+        ["最近网卡采样", eventDate(iface.utc || stats.last_passive_utc)]]),
+    ];
+  });
+  const canStart = availableCondition() && Boolean(data);
+  updateMonitorRegion(view.liveActions, [running, stopping, current?.id, recent?.id, canStart, networkUnknown], () => running ? [
+    button("标记此刻网络异常", markMonitor, "primary", {disabled: stopping}),
+    button(stopping ? "正在停止" : "停止监测", () => confirmAction("停止本次监测",
+      "确认后，NetLab 会结束采样并保存记录与完整报告。", "确认停止", async () => {
+        const result = await api("/api/monitor/stop", {confirmed: true});
+        if (result.stopping || result.stopped) monitorStopping = current.id;
+        await loadMonitor();
+        return "已请求停止监测。";
+      }, true), "destructive", {disabled: stopping}),
+    networkUnknown && button("保存接入网络名称", () => { openConditionEditor(); $("condition-network")?.focus(); }, "link"),
+  ] : [
+    button("观察 10 分钟", () => monitorDialog(600), "primary", {disabled: !canStart}),
+    button("观察 20 分钟", () => monitorDialog(1200), "", {disabled: !canStart}),
+    button("观察 30 分钟", () => monitorDialog(1800), "", {disabled: !canStart}),
+    button("持续监测", () => monitorDialog(), "", {disabled: !canStart}),
+    recent && button("查看刚结束的会话", () => reviewMonitor(recent.id), "link"),
+    button("观察 1 分钟", () => monitorDialog(60), "link", {disabled: !canStart}),
+    button("观察 5 分钟", () => monitorDialog(300), "link", {disabled: !canStart}),
+  ]);
+}
+
+function updateMonitorFilters(view, data) {
+  const history = monitorAnchor === "end";
+  const frozen = Boolean(monitorEventId || monitorRange);
+  view.live.setAttribute("aria-pressed", String(!history));
+  view.history.setAttribute("aria-pressed", String(history));
+  view.headingHint.textContent = history ? "历史回看以会话结束为锚。顶部状态显示当前监测。" : "HTTPS 主动探针；不代表实际业务丢包或线路容量。";
+  view.scopeTitle.textContent = monitorEventId ? "异常前后时间窗" : history ? "历史回看范围" : frozen ? "自选范围" : "实时查看范围";
+  view.resume.hidden = !history && !frozen;
+  view.exitEvent.hidden = !monitorEventId;
+  view.sessionField.hidden = !history;
+  const sessions = [["", "最近结束的会话"], ...(data?.sessions || []).filter((item) => pathId(item.id) && item.ended_utc)
+    .map((item) => [item.id, `${eventDate(item.ended_utc)}（${text(item.settings?.name)}）`])];
+  if (monitorSessionId && !sessions.some(([id]) => id === monitorSessionId)) {
+    sessions.push([monitorSessionId, text(data?.selected?.settings?.name, "所选会话")]);
+  }
+  updateMonitorSelect(view.session, sessions, monitorSessionId);
+  const prefix = history ? "结束前" : "近";
+  const ranges = ["1", "5", "15", "60"].map((amount) => [amount, `${prefix} ${amount} 分钟`]);
+  if (history) ranges.push(["240", "结束前 4 小时"], ["1440", "结束前 24 小时"], ["full", "完整会话"]);
+  else ranges.unshift(["auto", "自动适应本次会话"]);
+  if (monitorRange) ranges.push(["custom", "自选范围"]);
+  updateMonitorSelect(view.range, ranges, monitorFull ? "full" : monitorRange ? "custom" : monitorMinutes);
+  const eventEntries = (data?.event_index || []).filter((item) => pathId(item.event_id))
+    .map((item) => [item.event_id, `${eventDate(item.utc)}（${monitorEvent(item.kind)}）`]);
+  if (monitorEventId && !eventEntries.some(([id]) => id === monitorEventId)) eventEntries.push([monitorEventId, "所选事件"]);
+  view.eventField.hidden = eventEntries.length === 0;
+  updateMonitorSelect(view.event, [["", "选择异常前后两分钟"], ...eventEntries], monitorEventId);
+  const scope = data?.window || {};
+  const dates = scope.start_utc && scope.end_utc ? `${eventDate(scope.start_utc)} 至 ${eventDate(scope.end_utc)}` : "";
+  const label = frozen ? "已暂停跟随实时。" : "";
+  const session = history && data?.selected ? `历史会话：${text(data.selected.settings?.name)}。` : "";
+  const loadText = state.monitorError ? `无法刷新：${state.monitorError}` : state.monitorLoading ? "正在更新范围…" : "";
+  const next = [loadText, label, session, dates].filter(Boolean).join(" ");
+  if (view.scopeLabel.textContent !== next) view.scopeLabel.textContent = next;
+  const coverage = scope.cleaned ? "这段原始样本已清理，仍可查看整次统计和事件。"
+    : data?.selected && data.points?.length ?
+      `原始样本 ${num(scope.raw_count ?? data.points.length)} 个${scope.aggregated ? `，图表按 ${measure(scope.bucket_seconds, "秒")} 汇总` : ""}。`
+      : history && !data?.selected ? "暂无已结束的监测会话。" : "所选时间窗没有样本。";
+  if (view.scopeMessage.textContent !== coverage) view.scopeMessage.textContent = coverage;
+}
+
+function updateMonitorPage() {
+  const container = $("view");
+  if (!monitorPage?.root.isConnected) {
+    monitorPage = createMonitorPage();
+    container.replaceChildren(monitorPage.root);
+  }
+  const view = monitorPage;
+  const data = state.monitor;
+  updateMonitorPrimary(view, data);
+  updateMonitorFilters(view, data);
+  if (!data || state.monitorLoading) return;
+  const session = data.selected;
+  view.chart.hidden = !session;
+  view.detailPanel.hidden = !session;
+  updateMonitorRegion(view.reportLinks, [session?.id, session?.status, session?.report_state,
+    Boolean(session?.report_url), Boolean(session?.window_report_url)], () => monitorReportActions(session, data));
+  if (session) {
+    const urls = {"打开完整会话报告": session.report_url, "打开选段报告": session.window_report_url,
+      "下载选段报告": session.window_download_url};
+    for (const anchor of view.reportLinks.querySelectorAll("a")) {
+      const href = allowedLink(urls[anchor.textContent], `/api/monitor/${session.id}/report`);
+      if (href && anchor.getAttribute("href") !== href) anchor.setAttribute("href", href);
+    }
+  }
+  if (!session) return;
+  if (view.chartData !== data) {
+    view.chartData = data;
+    if (view.chartController) view.chartController.update(data);
+    else if (window.NetLabMonitorCharts) view.chartController = window.NetLabMonitorCharts.mount(view.chartHost, data, {
+      onRange: (range) => {
+        if (monitorEventId) return goMonitor({zoom_start_utc: range?.start_utc || "", zoom_end_utc: range?.end_utc || ""});
+        return goMonitor({session: range ? state.monitor?.selected?.id : monitorAnchor === "end" ? monitorSessionId : "",
+          start_utc: range?.start_utc || "", end_utc: range?.end_utc || ""});
+      },
+    });
+    else view.chartHost.replaceChildren(el("p", {class: "empty"}, "图表暂不可用，可展开逐项样本查看数值。"));
+  }
+  updateMonitorDetails(view, data);
 }
 
 function monitorReportActions(session, data, {compact = false} = {}) {
@@ -2257,6 +2554,10 @@ function monitorQualityEvidence(stats, options = {}) {
   const elapsed = (metric) => measure(metric, "ms");
   const latestTtfb = stats.latest_ttfb_ms ?? stats.ttfb_latest_ms;
   const latestTotal = stats.latest_total_ms ?? stats.total_latest_ms;
+  const p95Count = 20;
+  const missingP95 = [["首字节", stats.ttfb_valid_samples], ["总耗时", stats.total_valid_samples]]
+    .filter(([, count]) => hasNumber(count) && count < p95Count)
+    .map(([label, count]) => `${label} ${num(count)} 个有效响应，还缺 ${num(p95Count - count)} 个`);
   return el("div", {class: "stack"},
     meta([["最近探针", eventDate(stats.last_probe_utc)], ["有效请求", num(stats.active_attempts, "未记录")],
       ["请求失败", num(stats.active_failed, "未记录")], ["最长连续失败", num(stats.longest_failure_streak, "未记录")],
@@ -2268,45 +2569,49 @@ function monitorQualityEvidence(stats, options = {}) {
       ["请求总耗时", elapsed(latestTotal), elapsed(stats.best_total_ms ?? stats.total_min_ms), elapsed(stats.total_median_ms),
         elapsed(stats.slowest_total_ms ?? stats.total_max_ms), elapsed(stats.total_p95_ms)],
     ]),
-    options.compact ? null : el("p", {class: "hint"}, "P95 表示约 95% 的有效观测不高于这个数值。样本不足时显示未测。"),
+    options.compact ? null : el("p", {class: "hint"}, missingP95.length ?
+      `P95 每项需要 20 个有效响应。${missingP95.join("；")}。继续按原条件观察即可。`
+      : "P95 表示约 95% 的有效观测不高于此值。"),
     meta([["最近网关 RTT", elapsed(stats.rtt_latest_ms)], ["网卡最近接收", measure(stats.rx_latest_mbps, "Mbps")],
       ["网卡最近发送", measure(stats.tx_latest_mbps, "Mbps")], ["网卡接收峰值", measure(stats.rx_peak_mbps, "Mbps")],
       ["网卡发送峰值", measure(stats.tx_peak_mbps, "Mbps")]]));
 }
 
-function monitorReference(reference, stats, stoppedProbes) {
-  const recorded = reference?.count ?? reference?.sample_count;
-  const available = hasNumber(recorded) && recorded > 0 && hasNumber(reference?.ttfb_median_ms ?? reference?.median_ms);
-  const reasons = {no_history: "尚无可比历史", insufficient_samples: "相同条件的历史样本不足",
-    conditions_unknown: "接入条件不完整，尚无可比历史", conditions_differ: "历史条件不同",
-    not_available: "尚无可比历史"};
-  const label = stoppedProbes ? "只记录网卡流量，已停止主动测试"
-    : !stats.active_attempts ? "所选时段暂无有效 HTTPS 请求"
-      : stats.active_failed > 0 ? "本时间窗观察到 HTTPS 请求失败"
-        : available ? "可达，本时间窗未见 HTTPS 请求失败" : "可达，暂未观察到探针失败，尚无可比历史";
-  return el("div", {class: "stack"}, el("p", {}, badge(stoppedProbes || stats.active_failed > 0 ? "partial" : "unavailable", label)),
-    available && meta([["可比历史样本", num(recorded)], ["历史首字节中位数", measure(reference.ttfb_median_ms ?? reference.median_ms, "ms")]]),
-    el("p", {class: "hint"}, text(reference?.reason_label || reasons[reference?.reason] || reference?.reason ||
-      (available ? "参考相同线路配置、入口、接入网络、TUN、目标及相近时段。" : "参考样本不足时仅显示观测。"),
-    "尚无可比历史")),
-    el("p", {class: "hint"}, "HTTPS 请求失败率只反映固定探针，业务丢包与线路容量未测。"));
+function monitorHistoryReference(reference, stats) {
+  if (!reference) return el("p", {class: "hint"}, "尚无监测历史参考。短时观测仍可查看实际样本。");
+  const {current_samples: count, current_needed: needed, minimum_per_session: minimum = 5} = reference;
+  return el("div", {class: "stack"}, el("h3", {}, "监测历史参考"),
+    reference.mode === "matched" && meta([["历史场次", num(reference.session_count)],
+      ["常规成功样本", num(reference.sample_count)], ["历史首字节中位数", measure(reference.ttfb_median_ms, "ms")],
+      ["本次常规首字节中位数", measure(stats.base_ttfb_median_ms, "ms")],
+      ["本次与历史的差值", hasNumber(stats.base_ttfb_median_ms) && hasNumber(reference.ttfb_median_ms) ?
+        measure(stats.base_ttfb_median_ms - reference.ttfb_median_ms, "ms") : "未测"]]),
+    el("p", {class: "hint"}, reference.reason || "尚无符合相同条件的历史。"),
+    hasNumber(count) && el("p", {class: "hint"}, needed > 0 ?
+      `本次已有 ${num(count)} 次常规成功，还缺 ${num(needed)} 次达到每场 ${num(minimum)} 次的参考门槛。`
+      : `本次已达到每场 ${num(minimum)} 次常规成功的门槛。`));
 }
 
 function monitorCohorts(stats) {
   const cohorts = stats.cohorts;
+  if (!cohorts) return el("p", {class: "hint"}, "当前没有可比较的分组统计。");
+  const needed = cohorts.minimum_per_group || 3;
+  const low = cohorts.low || {}, high = cohorts.high || {};
   const groups = [
-    ["低流量时", cohorts?.low, "接收或发送的较大值 ≤ 0.1 Mbps"],
-    ["较高流量时", cohorts?.high, "接收或发送的较大值 ≥ 1 Mbps"],
-    ["未分组", cohorts?.ungrouped, "流量介于两组之间，或缺少可匹配的网卡窗口"],
+    ["低流量时", low, `接收或发送的较大值 ≤ ${measure(cohorts.low_max_mbps, "Mbps")}`],
+    ["较高流量时", high, `接收或发送的较大值 ≥ ${measure(cohorts.high_min_mbps, "Mbps")}`],
+    ["未分组", {count: cohorts.ungrouped}, "速率介于两组之间，或没有对应的网卡窗口"],
   ];
-  const needed = cohorts?.minimum_samples || 3;
-  return el("details", {id: "monitor-comparison"}, el("summary", {}, "低流量时与较高流量时的网页响应"),
-    cohorts ? table(["观察分组", "依据", "成功请求", "首字节中位数", "还需成功样本"], groups.map(([label, group, basis], index) => {
-      const count = group?.count ?? group?.successes ?? (hasNumber(group) ? group : undefined);
-      return [label, basis, num(count, "未记录"),
-        measure(group?.ttfb_median_ms ?? group?.median_ms, "ms"), index < 2 && hasNumber(count) ? num(Math.max(0, needed - count)) : "—"];
-    })) : el("p", {class: "hint"}, "当前没有可比较的分组统计。"),
-    el("p", {class: "hint"}, "分组使用请求时最近的物理网卡窗口。这是本机流量与响应的同时观察。"));
+  const missing = groups.slice(0, 2).map(([title, group]) =>
+    group.count < needed ? `${title}仅 ${num(group.count)} 次，还缺 ${num(needed - group.count)} 次` : "").filter(Boolean);
+  return [
+    missing.length ? el("p", {}, `目前无法比较：${missing.join("；")}。照常用网即可继续积累样本。`)
+      : meta([["较高流量组与低流量组首字节中位数差", measure(cohorts.delta_ms, "ms")],
+        ["相对低流量组变化", measure(cohorts.delta_pct, "%")]]),
+    table(["观察分组", "依据", "成功请求", "首字节中位数"], groups.map(([title, group, basis]) =>
+      [title, basis, num(group.count, "未记录"), measure(group.ttfb_median_ms, "ms")])),
+    el("p", {class: "hint"}, "用请求附近的物理网卡速率分组，同时观察流量与响应。分组阈值只用于观察。"),
+  ];
 }
 
 function monitorRecent(data) {
@@ -2316,123 +2621,117 @@ function monitorRecent(data) {
       num(stats.active_failed, "未记录"), measure(stats.ttfb_median_ms, "ms"),
       measure(stats.total_median_ms, "ms"), num(stats.valid_windows, "未记录")];
   });
-  return el("details", {id: "monitor-recent"}, el("summary", {}, "5 分钟和 15 分钟质量"),
-    table(["范围", "有效请求", "失败", "首字节中位数", "总耗时中位数", "有效网卡窗口"], rows));
+  return table(["范围", "有效请求", "失败", "首字节中位数", "总耗时中位数", "有效网卡窗口"], rows);
 }
 
-function monitorDetails(data, selected, stats) {
-  const points = data.points || [];
-  const events = data.events || [];
+function monitorBytes(value) {
+  return hasNumber(value) ? dataSize(value) : "未记录";
+}
+
+function updateMonitorDetails(view, data) {
+  const session = data.selected, whole = data.summary || {}, selected = data.window_summary || {};
   const scope = data.window || {};
-  const quality = data.window_summary || {};
-  const stoppedProbes = selected.id === data.current?.id && data.activity === "passive_only";
-  const used = selected.used ?? stats.used;
-  const title = monitorEventId ? "异常前后时间窗" : "所选时间窗质量";
-  return el("div", {class: "stack"},
-    section(title, el("div", {class: "stack"},
-      meta([["开始时间", eventDate(scope.start_utc)], ["结束时间", eventDate(scope.end_utc)],
-        ["范围", monitorEventId ? "事件附近" : monitorAnchor === "end" ? "以会话结束为准" : "以当前时间为准"]]),
-      scope.cleaned && el("p", {class: "empty"}, "这段原始样本已清理。整次会话统计和已保存事件仍可查看。"),
-      !scope.cleaned && !points.length && el("p", {class: "empty"}, "所选时间窗没有样本。"),
-      scope.aggregated && el("p", {class: "hint"},
-        `统计使用所选范围的 ${num(scope.raw_count)} 个原始点。图表汇总间隔为 ${measure(scope.bucket_seconds, "秒")}，可展开下方样本复核。`),
-      monitorReference(data.reference, quality, stoppedProbes), monitorQualityEvidence(quality),
-      monitorCohorts(quality)), monitorReportActions(selected, data)),
-    section("网卡与响应时间轴", monitorChartPanel(data)),
-    section("逐项样本", el("div", {class: "stack"}, monitorRawSamples(data, "passive"), monitorRawSamples(data, "active"))),
-    section("监测事件", events.length ? table(["本地时间", "事件", "失败阶段", "记录", "操作"], events.slice().reverse().map((event) => [
+  const events = data.events || [];
+  const separateWindow = monitorAnchor === "end" || Boolean(monitorEventId || monitorRange) || monitorMinutes !== "auto";
+  view.selected.shell.hidden = !separateWindow;
+  updateMonitorRegion(view.whole.body, [session.id, session.status, whole, data.reference, session.report_path], () => [
+    meta([["线路", text(session.settings?.name)], ["实际入口", actualIngress(session)],
+      ["开始时间", eventDate(session.started_utc)], ["结束时间", eventDate(session.ended_utc)],
+      ["接入网络", text(session.environment?.network_name)], ["TUN 声明", tun(session.environment)],
+      ["HTTPS 成功请求", num(whole.active_ok, "未记录")], ["失败率", measure(whole.active_failure_pct, "%")],
+      ["网卡累计接收", monitorBytes(whole.rx_bytes)], ["网卡累计发送", monitorBytes(whole.tx_bytes)]]),
+    monitorQualityEvidence(whole), monitorHistoryReference(data.reference, whole),
+    session.report_path && el("p", {class: "hint"}, "完整报告：", text(session.report_path)),
+  ]);
+  updateMonitorRegion(view.selected.body, [selected, scope.start_utc, scope.end_utc, scope.cleaned, scope.aggregated], () => [
+    meta([["开始", eventDate(scope.start_utc)], ["结束", eventDate(scope.end_utc)],
+      ["有效网卡采样时长", measure(selected.passive_measured_seconds, "秒")],
+      ["原始样本数", num(scope.raw_count, "未记录")]]),
+    scope.cleaned && el("p", {class: "empty"}, "这段原始样本已清理；整次会话统计仍保留。"),
+    scope.aggregated && el("p", {class: "hint"}, `图表合并了 ${measure(scope.bucket_seconds, "秒")} 内的观测，原始样本见下方。`),
+    monitorQualityEvidence(selected),
+  ]);
+  updateMonitorRegion(view.recent.body, [monitorAnchor, data.recent], () => monitorRecent(data));
+  updateMonitorRegion(view.comparison.body, [separateWindow, (separateWindow ? selected : whole).cohorts], () =>
+    monitorCohorts(separateWindow ? selected : whole));
+  updateMonitorRegion(view.events.body, [events, monitorEventId], () => events.length ?
+    table(["本地时间", "事件", "失败阶段", "记录", "操作"], events.slice().reverse().map((event) => [
       eventDate(event.utc), monitorEvent(event.kind), text(event.failure_stage_label, "—"), text(event.detail, "未记录"),
       pathId(event.event_id) && event.event_id !== monitorEventId && (data.event_index || []).some((item) => item.event_id === event.event_id)
-        ? button("回看前后", () => goMonitor({session: selected.id, event_id: event.event_id,
-          zoom_start_utc: "", zoom_end_utc: ""}), "link") : "—",
-    ])) : el("p", {class: "empty"}, "所选时段暂无记录。")),
-    section("整次会话统计", el("div", {class: "stack"},
-      meta([["开始时间", eventDate(selected.started_utc)], ["结束时间", selected.ended_utc ? eventDate(selected.ended_utc) : "进行中"],
-        ["本次线路", selected.settings?.name], ["协议", protocol(selected.settings)], ["实际检测方式", actualIngress(selected)],
-        ["本次接入网络", selected.environment?.network_name], ["本次 TUN 声明", tun(selected.environment)],
-        ["状态", monitorStatus(selected.status)]]),
-      el("div", {class: "metrics"},
-        metric("网卡累计接收", (stats.rx_bytes ?? NaN) / 1000000, "MB", "物理接口有效窗口"),
-        metric("网卡累计发送", (stats.tx_bytes ?? NaN) / 1000000, "MB", "物理接口有效窗口"),
-        metric("会话 HTTPS 探针成功", stats.active_ok, "次", `尝试 ${num(stats.active_attempts, "未记录")} 次`),
-        metric("HTTPS 失败率", stats.active_failure_pct, "%", "范围为整次会话")),
-      monitorQualityEvidence(stats, {compact: true}), monitorRecent(data),
-      selected.report_path && el("p", {class: "hint"}, "便携目录中的完整报告：", text(selected.report_path)),
-      el("details", {id: "monitor-budget-detail"}, el("summary", {}, "采样间隔与预算"),
-        kv([["预计常规探针应用载荷", measure(selected.base_estimate, "B")], ["常规 HTTPS 间隔", measure(selected.interval, "秒")],
-          ["单次目标载荷", "16 KiB"], ["网卡采样间隔", measure(selected.passive_interval, "秒")],
-          ["会话预算", measure(selected.budget, "B")], ["实际探针载荷", measure(used, "B")],
-          ["常规探针实收", measure(stats.base_used, "B")], ["异常采样实收", measure(stats.boost_used, "B")],
-          ["异常预留", measure(selected.reserve, "B")], ["自动加密", selected.boost === true ? "开启" : "关闭"],
-          ["无法确认用量的预扣", measure(stats.unobserved_reserved_bytes, "B", "未记录")]]),
-        selected.boost && selected.reserve === 0 && el("p", {class: "hint"}, "未预留异常预算，本次无法进行加密采样。")))));
+        ? button("回看前后", () => goMonitor({session: session.id, ...resetMonitorEvent(), event_id: event.event_id}, true),
+          "link", {"data-focus-key": event.event_id}) : "—",
+    ])) : el("p", {class: "empty"}, "所选时段暂无事件。"));
+  updateMonitorRegion(view.budget.body, [session.id, session.budget, session.reserve, whole.used, whole.base_used, whole.boost_used], () => [
+    meta([["单次目标", "16 KiB"], ["HTTPS 间隔", measure(session.interval, "秒")], ["网卡间隔", measure(session.passive_interval, "秒")],
+      ["预计常规载荷", monitorBytes(session.base_estimate)], ["已用探针载荷", monitorBytes(session.used ?? whole.used)],
+      ["会话总预算", monitorBytes(session.budget)], ["异常预留", monitorBytes(session.reserve)],
+      ["异常采样实收", monitorBytes(whole.boost_used)]]),
+    session.boost && session.reserve === 0 && el("p", {class: "hint"}, "自动提高频率已开启，异常预留为 0，本次无法加频。"),
+    el("details", {}, el("summary", {}, "查看精确字节"), kv([["会话总预算", measure(session.budget, "B")],
+      ["探针实际载荷", measure(session.used ?? whole.used, "B")], ["异常预留", measure(session.reserve, "B")],
+      ["异常采样实收", measure(whole.boost_used, "B")], ["用量未知时的预扣", measure(whole.unobserved_reserved_bytes, "B")]])),
+  ]);
+  view.activeRaw.update(data);
+  view.passiveRaw.update(data);
 }
 
-function monitorChartPanel(data) {
-  if (!monitorChartHost) monitorChartHost = el("div", {class: "monitor-chart-host"});
-  window.requestAnimationFrame(() => {
-    if (!monitorChartHost.isConnected || state.monitor !== data) return;
-    if (monitorChartController) monitorChartController.update(data);
-    else if (window.NetLabMonitorCharts) monitorChartController = window.NetLabMonitorCharts.mount(monitorChartHost, data, {
-      onRange: (range) => {
-        if (monitorEventId) goMonitor({zoom_start_utc: range?.start_utc || "", zoom_end_utc: range?.end_utc || ""});
-        else goMonitor({start_utc: range?.start_utc || "", end_utc: range?.end_utc || ""});
-      },
-    });
-    else monitorChartHost.replaceChildren(el("p", {class: "empty"}, "图表暂不可用，可展开逐项样本查看数值。"));
-  });
-  return monitorChartHost;
-}
-
-function monitorRawSamples(data, kind) {
-  const saved = monitorRawPages[kind];
-  const details = el("details", {id: kind === "passive" ? "passive-samples" : "active-samples", class: "monitor-raw"},
-    el("summary", {}, kind === "passive" ? "网卡样本" : "主动样本"));
-  const body = el("div", {class: "stack"});
-  const fill = (pageData) => {
+function createMonitorRaw(kind) {
+  const status = el("p", {class: "hint", role: "status"});
+  const rows = el("div", {class: "stack"});
+  let pageData, data, displayedEpoch, request = 0;
+  const older = button("上一页样本", () => read(Math.max(0, pageData.offset - pageData.limit), pageData.window));
+  const newer = button("下一页样本", () => read(pageData.offset + pageData.limit, pageData.window));
+  const refresh = button("刷新此样本表", () => read(0, data?.window), "link");
+  const controls = actions(older, newer, refresh);
+  const details = el("details", {id: kind === "passive" ? "passive-samples" : "active-samples", class: "monitor-raw monitor-detail"},
+    el("summary", {}, kind === "passive" ? "网卡样本" : "主动样本"), el("div", {class: "stack"}, status, rows, controls));
+  const fill = () => {
+    older.disabled = !pageData?.offset;
+    newer.disabled = !pageData?.more;
+    controls.hidden = !data?.selected;
     if (!pageData) {
-      body.replaceChildren(el("p", {class: "hint"}, "展开后读取此时间窗的原始样本。"));
+      status.textContent = "展开后读取该范围的原始样本。";
+      rows.replaceChildren();
       return;
     }
-    if (pageData.error) { body.replaceChildren(el("p", {role: "alert"}, pageData.error)); return; }
-    if (pageData.loading) { body.replaceChildren(el("p", {role: "status"}, "正在读取原始样本…")); return; }
-    const points = pageData.points || [];
-    body.replaceChildren(
-      meta([["样本开始", eventDate(pageData.window?.start_utc)], ["样本结束", eventDate(pageData.window?.end_utc)],
-        ["该范围原始样本数", num(pageData.total, "未记录")]]),
-      monitorSamples(points),
-      actions(button("上一页样本", () => read(Math.max(0, pageData.offset - (pageData.limit || points.length)), pageData.window),
-        "", {disabled: !pageData.offset}),
-        button("下一页样本", () => read(pageData.offset + (pageData.limit || points.length), pageData.window),
-          "", {disabled: !pageData.more}),
-        button("刷新此样本表", () => read(0, data.window), "link")));
+    status.textContent = pageData.error || "";
+    if (pageData.error) return;
+    rows.replaceChildren(meta([["样本开始", eventDate(pageData.window?.start_utc)],
+      ["样本结束", eventDate(pageData.window?.end_utc)], ["该范围原始样本数", num(pageData.total, "未记录")]]),
+      monitorSamples(pageData.points || []));
   };
-  const read = async (offset, range) => {
-    const epoch = monitorRawEpoch;
+  async function read(offset, range) {
+    if (!details.isConnected || !data?.selected) return;
+    const revision = ++request, selectedId = data.selected.id, epoch = displayedEpoch;
     const params = monitorQuery();
-    if (pathId(data.selected?.id)) params.set("session", data.selected.id);
-    if (range?.start_utc && range?.end_utc && range.end_utc > range.start_utc) {
+    params.set("session", selectedId);
+    if (range?.start_utc && range?.end_utc && Date.parse(range.end_utc) > Date.parse(range.start_utc)) {
       params.set("start_utc", range.start_utc); params.set("end_utc", range.end_utc);
       params.delete("event_id"); params.delete("full");
     }
     params.set("kind", kind);
     params.set("offset", offset);
-    monitorRawPages[kind] = {loading: true};
-    fill(monitorRawPages[kind]);
+    status.textContent = "正在读取原始样本…";
     let result;
     try { result = await api(`/api/monitor/samples?${params}`); }
     catch (error) { result = {error: error.message}; }
-    if (epoch !== monitorRawEpoch) return;
-    monitorRawPages[kind] = result;
-    if (details.isConnected) fill(result);
-    else if (page === "monitor") render();
-  };
-  fill(saved);
+    if (epoch !== monitorRawEpoch || request !== revision || data?.selected?.id !== selectedId) return;
+    pageData = result;
+    fill();
+  }
   details.addEventListener("toggle", () => {
-    if (details.open && !monitorRawPages[kind] && details.isConnected) read(0, data.window);
+    if (details.open && !pageData) read(0, data?.window);
   });
-  details.append(body);
-  return details;
+  fill();
+  return {root: details, update(next) {
+    const changed = displayedEpoch !== monitorRawEpoch || data?.selected?.id !== next.selected.id;
+    data = next;
+    if (!changed) return;
+    displayedEpoch = monitorRawEpoch;
+    pageData = undefined;
+    if (details.open) read(0, next.window);
+    else fill();
+  }};
 }
 
 function monitorEvent(kind) {

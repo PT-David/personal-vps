@@ -45,6 +45,7 @@ class MonitorArchiveTests(unittest.TestCase):
 
             report = ensure_monitor_report(monitor, identifier)
             self.assertEqual(report["status"], "ready")
+            self.assertRegex(report["path"], r"reports/monitor/\d{4}-\d{2}-\d{2}/\d{8}_\d{6}_线路_协议未知_HTTP-CONNECT_TUN关_5m00s_monitor_a{12}\.html")
             document = (store.root / report["path"]).read_text(encoding="utf-8")
             self.assertIn("完整会话报告", document)
             self.assertIn("10 次中 10 次成功", document)

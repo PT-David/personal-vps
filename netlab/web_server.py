@@ -31,6 +31,7 @@ from monitor_archive import ensure_monitor_report, monitor_report_state
 from monitor_report import chart_digest, chart_source, monitor_report_policy, render_report
 from diagnostics import THRESHOLDS
 from preferences import read_preferences, save_preferences
+from report_names import monitor_window_name
 from service_activity import SHUTDOWN_SECONDS
 from version import VERSION
 
@@ -523,7 +524,8 @@ def make_app(services, server_state, shutdown, *, wake_idle=lambda: None):
             response = app.response_class(render_report({**selected, "report_kind": "window"}, source=source),
                                           mimetype="text/html")
             if request.args.get("download") == "1":
-                response.headers["Content-Disposition"] = 'attachment; filename="NetLab-monitor-window.html"'
+                name = monitor_window_name(selected["selected"], selected["window"])
+                response.headers["Content-Disposition"] = f'attachment; filename="{name}"'
             chart_hash = chart_digest(source)
         else:
             with closing(services.store.connect()) as connection:

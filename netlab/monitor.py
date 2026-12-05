@@ -13,7 +13,7 @@ from uuid import uuid4
 from gateway import select_gateway
 from https_probe import transfer
 from local_lock import Busy, FileLease
-from monitor_analysis import Bucket, METRICS, SlowResponses, Totals, instant, stamp
+from monitor_analysis import Bucket, METRICS, SlowResponses, Totals, instant, number, stamp
 from monitor_archive import ensure_monitor_report, monitor_report_state
 from report import gateway_reason_text, icmp_result_text
 from probes import ProcessGroup, QUICK_LIGHT, background, icmp_probe, socket_probe, utc_now
@@ -143,6 +143,7 @@ class Monitor:
         self.thread = None
         self.active = None
         self.identifier = None
+        self.clock_origin = None
         self.ingress = None
         self.pending_marks = []
 
@@ -178,6 +179,7 @@ class Monitor:
                 )
             self.finished = Event()
             self.identifier = identifier
+            self.clock_origin = (identifier, time.monotonic())
             self.ingress = options["ingress"]
             self.pending_marks = []
             self.thread = Thread(target=self.run, args=(identifier, current), name="netlab-monitor", daemon=True)
@@ -231,7 +233,9 @@ class Monitor:
             rows = connection.execute("SELECT * FROM monitor_sessions ORDER BY started_utc DESC LIMIT 30").fetchall()
             sessions = [session_with_report(connection, row, self.store.root) for row in rows]
             current = next((row for row in sessions if row["status"] == "running"), None)
-            if identifier:
+            if anchor == "live" and not event_id and start_utc is None:
+                selected = current
+            elif identifier:
                 selected = selected_session(connection, identifier, self.store.root)
             elif anchor == "end":
                 selected = next((row for row in sessions if row["status"] != "running"), None)
@@ -242,17 +246,20 @@ class Monitor:
                 session_id = selected["id"]
                 summary, points = read_timeline(connection, selected, window)
                 events, event_index = read_events(connection, session_id, window)
-                recent = recent_statistics(connection, selected, now, anchor)
+                recent = recent_statistics(connection, selected, now, window["session_start_utc"])
                 summary["gap_events"] = window["gap_events"]
                 reference = comparison_reference(connection, selected)
             else:
-                elapsed = (instant(window["end_utc"]) - instant(window["start_utc"])).total_seconds()
+                elapsed = ((instant(window["end_utc"]) - instant(window["start_utc"])).total_seconds()
+                           if window["start_utc"] else 0)
                 summary = Totals().view(elapsed)
                 points, events, event_index, recent = [], [], [], {}
                 reference = {"mode": "unavailable", "reason": "暂无监测会话。"}
-            return {"current": current, "sessions": sessions, "selected": selected, "points": points,
+            activity = probe_activity(connection, current)
+            return {"current": current, "current_snapshot": snapshot(connection, current, now, activity, self.clock_origin),
+                    "sessions": sessions, "selected": selected, "points": points,
                     "events": events, "event_index": event_index, "window": window,
-                    "activity": probe_activity(connection, current), "recent": recent, "reference": reference,
+                    "activity": activity, "recent": recent, "reference": reference,
                     "window_summary": summary, "summary": selected["summary"] if selected else {}, "defaults": DEFAULTS}
 
     def samples(self, identifier, minutes=60, *, event_id=None, anchor=None, full=False, start_utc=None,
@@ -383,6 +390,7 @@ class Monitor:
     def run(self, identifier, data):
         batch = []
         totals = session_totals(data)
+        planned = routine_planned(data)
         failures = Failures(data["max_failures"])
         slow = SlowResponses()
         boost = BoostWindow()
@@ -562,10 +570,15 @@ class Monitor:
                         event("quick_pause", sample_cancel_reason)
                 base_remaining = data["base_budget"] - totals.base_used
                 reserve_remaining = data["reserve"] - totals.boost_used
-                if active is None and base_remaining < TARGET.limit and not budget_seen:
-                    detail = ("日常主动探针预算已到限，网卡观测继续。异常采样须使用预留。" if data["reserve"]
-                              else "主动探针预算已到限，网卡观测继续。")
-                    event("budget", detail, reason="base_budget")
+                if active is None and not budget_seen and (base_remaining < TARGET.limit or totals.base_attempts >= planned):
+                    completed = totals.base_attempts >= planned
+                    if completed:
+                        detail = "常规探针已完成全部计划次数，剩余时间继续记录网卡流量。"
+                    else:
+                        detail = ("日常主动探针预算已到限，网卡观测继续。异常采样须使用预留。" if data["reserve"]
+                                  else "主动探针预算已到限，网卡观测继续。")
+                    event("budget", detail, reason="routine_complete" if completed else "base_budget",
+                          routine_attempts=totals.base_attempts, routine_planned=planned)
                     budget_seen = True
                 if boost.event_id and active is None and (now >= boost.until or reserve_remaining < TARGET.limit):
                     reason = "budget" if reserve_remaining < TARGET.limit else "window_complete"
@@ -687,36 +700,52 @@ def window_args(selected, window):
     return selected["id"], window["start_utc"], window["end_utc"]
 
 
+def session_span(connection, selected, now):
+    if not selected:
+        return None, None, None
+    end = instant(selected["ended_utc"]) if selected["ended_utc"] else now
+    query = "SELECT utc FROM monitor_samples WHERE session_id=? ORDER BY utc "
+    earliest = connection.execute(query + "ASC LIMIT 1", (selected["id"],)).fetchone()
+    latest = connection.execute(query + "DESC LIMIT 1", (selected["id"],)).fetchone()
+    start = min(instant(selected["started_utc"]), end)
+    if earliest:
+        start = min(start, instant(earliest["utc"]))
+    recorded_end = max(end, instant(latest["utc"])) if latest else end
+    return start, end, recorded_end
+
+
 def window_bounds(connection, selected, now, minutes, event_id, anchor, full, start_utc, end_utc):
-    end = now
-    start = now - timedelta(minutes=minutes)
+    session_start, session_end, recorded_end = session_span(connection, selected, now)
+    start, end = now - timedelta(minutes=minutes), now
     mode = anchor or "end"
     if start_utc is not None:
         start, end, mode = utc_bound(start_utc), utc_bound(end_utc), "clip"
-    elif selected and (anchor != "live" or event_id or full):
-        end = instant(selected["ended_utc"]) if selected["ended_utc"] else now
-        started = instant(selected["started_utc"])
-        query = "SELECT utc FROM monitor_samples WHERE session_id=? ORDER BY utc "
-        earliest = connection.execute(query + "ASC LIMIT 1", (selected["id"],)).fetchone()
-        if earliest:
-            started = min(started, instant(earliest["utc"]))
-        start = max(min(started, end), end - timedelta(minutes=minutes))
-        if event_id or full:
-            latest = connection.execute(query + "DESC LIMIT 1", (selected["id"],)).fetchone()
-            end = max(end, instant(latest["utc"])) if latest else end
-            start, mode = min(started, end), "full"
-        if event_id:
-            target = connection.execute(INCIDENTS + " AND json_extract(data,'$.event_id')=? LIMIT 1",
-                                        (selected["id"], *INCIDENT_KINDS, event_id)).fetchone()
-            if target is None:
-                raise LookupError("此监测会话没有对应事件。")
-            center = instant(target["utc"])
-            start = max(start, center - timedelta(seconds=EVENT_WINDOW))
-            end = min(end, center + timedelta(seconds=EVENT_WINDOW))
-            mode = "event"
     elif event_id:
-        raise LookupError("此监测会话没有对应事件。")
-    return {"start_utc": stamp(start), "end_utc": stamp(end), "event_id": event_id, "anchor": mode,
+        if not selected:
+            raise LookupError("此监测会话没有对应事件。")
+        target = connection.execute(INCIDENTS + " AND json_extract(data,'$.event_id')=? LIMIT 1",
+                                    (selected["id"], *INCIDENT_KINDS, event_id)).fetchone()
+        if target is None:
+            raise LookupError("此监测会话没有对应事件。")
+        center = instant(target["utc"])
+        start = max(session_start, center - timedelta(seconds=EVENT_WINDOW))
+        end = min(recorded_end, center + timedelta(seconds=EVENT_WINDOW))
+        mode = "event"
+    elif selected and full:
+        start = session_start
+        end = session_end if anchor == "live" and not selected["ended_utc"] else recorded_end
+        mode = "live" if anchor == "live" and not selected["ended_utc"] else "full"
+    elif selected:
+        end = session_end if anchor != "live" or not selected["ended_utc"] else now
+        start = max(session_start, end - timedelta(minutes=minutes))
+    elif anchor == "live":
+        start = end = None
+    domain_end = (session_end if anchor == "live" and selected and not selected["ended_utc"] and not event_id
+                  else recorded_end)
+    return {"start_utc": stamp(start) if start else None, "end_utc": stamp(end) if end else None,
+            "session_start_utc": stamp(session_start) if session_start else None,
+            "session_end_utc": stamp(domain_end) if domain_end else None,
+            "event_id": event_id, "anchor": mode, "auto": mode == "live" and full,
             "raw_count": 0, "point_count": 0, "aggregated": False, "bucket_seconds": None,
             "cleaned": False, "event_count": 0, "gap_events": 0, "first_sample_utc": None, "last_sample_utc": None}
 
@@ -809,26 +838,33 @@ def read_events(connection, identifier, window):
     return [event_row(row) for row in reversed(events)], indexed
 
 
-def recent_statistics(connection, selected, now, anchor):
-    end = now if anchor == "live" or not selected["ended_utc"] else instant(selected["ended_utc"])
-    starts = {minutes: stamp(end - timedelta(minutes=minutes)) for minutes in (5, 15)}
+def recent_statistics(connection, selected, now, session_start):
+    end = instant(selected["ended_utc"]) if selected["ended_utc"] else now
+    start = min(instant(session_start), end)
+    starts = {minutes: max(start, end - timedelta(minutes=minutes)) for minutes in (5, 15)}
     groups = {minutes: session_totals(selected) for minutes in starts}
     rows = connection.execute("SELECT utc,kind,status,data" + SAMPLE_RANGE +
                               " AND kind IN ('active','passive') ORDER BY utc,id",
-                              (selected["id"], starts[15], stamp(end)))
+                              (selected["id"], stamp(starts[15]), stamp(end)))
     for row in rows:
         point = sample_row(row)
-        for minutes, start in starts.items():
-            if point["utc"] >= start:
+        for minutes, cutoff in starts.items():
+            if point["utc"] >= stamp(cutoff):
                 groups[minutes].add(point["kind"], point)
-    return {str(minutes): {**totals.view(minutes * 60), "start_utc": starts[minutes], "end_utc": stamp(end)}
+    return {str(minutes): {**totals.view((end - starts[minutes]).total_seconds()),
+                           "start_utc": stamp(starts[minutes]), "end_utc": stamp(end)}
             for minutes, totals in groups.items()}
 
 
 def comparison_reference(connection, selected):
     environment = selected.get("environment") or {}
-    if not selected.get("parameter_id") or not environment.get("network_id") or environment.get("tun") not in ("on", "off"):
-        return {"mode": "unavailable", "reason": "线路配置、接入网络或 TUN 声明未知，暂缺可比历史。"}
+    current_count = selected["summary"].get("base_ttfb_valid_samples", 0)
+    progress = {"current_samples": current_count, "current_needed": max(0, 5 - current_count), "minimum_per_session": 5}
+    absent = [label for label, valid in (("线路参数", selected.get("parameter_id")), ("接入网络", environment.get("network_id")),
+                                       ("TUN 声明", environment.get("tun") in ("on", "off"))) if not valid]
+    if absent:
+        return {**progress, "mode": "unavailable", "missing_conditions": absent,
+                "reason": f"缺少{'、'.join(absent)}，暂缺可比历史。"}
     started = instant(selected["started_utc"])
     local = started.astimezone()
     clock = local.hour * 60 + local.minute
@@ -853,10 +889,14 @@ def comparison_reference(connection, selected):
             samples += count
             medians.append(value)
     count = len(medians)
-    return {"mode": "matched" if medians else "unavailable", "session_count": count, "sample_count": samples,
+    return {**progress, "mode": "matched" if medians else "unavailable", "session_count": count, "sample_count": samples,
             "ttfb_median_ms": median(medians) if medians else None,
             "reason": ("同线路参数、入口、接入网络和 TUN 的近 30 天同类时段，以各场次的中位数对照。"
                        if medians else "暂无符合线路、入口、网络和相近时段条件且有效样本足够的历史。")}
+
+
+def routine_planned(session):
+    return ceil(session.get("duration", DEFAULTS["duration"]) / session.get("interval", DEFAULTS["interval"]))
 
 
 def probe_activity(connection, current):
@@ -867,9 +907,64 @@ def probe_activity(connection, current):
     if latest and latest["status"] == "boost_start":
         return "boost"
     summary = current["summary"]
+    if summary.get("base_attempts", 0) >= routine_planned(current):
+        return "routine_complete"
     if current.get("base_budget", current.get("budget", 0)) - summary.get("base_used", summary.get("used", 0)) < TARGET.limit:
         return "passive_only"
     return "paused" if summary.get("last_active_status") == "paused" else "routine"
+
+
+SNAPSHOT_STATS = (
+    "active_attempts", "active_ok", "active_failed", "active_failure_pct", "base_attempts", "boost_attempts",
+    "active_paused", "active_missing", "active_cancelled", "last_success_utc", "last_probe_utc",
+    "last_active_status", "last_active_utc", "ttfb_median_ms", "latest_ttfb_ms", "slowest_ttfb_ms",
+    "ttfb_p95_ms", "ttfb_valid_samples", "ttfb_p95_minimum", "total_median_ms", "total_p95_ms",
+    "rtt_latest_ms", "rtt_latest_utc", "longest_failure_streak", "valid_windows", "used",
+)
+
+
+def snapshot(connection, current, now, activity, clock_origin):
+    if not current:
+        return None
+    source = current["summary"]
+    stats = {key: source[key] for key in SNAPSHOT_STATS if key in source}
+    identifier = current["id"]
+    if "last_success_utc" not in source:
+        last_success = connection.execute("SELECT utc FROM monitor_samples WHERE session_id=? "
+                                          "AND kind='active' AND status='ok' ORDER BY id DESC LIMIT 1", (identifier,)).fetchone()
+        stats["last_success_utc"] = last_success["utc"] if last_success else None
+
+    captured = source.get("last_passive_utc")
+    interface_name = source.get("last_interface_name")
+    status = source.get("last_passive_status")
+    rx, tx = source.get("rx_latest_mbps"), source.get("tx_latest_mbps")
+    if "last_passive_status" not in source:
+        row = connection.execute("SELECT utc,kind,status,data FROM monitor_samples WHERE session_id=? "
+                                 "AND kind='passive' ORDER BY id DESC LIMIT 1", (identifier,)).fetchone()
+        if row:
+            probe = sample_row(row)
+            captured, interface_name, status = probe["utc"], probe.get("interface_name"), probe["status"]
+            rx, tx = probe.get("rx_mbps"), probe.get("tx_mbps")
+    age = (now - instant(captured)).total_seconds() if captured else None
+    recent = (status == "ok" and age is not None and 0 <= age <= max(10, current.get("passive_interval", 3) * 3)
+              and number(rx) and number(tx))
+    interface = {"name": interface_name, "utc": captured, "state": "recent" if recent else "stale" if captured else "unavailable",
+                 "rx_mbps": rx if recent else None, "tx_mbps": tx if recent else None}
+    row = connection.execute("SELECT utc,status,data FROM monitor_samples WHERE session_id=? AND kind='event' "
+                             "AND status IN ('slow_response','slow_recovery','gap') ORDER BY id DESC LIMIT 1",
+                             (identifier,)).fetchone()
+    slow_event = {**event_row(row), "active": row["status"] == "slow_response"} if row and row["status"] != "gap" else None
+    duration = current.get("duration", DEFAULTS["duration"])
+    elapsed = source.get("elapsed_seconds")
+    if clock_origin and identifier == clock_origin[0]:
+        elapsed = max(0, time.monotonic() - clock_origin[1])
+    if not number(elapsed):
+        elapsed = max(0, (now - instant(current["started_utc"])).total_seconds())
+    return {"id": identifier, "status": current["status"], "settings": current.get("settings", {}),
+            "environment": current.get("environment", {}), "ingress": current["ingress"], "started_utc": current["started_utc"],
+            "duration": duration, "elapsed_seconds": elapsed, "remaining_seconds": max(0, duration - elapsed),
+            "routine_planned": routine_planned(current), "activity": activity, "stats": stats, "interface": interface,
+            "slow_event": slow_event}
 
 
 def millis(seconds):

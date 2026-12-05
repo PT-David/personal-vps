@@ -55,10 +55,61 @@ class WindowQueriesTests(unittest.TestCase):
         complete = self.monitor.status(self.identifier, anchor="end", full=True)
         self.assertEqual(realtime["points"], [])
         self.assertEqual(realtime["window_summary"]["active_ok"], 0)
-        self.assertEqual(realtime["summary"]["active_ok"], 10)
+        self.assertIsNone(realtime["selected"])
+        self.assertIsNone(realtime["window"]["start_utc"])
+        self.assertEqual(realtime["sessions"][0]["summary"]["active_ok"], 10)
+        self.assertEqual(self.monitor.status()["summary"]["active_ok"], 10)
         self.assertEqual([point["ttfb_ms"] for point in recent_history["points"]], [8, 9, 10])
         self.assertEqual(complete["window_summary"]["active_ok"], 10)
         self.assertEqual(complete["window_summary"]["best_ttfb_ms"], 1)
+
+    def test_live_auto_and_tail_follow_the_session_start_while_history_keeps_current_badge(self):
+        self.rows([], duration=300, summary={"active_ok": 10})
+        running = "b" * 32
+        start = datetime.now(timezone.utc) - timedelta(seconds=150)
+        self.rows([(147, "passive", "ok", {**self.passive(4), "interface_name": "合成 WLAN"}),
+                   (135, "active", "ok", self.active(80))], duration=600, identifier=running, begin=start,
+                  context={**self.context, "duration": 600, "budget": 327700}, summary={"active_ok": 1})
+        with closing(self.monitor.store.connect()) as conn, conn:
+            conn.execute("UPDATE monitor_sessions SET status='running',ended_utc=NULL WHERE id=?", (running,))
+        automatic = self.monitor.status(anchor="live", full=True)
+        tail = self.monitor.status(anchor="live", minutes=15)
+        archived = self.monitor.status(self.identifier, anchor="end", full=True)
+        for scope in (automatic, tail):
+            self.assertEqual(scope["window"]["start_utc"], stamp(start))
+            self.assertEqual(scope["window"]["session_start_utc"], stamp(start))
+            self.assertEqual(scope["recent"]["5"]["start_utc"], stamp(start))
+            self.assertEqual(scope["recent"]["15"]["start_utc"], stamp(start))
+        self.assertEqual(archived["selected"]["id"], self.identifier)
+        current = archived["current_snapshot"]
+        self.assertEqual(current["id"], running)
+        self.assertGreater(current["remaining_seconds"], 440)
+        self.assertEqual(current["interface"]["name"], "合成 WLAN")
+        self.assertEqual(current["interface"]["state"], "recent")
+        self.assertEqual(current["stats"]["last_success_utc"], stamp(start + timedelta(seconds=135)))
+
+    def test_activity_distinguishes_the_planned_end_and_early_budget_limit(self):
+        self.rows([], duration=600, context={**self.context, "duration": 600, "budget": 327700},
+                  summary={"base_attempts": 20, "base_used": 327680})
+        with closing(self.monitor.store.connect()) as conn, conn:
+            conn.execute("UPDATE monitor_sessions SET status='running',ended_utc=NULL WHERE id=?", (self.identifier,))
+        self.assertEqual(self.monitor.status(anchor="live")["activity"], "routine_complete")
+        with closing(self.monitor.store.connect()) as conn, conn:
+            conn.execute("UPDATE monitor_sessions SET summary=? WHERE id=?",
+                         (json.dumps({"base_attempts": 1, "base_used": 327680}), self.identifier))
+        self.assertEqual(self.monitor.status(anchor="live")["activity"], "passive_only")
+
+    def test_p95_uses_its_own_twenty_valid_response_durations(self):
+        from monitor_analysis import Totals
+
+        totals = Totals()
+        for index in range(1, 20):
+            totals.add("active", {"status": "ok", "ttfb_ms": index, "total_ms": index * 2})
+        self.assertIsNone(totals.view(30)["total_p95_ms"])
+        totals.add("active", {"status": "ok", "total_ms": 40})
+        stats = totals.view(31)
+        self.assertIsNone(stats["ttfb_p95_ms"])
+        self.assertEqual(stats["total_p95_ms"], 38)
 
     def test_long_graph_preserves_old_peak_failure_and_gap_while_stats_use_all_rows(self):
         passive = [(i * 3, "passive", "ok", self.passive(85 if i == 13 else 1)) for i in range(1, 1601) if i != 16]
@@ -90,8 +141,9 @@ class WindowQueriesTests(unittest.TestCase):
                    (12, "active", "paused", {}), (13, "active", "timeout", {}),
                    (14, "active", "ok", self.active(70))],
                   duration=60, summary={"active_ok": 3, "ttfb_median_ms": 90})
-        data = self.monitor.status(self.identifier, start_utc=stamp(self.begin + timedelta(seconds=2)),
-                                   end_utc=stamp(self.begin + timedelta(seconds=13)))
+        start = stamp(self.begin + timedelta(seconds=2)).replace("+00:00", "Z")
+        end = stamp(self.begin + timedelta(seconds=13)).replace("+00:00", "Z")
+        data = self.monitor.status(self.identifier, start_utc=start, end_utc=end)
         quality = data["window_summary"]
         self.assertEqual(data["summary"]["active_ok"], 3)
         self.assertEqual(quality["active_ok"], 2)
