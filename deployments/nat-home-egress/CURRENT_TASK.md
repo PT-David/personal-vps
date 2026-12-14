@@ -1,6 +1,6 @@
 # CURRENT_TASK｜P1 HOME 双协议服务部署及隔离验收
 
-2026-12-14（台北时间）｜P0 已通过审核，PR #1 已合并至 main；用户另行确认新任务可登录 CS、LC、HOME。P1 状态：待执行。P0 证据保留于 [reports/P0.md](reports/P0.md)，用 [templates/nat-home.sh](templates/nat-home.sh) 及私有 VPS_SSH_PROFILE、tw_vps_1、tw_nat_1 复用登录，不重新创建账户或密钥。
+2026-12-14（台北时间）｜P0 已通过审核，PR #1 已合并至 main；用户另行确认新任务可登录 CS、LC、HOME。P1 状态：进行中；用户转交 Codex 实测，目前 UDP 映射受阻，等待商家澄清。P0 证据保留于 [reports/P0.md](reports/P0.md)，用 [templates/nat-home.sh](templates/nat-home.sh) 及私有 VPS_SSH_PROFILE、tw_vps_1、tw_nat_1 复用登录，不重新创建账户或密钥。
 
 ## 授权/边界
 
@@ -8,6 +8,11 @@
 P1 不建立从 Windows/CS 的生产入站、不新增真实订阅、不接 P2 自动转发。所有公开文件与 PR 严格脱敏；真实地址、端口、UUID、密码、REALITY 私钥、证书私钥、完整链接、主机指纹、原始日志配置不得进 Git。实际参数保存在受限的服务端文件；需要交给用户的凭证通过私有通道。
 
 ## P1A｜确认环境和端口（先测再装）
+
+### 2026-12-14 补充：入站 UDP 未收到
+
+用户转交 Codex 现场反馈：LC 向 HOME 测试全部 9 个非 SSH 分配端口，HOME 未收到 UDP 标识包。正式证据待 P1 报告，当前不认定 UDP 永久不支持。ChatGPT 核查 [商家官方产品比较](https://cloud.tizz.yt/customer/plans) 明确深港 IX 及 HKBN 部分产品 UDP 需要工单开通/过白；[Hinet LXC 套餐](https://cloud.tizz.yt/customer/plans?group_id=2) 只列 10 个 NAT 端口，无 Hinet UDP 明确承诺；[知识库 SSH/NAT 映射问题](https://cloud.tizz.yt/kb/2) 所述关机再开机重建映射不等于 UDP 开通。请由用户提交客服工单确认该 Hinet 实例入站 UDP 权限、映射、白名单、费用及地址变化后持续性。勿反复扫描或擅自关机重建映射。用户确认商家回复前保持 HY2 未验；继续已验证 TCP 部分的独立 VLESS+REALITY 部署和其 TCP/UDP 代理载荷能力检查（VLESS 的外层 TCP 与代理承载 UDP 不相混淆）。完成可独立验证部分后报告 PARTIAL，并保留 HY2 待验证。不提前进入 P2，不改 LC/CS 生产。若商家确认不支持入站 UDP，另讨论与验收备用方案，而非将 HY2 标为已通过。
+
 
 1. 使用已验证管理通道，核实 P0 的 Alpine x86_64/LXC/OpenRC、内存/磁盘、当前 SSH、监听及资源基线。查看商家提供的映射信息（已有资料，不自行猜测外部端口等于容器内部端口）；保留 SSH 对应映射。用户新机有十个分配外部端口，但 P0 仅证实 SSH TCP 映射。仅在明确分配且未用的映射上，启动短时、受限的 TCP/UDP 测试监听，从 LC 对商家域名映射发送带唯一标识的探测并验证响应；不能只凭 UDP 发包/无报错认为可达。清理临时服务。若无法确定端口映射或缺少 UDP，报告具体阻碍、申请必要商家信息；不将 HY2 标成功，不扫描其他租户端口。
 2. 核查域名 A 记录、HOME 实际出口 IPv4 和是否有可用 IPv6、出口与入口是否一致（不假设一直一致），验证 LC 发起连接时使用域名；记录 DNS TTL/刷新与重新连接策略，动态地址真实变化若未发生注明待后续验证。检查入站源访问限制能力：仅允许 LC 的已验证公网源（若供应商或容器防火墙可行且不会影响 SSH、共享 NAT/动态地址），不影响安全策略；无法可靠限制时用强随机协议凭证、最小暴露、明确记录，不擅自改网络。
