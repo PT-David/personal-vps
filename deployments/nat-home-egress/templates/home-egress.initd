@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+description="HOME egress (P1)"
+supervisor=supervise-daemon
+command=/opt/home-egress/xray
+command_args="run -c /etc/home-egress/server.json"
+command_user="home-egress:home-egress"
+pidfile=/run/home-egress.pid
+directory=/etc/home-egress
+respawn_delay=3
+respawn_max=4
+respawn_period=60
+output_log=/dev/null
+error_log=/dev/null
+export GOMEMLIMIT=80MiB
+export GOMAXPROCS=1
+
+depend() {
+    need net
+}
+
+start_pre() {
+    umask 077
+    su -s /bin/sh -c '/opt/home-egress/xray run -test -c /etc/home-egress/server.json' home-egress >/dev/null 2>&1 ||
+        { eerror "Configuration check failed"; return 1; }
+}
