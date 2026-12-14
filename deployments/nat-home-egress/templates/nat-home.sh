@@ -54,8 +54,9 @@ def valid_host(alias, host):
                    for x in labels):
             return False
         # Only a full MagicDNS name may replace the LC Tailscale IPv4 address.
-        return alias == "nat-home" or (len(labels) >= 4 and host.lower().endswith(".ts.net"))
-    return (alias == "lc" and address.version == 4 and address.packed[0] == 100
+        return alias == "nat-home" or (alias == "lc" and len(labels) >= 4
+                                       and host.lower().endswith(".ts.net"))
+    return (alias in ("lc", "cs") and address.version == 4 and address.packed[0] == 100
             and 64 <= address.packed[1] <= 127)
 
 
@@ -80,6 +81,11 @@ def validate(alias, entry):
 
 try:
     profile = json.loads(required("VPS_SSH_PROFILE"), object_pairs_hook=unique_object)
+    # CS is optional address metadata only. Exclude it from SSH configuration and routing.
+    if isinstance(profile, dict) and "cs" in profile:
+        cs = profile.pop("cs")
+        if not isinstance(cs, dict) or set(cs) != {"HostName"} or not valid_host("cs", cs["HostName"]):
+            raise ValueError
     if not isinstance(profile, dict) or profile.keys() != identities.keys():
         raise ValueError
     for alias in identities:
@@ -87,29 +93,72 @@ try:
     if profile["lc"]["HostKeySHA256"] == profile["nat-home"]["HostKeySHA256"]:
         raise ValueError
 except (ValueError, RecursionError):
-    sys.exit("Invalid VPS_SSH_PROFILE: check both aliases, fields and fingerprints")
+    sys.exit("Invalid VPS_SSH_PROFILE: check lc, nat-home and optional cs.HostName")
+
+
+def openssh_key(name):
+    """Restore formatting only. Never guess missing key bytes or try another identity."""
+    header = b"-----BEGIN OPENSSH PRIVATE KEY-----"
+    footer = b"-----END OPENSSH PRIVATE KEY-----"
+    magic = b"openssh-key-v1\x00"
+
+    def reject(reason):
+        sys.exit(f"Invalid Ed25519 key in {name} ({reason})")
+
+    def decode(data):
+        compact = b"".join(data.split())
+        try:
+            binary = base64.b64decode(compact, validate=True)
+        except ValueError:
+            reject("invalid base64 or incomplete text")
+        if base64.b64encode(binary) != compact:
+            reject("noncanonical base64")
+        return binary
+
+    text = required(name).strip().removeprefix("\ufeff").strip()
+    try:
+        if text.startswith('"'):
+            text = json.loads(text)
+        raw = text.encode("ascii")
+    except ValueError:
+        reject("invalid quoting or non-ASCII content")
+
+    # Accept an OpenSSH envelope, its base64 body, or one base64 layer around the file.
+    for wrapped in (False, True):
+        raw = raw.strip().removeprefix(b"\xef\xbb\xbf").replace(b"\\r", b"\r").replace(b"\\n", b"\n").strip()
+        if raw.startswith((b"ssh-", b"ecdsa-", b"sk-")):
+            reject("public key supplied")
+        if raw.startswith(b"SHA256:"):
+            reject("fingerprint supplied")
+        if header in raw or footer in raw:
+            if (not raw.startswith(header) or not raw.endswith(footer)
+                    or raw.count(header) != 1 or raw.count(footer) != 1):
+                reject("incomplete or multiple OpenSSH envelopes")
+            blob = decode(raw[len(header):-len(footer)])
+            break
+        if wrapped:
+            reject("not an OpenSSH private key")
+        blob = decode(raw)
+        if blob.startswith(magic):
+            break
+        raw = blob
+    if not blob.startswith(magic):
+        reject("invalid OpenSSH payload")
+    return header + b"\n" + base64.encodebytes(blob) + footer + b"\n"
 
 
 def install_key(alias, name):
-    # Preserve the vault's original OpenSSH text or its single base64 wrapper.
     path = directory / (alias + ".key")
+    path.write_bytes(openssh_key(name))
     try:
-        raw = required(name).strip().encode("ascii")
-        header = b"-----BEGIN OPENSSH PRIVATE KEY-----"
-        if not raw.startswith(header):
-            raw = base64.b64decode(b"".join(raw.split()), validate=True).strip()
-        raw = raw.replace(b"\r\n", b"\n")
-        if not raw.startswith(header + b"\n") or not raw.endswith(b"-----END OPENSSH PRIVATE KEY-----"):
-            raise ValueError
-        path.write_bytes(raw + b"\n")
         pub = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path],
                              stdin=subprocess.DEVNULL, capture_output=True, check=True,
                              env={"PATH": "/usr/bin:/bin"}).stdout.split()
-        if len(pub) < 2 or pub[0] != b"ssh-ed25519":
-            raise ValueError
-        return pub[1]
-    except (ValueError, subprocess.CalledProcessError):
-        sys.exit(f"Invalid Ed25519 key in {name}")
+    except subprocess.CalledProcessError:
+        sys.exit(f"Invalid Ed25519 key in {name} (unreadable or encrypted)")
+    if len(pub) < 2 or pub[0] != b"ssh-ed25519":
+        sys.exit(f"Invalid Ed25519 key in {name} (wrong key type)")
+    return pub[1]
 
 
 keys = {install_key(alias, name) for alias, name in identities.items()}
