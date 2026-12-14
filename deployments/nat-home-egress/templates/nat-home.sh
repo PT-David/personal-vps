@@ -1,141 +1,210 @@
 #!/usr/bin/env bash
-# 无参数时核验账号及提权。也可传入只读命令。使用已有的私有 lc 配置，
-# 或在 Codex 的 Tailscale 运行环境中用 LC 私有变量临时创建配置。
+# 无参数时只验证 HOME 账号和免交互提权。连接参数仅取自私有 JSON。
 set +x
 set -euo pipefail
 umask 077
 export LC_ALL=C
-unset NAT_BOOTSTRAP_PASSWORD
-export -n NAT_SSH_HOST NAT_SSH_PORT NAT_SSH_HOSTKEY NAT_SSH_PRIVATE_KEY LC_SSH_CONFIG
-export -n LC_SSH_HOST LC_SSH_PORT LC_SSH_USER LC_SSH_HOSTKEY tw_vps_1
-
-check_endpoint() {
-    [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ &&
-       $2 =~ ^[1-9][0-9]{0,4}$ && $2 -le 65535 &&
-       $3 =~ ^SHA256:[a-zA-Z0-9+/]{43}$ ]] || {
-        echo '检查主机名、端口和 SHA256 指纹。' >&2
-        exit 2
-    }
-}
-check_endpoint "${NAT_SSH_HOST:?}" "${NAT_SSH_PORT:?}" "${NAT_SSH_HOSTKEY:?}"
-: "${NAT_SSH_PRIVATE_KEY:?}"
+unset NAT_BOOTSTRAP_PASSWORD NAT_SSH_PRIVATE_KEY
 d=$(mktemp -d /tmp/nat-home.XXXXXXXX)
 cleanup() {
-    rm -f -- "$d"/{id,config,verify,lc.conf,lc.key,connect.py} "$d"/{nat-home,lc}.{pin,known_hosts}
+    rm -f -- "$d"/{config,verify,connect.py} "$d"/{nat-home,lc}.{key,pin,known_hosts}
     rmdir -- "$d"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-# 接受从 Windows 复制的多行 OpenSSH 文本。
-NAT_SSH_PRIVATE_KEY=${NAT_SSH_PRIVATE_KEY//$'\r'/}
-printf '%s\n' "${NAT_SSH_PRIVATE_KEY%$'\n'}" > "$d/id"
-unset NAT_SSH_PRIVATE_KEY
-ssh-keygen -y -P '' -f "$d/id" >/dev/null 2>&1 || {
-    echo '无法解析专用 OpenSSH 私钥。' >&2
-    exit 2
-}
-printf '%s\n' "$NAT_SSH_HOSTKEY" > "$d/nat-home.pin"
-: > "$d/nat-home.known_hosts"
-# 每次握手只接纳与独立核验指纹一致的公钥。ORDER 阶段尚无公钥。
+
+/usr/bin/python3 -I - "$d" <<'PY'
+import base64
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+directory = Path(sys.argv[1])
+identities = {"lc": "tw_vps_1", "nat-home": "tw_nat_1"}
+
+
+def required(name):
+    value = os.environ.pop(name, "")
+    if not value.strip():
+        sys.exit(f"Missing {name}")
+    return value
+
+
+def unique_object(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError
+    return result
+
+
+def valid_host(alias, host):
+    if not isinstance(host, str) or len(host) > 253:
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.split(".")
+        if len(labels) < 2 or not re.search(r"[A-Za-z]", labels[-1]):
+            return False
+        if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", x)
+                   for x in labels):
+            return False
+        # Only a full MagicDNS name may replace the LC Tailscale IPv4 address.
+        return alias == "nat-home" or (len(labels) >= 4 and host.lower().endswith(".ts.net"))
+    return (alias == "lc" and address.version == 4 and address.packed[0] == 100
+            and 64 <= address.packed[1] <= 127)
+
+
+def validate(alias, entry):
+    if not isinstance(entry, dict) or set(entry) != {"HostName", "Port", "User", "HostKeySHA256"}:
+        raise ValueError
+    if not valid_host(alias, entry["HostName"]):
+        raise ValueError
+    port, user, pin = entry["Port"], entry["User"], entry["HostKeySHA256"]
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError
+    if not isinstance(user, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
+        raise ValueError
+    if alias == "nat-home" and user != "codex-pilot":
+        raise ValueError
+    if not isinstance(pin, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", pin):
+        raise ValueError
+    digest = base64.b64decode(pin[7:] + "=", validate=True)
+    if base64.b64encode(digest).decode().rstrip("=") != pin[7:]:
+        raise ValueError
+
+
+try:
+    profile = json.loads(required("VPS_SSH_PROFILE"), object_pairs_hook=unique_object)
+    if not isinstance(profile, dict) or profile.keys() != identities.keys():
+        raise ValueError
+    for alias in identities:
+        validate(alias, profile[alias])
+    if profile["lc"]["HostKeySHA256"] == profile["nat-home"]["HostKeySHA256"]:
+        raise ValueError
+except (ValueError, RecursionError):
+    sys.exit("Invalid VPS_SSH_PROFILE: check both aliases, fields and fingerprints")
+
+
+def install_key(alias, name):
+    # Preserve the vault's original OpenSSH text or its single base64 wrapper.
+    path = directory / (alias + ".key")
+    try:
+        raw = required(name).strip().encode("ascii")
+        header = b"-----BEGIN OPENSSH PRIVATE KEY-----"
+        if not raw.startswith(header):
+            raw = base64.b64decode(b"".join(raw.split()), validate=True).strip()
+        raw = raw.replace(b"\r\n", b"\n")
+        if not raw.startswith(header + b"\n") or not raw.endswith(b"-----END OPENSSH PRIVATE KEY-----"):
+            raise ValueError
+        path.write_bytes(raw + b"\n")
+        pub = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path],
+                             stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                             env={"PATH": "/usr/bin:/bin"}).stdout.split()
+        if len(pub) < 2 or pub[0] != b"ssh-ed25519":
+            raise ValueError
+        return pub[1]
+    except (ValueError, subprocess.CalledProcessError):
+        sys.exit(f"Invalid Ed25519 key in {name}")
+
+
+keys = {install_key(alias, name) for alias, name in identities.items()}
+if len(keys) != len(identities):
+    sys.exit("LC and HOME require distinct identities")
+
+config = f"""Host *
+    LogLevel QUIET
+    BatchMode yes
+    StrictHostKeyChecking yes
+    HostKeyAlgorithms ssh-ed25519
+    FingerprintHash sha256
+    GlobalKnownHostsFile none
+    KnownHostsCommand /bin/sh {directory}/verify %I %k %t %f %K
+    UpdateHostKeys no
+    ForwardAgent no
+    IdentityAgent none
+    IdentitiesOnly yes
+    ControlPath none
+    PreferredAuthentications publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    ConnectionAttempts 1
+    ConnectTimeout 15
+"""
+for alias, entry in profile.items():
+    (directory / (alias + ".pin")).write_text(entry["HostKeySHA256"] + "\n")
+    (directory / (alias + ".known_hosts")).touch()
+    config += f"""Host {alias}
+    HostName {entry['HostName']}
+    Port {entry['Port']}
+    User {entry['User']}
+    HostKeyAlias {alias}
+    IdentityFile {directory}/{alias}.key
+    UserKnownHostsFile {directory}/{alias}.known_hosts
+"""
+    if alias == "lc":
+        config += f"""    ProxyCommand /usr/bin/python3 -I {directory}/connect.py %h %p
+    ProxyUseFdpass yes
+"""
+    else:
+        config += "    ProxyJump lc\n"
+(directory / "config").write_text(config)
+PY
+unset VPS_SSH_PROFILE tw_vps_1 tw_nat_1
+
+# 仅接纳对应别名的已核验主机密钥，ORDER 阶段尚无公钥。
 cat > "$d/verify" <<'SH'
 set -eu
 [ "$1" = HOSTNAME ] || exit 0
 cd "${0%/*}"
 case "$2" in lc|nat-home) ;; *) exit 1 ;; esac
 [ "$3" = ssh-ed25519 ] && [ "$4" = "$(cat "$2.pin")" ] || {
-    echo "$2 主机指纹不匹配，已停止。" >&2
+    echo "$2 host key mismatch" >&2
     exit 1
 }
 printf '%s %s %s\n' "$2" "$3" "$5" > "$2.known_hosts"
 cat "$2.known_hosts"
 SH
 
-if [[ -n ${LC_SSH_CONFIG:-} ]]; then
-    # 用户提供的可信配置需定义 Host lc，含固定的主机公钥与管理身份。
-    [[ $LC_SSH_CONFIG =~ ^/[a-zA-Z0-9_./-]+$ && -f $LC_SSH_CONFIG ]] || exit 2
-else
-    check_endpoint "${LC_SSH_HOST:?}" "${LC_SSH_PORT:?}" "${LC_SSH_HOSTKEY:?}"
-    [[ ${LC_SSH_USER:?} =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || exit 2
-    printf '%s' "${tw_vps_1:?}" | base64 -d > "$d/lc.key"
-    printf '%s\n' "$LC_SSH_HOSTKEY" > "$d/lc.pin"
-    : > "$d/lc.known_hosts"
-    # 使用环境配置的 VPN CONNECT 入口。将连接交给 OpenSSH，不创建监听端口。
-    cat > "$d/connect.py" <<'PY'
-import json, socket, sys
+# %h 为已验证的 HostName。通过云环境的 VPN CONNECT 交给 SSH，不监听本地端口。
+cat > "$d/connect.py" <<'PY'
+import json
+import socket
+import sys
 from urllib.parse import urlsplit
 
-with open("/etc/codex/network-policy.json") as policy:
-    proxy = urlsplit(json.load(policy)["tcp_connect_proxy"])
-if proxy.scheme != "http" or not proxy.hostname or not proxy.port:
-    sys.exit("VPN CONNECT configuration unavailable")
-target = sys.argv[1] + ":" + sys.argv[2]
-with socket.create_connection((proxy.hostname, proxy.port), timeout=10) as conn:
-    conn.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode("ascii"))
-    response = bytearray()
-    while not response.endswith(b"\r\n\r\n"):
-        chunk = conn.recv(1)
-        if not chunk or len(response) >= 16384:
-            sys.exit("Invalid VPN response")
-        response.extend(chunk)
-    if response.split(None, 2)[1:2] != [b"200"]:
-        sys.exit("VPN CONNECT failed")
-    conn.setblocking(True)
-    with socket.socket(fileno=1) as channel:
-        socket.send_fds(channel, [b"\0"], [conn.fileno()])
+try:
+    with open("/etc/codex/network-policy.json") as policy:
+        proxy = urlsplit(json.load(policy)["tcp_connect_proxy"])
+    if proxy.scheme != "http" or not proxy.hostname or not proxy.port:
+        sys.exit("VPN CONNECT configuration unavailable")
+    target = sys.argv[1] + ":" + sys.argv[2]
+    with socket.create_connection((proxy.hostname, proxy.port), timeout=10) as conn:
+        conn.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode("ascii"))
+        response = bytearray()
+        while not response.endswith(b"\r\n\r\n"):
+            chunk = conn.recv(1)
+            if not chunk or len(response) >= 16384:
+                sys.exit("Invalid VPN response")
+            response.extend(chunk)
+        if response.split(None, 2)[1:2] != [b"200"]:
+            sys.exit("VPN CONNECT rejected")
+        conn.setblocking(True)
+        with socket.socket(fileno=1) as channel:
+            socket.send_fds(channel, [b"\0"], [conn.fileno()])
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit("VPN CONNECT unavailable")
 PY
-    LC_SSH_CONFIG="$d/lc.conf"
-    cat > "$LC_SSH_CONFIG" <<CFG
-Host lc
-    HostName $LC_SSH_HOST
-    Port $LC_SSH_PORT
-    User $LC_SSH_USER
-    IdentityFile $d/lc.key
-    IdentityAgent none
-    HostKeyAlias lc
-    HostKeyAlgorithms ssh-ed25519
-    UserKnownHostsFile $d/lc.known_hosts
-    GlobalKnownHostsFile none
-    KnownHostsCommand /bin/sh $d/verify %I %k %t %f %K
-    ProxyCommand /usr/bin/python3 $d/connect.py %h %p
-    ProxyUseFdpass yes
-CFG
-fi
-unset tw_vps_1
-cat > "$d/config" <<CFG
-Host *
-    LogLevel QUIET
-    BatchMode yes
-    StrictHostKeyChecking yes
-    UpdateHostKeys no
-    ForwardAgent no
-    ControlPath none
-    PreferredAuthentications publickey
-    PasswordAuthentication no
-    KbdInteractiveAuthentication no
-    IdentitiesOnly yes
-    ConnectTimeout 12
-Host nat-home
-    HostName $NAT_SSH_HOST
-    Port $NAT_SSH_PORT
-    User codex-pilot
-    ProxyJump lc
-    IdentityFile $d/id
-    IdentityAgent none
-    HostKeyAlias nat-home
-    HostKeyAlgorithms ssh-ed25519
-    UserKnownHostsFile $d/nat-home.known_hosts
-    GlobalKnownHostsFile none
-    KnownHostsCommand /bin/sh $d/verify %I %k %t %f %K
-Host lc
-    Include $LC_SSH_CONFIG
-CFG
+
 if (( $# == 0 )); then
     set -- 'set -eu
         me=$(id -un)
         [ "$me" = codex-pilot ]
-        if command -v doas >/dev/null; then uid=$(doas -n id -u)
-        else uid=$(sudo -n id -u)
-        fi
+        uid=$(doas -n id -u)
         [ "$uid" = 0 ]
         printf "user=%s elevated_uid=%s\n" "$me" "$uid"'
 fi
