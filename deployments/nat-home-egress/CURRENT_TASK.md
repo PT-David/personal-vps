@@ -8,7 +8,7 @@
 - 已核对 7.25.6 源码：[编辑界面](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/v2rayN/Views/RoutingRuleDetailsWindow.xaml) 可选择节点，[生成路由](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayRoutingService.cs) 将节点备注解析成额外出站。P3B 首选原生 GUI：复制当前规则集，活动普通节点为 LC，指定中立测试域名走 HOME HY2，验证两个实际出口；固定出口时切回旧规则集。仅为出口分流不必升级或完整自定义配置；协议主备另验。
 - 风险：7.25.6 具名节点缺失或类型不支持时会在生成配置时回退到 proxy，非 fail-closed。规则名称稳定唯一，测试改名/删除/更新等负例；不得宣称敏感站故障关闭已验收。自动主备组需验证无跨出口降级及本地 DNS/TUN 安全，保留旧规则和固定节点。
 
-## P3A｜定位第四线路测速异常（先验证真实使用）
+- 用户确认 Windows 原生路由基础双出口已生效：普通 curl 对 ip-api.com 返回 LC（AS38042），ipinfo.io 返回 HOME（AS3462）。不记录实际 IP；协议/日志/DNS、故障与自动主备仍待验证。建议继续采用 Windows 唯一网站规则源，LC 按身份或独立服务固定转发，不新增重复域名名单；服务端域名分流并非当前必要任务。\n\n## P3A｜定位第四线路测速异常（先验证真实使用）
 
 1. 用户 Windows 当前选中「CS→家宽｜HY2」，保留原代理模式，核对 v2rayN 实际版本、所用核心版本、TUN/系统代理、混合 SOCKS5 端口及新节点已导入的固定证书 SHA256 字段是否存在/跳过证书验证关闭（不要公开指纹或凭证）。用走代理的浏览器或显式本地 SOCKS5 请求 ipify/Cloudflare trace 比较同期家宽 VLESS；再比较同一中立测速下载 URL 的 HTTP 状态、收到字节、用时、速度、退出码。可从 1 MB 起、再 5 MB，设置 30–60 秒总超时，单节点顺序测，避免并发大流量。保持用户现有网络保护，不要求关闭 TUN/防火墙；如命中本地直连规则则测试无效，核对日志中出站与实际 IP。例：curl.exe --socks5-hostname 127.0.0.1:实际混合端口 --max-time 45 -sS -o NUL -w "HTTP=%{http_code} bytes=%{size_download} time=%{time_total} speed=%{speed_download}\n" "https://speed.cloudflare.com/__down?bytes=5000000"。另用原配置的测速 URL 小流量/限制时间测试；如失败贴脱敏日志、版本和测速超时设置，不提交完整运行配置。
 2. Codex 复用 P0 安全 SSH，在 LC 独立临时回环客户端经真实 CS 入口，对家宽 HY2 与家宽 VLESS 做完全相同的小文件 HTTPS 下载，普通 HY2/VLESS 作对照；每条 1 MB、5 MB 各 1–3 次，记录 HTTP 状态、实际字节、总时间、平均速度、超时和出口。核对精确用户实际测速 URL（若未知先用 Cloudflare 5 MB，再申请用户提供 URL；不要猜测是默认地址）。检查新增 CS/LC 服务状态、轻载资源、受限日志、Tailscale 直连/DERP 路径、应用会话及 UDP 往返，失败时与回环/LC→HOME 隔离对照。禁止大规模测速、修改旧配置、关闭安全策略或随意调 MTU/拥塞参数。所有远程临时进程/凭证清理。
