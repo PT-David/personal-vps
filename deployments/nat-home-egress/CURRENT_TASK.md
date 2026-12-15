@@ -2,6 +2,12 @@
 
 2026-12-15（台北时间）｜P0、P1 TCP、P2 固定家宽 VLESS、P2.5 服务端独立家宽 HY2 验收通过，PR #4 已审核合并。[P2.5 报告](reports/P2.5.md) 证据：CS 独立 UDP 转发 → LC 独立 HY2 → 原认证回环 SOCKS5 → HOME VLESS，真实公网入口 HTTPS/IP、UDP DNS/NTP、认证及 TLS pin 负例、新服务恢复及旧节点回归通过。用户已导入第四节点并切换为活动节点，但其 v2rayN 下载速度列反复显示“测试中”，延迟列曾为 76 ms；用户未明确报告该节点本地出口 IP 或持续下载结果。P2.5 仅通过服务端，不标 Windows 验收完成。当前不重新部署服务器或 HOME UDP，不修改原服务、端口、认证、TLS 校验、防火墙。用户主动指示 Codex 执行时按下述顺序；P3 工具模板可离线并行准备，生产变更须另审。公开仓库继续严格脱敏。
 
+### 2026-12-15 补充：Windows 实测与原生 GUI 路由
+
+- 用户本地 SOCKS5 下载 Cloudflare 1 MB：HTTP 200、完整 1,000,000 B、2.110793 s、473755 B/s（约 3.79 Mbps）。若选中家宽 HY2 并实际命中该出站，即说明此路径下载成功；本次未附实际出口 IP/出站日志。GUI 根因、持续吞吐待查；不因显示“测试中”阻断本地分流实验。
+- 已核对 7.25.6 源码：[编辑界面](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/v2rayN/Views/RoutingRuleDetailsWindow.xaml) 可选择节点，[生成路由](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayRoutingService.cs) 将节点备注解析成额外出站。P3B 首选原生 GUI：复制当前规则集，活动普通节点为 LC，指定中立测试域名走 HOME HY2，验证两个实际出口；固定出口时切回旧规则集。仅为出口分流不必升级或完整自定义配置；协议主备另验。
+- 风险：7.25.6 具名节点缺失或类型不支持时会在生成配置时回退到 proxy，非 fail-closed。规则名称稳定唯一，测试改名/删除/更新等负例；不得宣称敏感站故障关闭已验收。自动主备组需验证无跨出口降级及本地 DNS/TUN 安全，保留旧规则和固定节点。
+
 ## P3A｜定位第四线路测速异常（先验证真实使用）
 
 1. 用户 Windows 当前选中「CS→家宽｜HY2」，保留原代理模式，核对 v2rayN 实际版本、所用核心版本、TUN/系统代理、混合 SOCKS5 端口及新节点已导入的固定证书 SHA256 字段是否存在/跳过证书验证关闭（不要公开指纹或凭证）。用走代理的浏览器或显式本地 SOCKS5 请求 ipify/Cloudflare trace 比较同期家宽 VLESS；再比较同一中立测速下载 URL 的 HTTP 状态、收到字节、用时、速度、退出码。可从 1 MB 起、再 5 MB，设置 30–60 秒总超时，单节点顺序测，避免并发大流量。保持用户现有网络保护，不要求关闭 TUN/防火墙；如命中本地直连规则则测试无效，核对日志中出站与实际 IP。例：curl.exe --socks5-hostname 127.0.0.1:实际混合端口 --max-time 45 -sS -o NUL -w "HTTP=%{http_code} bytes=%{size_download} time=%{time_total} speed=%{speed_download}\n" "https://speed.cloudflare.com/__down?bytes=5000000"。另用原配置的测速 URL 小流量/限制时间测试；如失败贴脱敏日志、版本和测速超时设置，不提交完整运行配置。
