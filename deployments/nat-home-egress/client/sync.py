@@ -8,17 +8,16 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-from contextlib import closing
 import subprocess
 import sys
 import tempfile
-import urllib.parse
 import uuid
 
-from modes import ROLES, Refused, decode, digest, generate, hopping, normalize, one, packed, pin, read_gui, require, unique
+from modes import MODES, Refused, decode, digest, generate, normalize, one, packed, require
+from sources import NO_WINDOW, check_app, live_path, snapshot
 
-VERSION = "1.0"
-DEFAULT = Path(os.environ.get("LOCALAPPDATA", Path.cwd())) / "VPS-P3"
+VERSION = "2.0"
+DEFAULT = Path(os.environ.get("LOCALAPPDATA", Path.cwd())) / "VPS-P3D"
 
 
 def file_json(path):
@@ -58,14 +57,16 @@ def transaction(folder):
 
 def verify(core, config):
     result = subprocess.run([str(core), "run", "-test", "-c", str(config.resolve())],
-                            cwd=core.parent, capture_output=True, timeout=45)
+                            cwd=core.parent, capture_output=True, timeout=45, creationflags=NO_WINDOW,
+                            env={**os.environ, "XRAY_LOCATION_ASSET": str(core.parent.parent),
+                                 "XRAY_LOCATION_CERT": str(core.parent.parent)})
     require(result.returncode == 0 and b"Configuration OK" in result.stdout + result.stderr,
             "Xray 未通过校验。请核对版本、地理数据及导出的配置")
 
 
 def get_version(core):
     out = subprocess.run([str(core), "version"], cwd=core.parent, capture_output=True,
-                         timeout=10, check=True).stdout.decode()
+                         timeout=10, check=True, creationflags=NO_WINDOW).stdout.decode()
     result = re.search(r"^Xray ([0-9.]+) .*? ([0-9a-f]{7,}) ", out)
     require(result is not None, "无法确认 Xray 版本")
     return result[1] + "/" + result[2][:7]
@@ -80,7 +81,7 @@ def checked(folder, ident, core):
     require(ident and re.fullmatch(r"[a-f0-9]{32}", ident), "无可用版本")
     target = folder / ident
     manifest = file_json(target / "manifest.json")
-    require(set(manifest["files"]) in ({"VLESS", "HY2"}, {"VLESS", "HY2", "HY2-hop"}), "文件集不完整")
+    require(set(manifest["files"]) == set(MODES) and manifest["tool"] == VERSION, "版本或文件集不完整")
     for name, signature in manifest["files"].items():
         f = target / (name + ".json")
         require(digest(file_json(f)) == signature, "备份内容已变")
@@ -88,7 +89,8 @@ def checked(folder, ident, core):
     return manifest
 
 
-def publish(folder, outputs, info, core, apply):
+def publish(folder, outputs, info, core, apply, unchanged):
+    require(set(outputs) == set(MODES), "三组合不完整")
     with transaction(folder):
         old = current(folder)
         ident = uuid.uuid4().hex
@@ -100,20 +102,17 @@ def publish(folder, outputs, info, core, apply):
                 write_new(f, json.dumps(config, ensure_ascii=False, indent=2).encode())
                 verify(core, f)
             write_new(temp / "manifest.json", packed(info).encode())
-            before = file_json(folder / old["active"] / "manifest.json") if old["active"] else {}
-            print("校验通过", info["core"], "规则 SHA-256", info["rules"])
-            print("规则条数", before.get("count", 0), "→", info["count"], "已启用", info["enabled"])
-            for mode in sorted(set(info["files"]) | set(before.get("files", {}))):
-                label = "删除" if mode not in outputs else ("保持" if before.get("files", {}).get(mode)
-                                                        == info["files"][mode] else "新增或更新")
-                print(mode, label)
-            if not apply:
-                print("仅预览，未切换版本")
-                return None
-            dest = folder / ident
-            temp.rename(dest)
-            atomic(folder / "current.json", {"active": ident, "previous": old["active"]})
-            return dest
+            before = checked(folder, old["active"], core) if old["active"] else {}
+            changes = [m for m in MODES if before.get("files", {}).get(m) != info["files"][m]]
+            require(unchanged(), "检查期间主本、原生节点或配置改变，保留上版。请等待后重试")
+            publish_now = apply and (changes or before.get("rules") != info["rules"])
+            if publish_now:
+                temp.rename(folder / ident)
+                atomic(folder / "current.json", {"active": ident, "previous": old["active"]})
+            return dict(action="sync" if apply else "preview", status="ok", syntax="pass",
+                        published=bool(publish_now), changed=changes, rules=info["rules"][:12],
+                        previous_rules=before.get("rules", "")[:12], count=info["count"],
+                        enabled=info["enabled"], network="not_tested")
         finally:
             if temp.exists():
                 shutil.rmtree(temp)
@@ -122,144 +121,105 @@ def publish(folder, outputs, info, core, apply):
 def rollback(folder, core):
     with transaction(folder):
         state = current(folder)
-        checked(folder, state["previous"], core)
+        require(state["previous"], "还没有上一个发布版本，原固定节点仍可用")
+        previous = checked(folder, state["previous"], core)
         atomic(folder / "current.json", {"active": state["previous"], "previous": state["active"]})
-        return folder / state["previous"]
+        return dict(action="rollback", status="ok", rules=previous["rules"][:12], network="not_tested")
 
 
-def clipboard():
-    import tkinter
-    app = tkinter.Tk()
-    app.withdraw()
-    try:
-        return app.clipboard_get()
-    finally:
-        app.destroy()
+def settings(folder):
+    require((folder / "settings.json").is_file(), "请先完成首次设置")
+    return file_json(folder / "settings.json")
 
 
-def parse_links(text, donors):
-    result = {}
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        u = urllib.parse.urlsplit(line.strip())
-        require(u.scheme in ("hy2", "hysteria2") and not u.password, "非 HY2 链接")
-        fields = unique(urllib.parse.parse_qsl(u.query, strict_parsing=True))
-        require(set(fields) == {"security", "sni", "pcs", "pinSHA256", "fm", "allowInsecure"}
-                and fields["security"] == "tls" and fields["allowInsecure"] == "0", "安全参数不符")
-        group = one((g for g in ("lc", "home") if donors[g + "-hy"]["streamSettings"]
-                     ["hysteriaSettings"]["auth"] == urllib.parse.unquote(u.username)), "密码与本机节点不匹配")
-        donor = donors[group + "-hy"]
-        tls = donor["streamSettings"]["tlsSettings"]
-        require(group not in result and u.hostname == donor["settings"]["address"]
-                and fields["sni"] == tls["serverName"] and fields["pcs"] == fields["pinSHA256"] == pin(tls),
-                "入口、证书或分组不符")
-        fm = decode(fields["fm"])
-        ports = list(map(int, fm["udp"][0]["settings"]["remotePorts"].split(",")))
-        require(ports[0] == u.port and hopping(donor, ports)["streamSettings"]["finalmask"]["udp"] == fm["udp"],
-                "跳跃模式参数不符")
-        result[group] = ports
-    require(set(result) == {"lc", "home"}, "必须一起复制两行新链接")
-    return result
-
-
-def setup(folder):
-    print("仅在本机输入目录与备注，不要粘贴节点密钥。")
-    root = Path(input("v2rayN.exe 所在文件夹 ").strip().strip('"')).resolve()
+def environment(prefs):
+    root = Path(prefs["root"])
+    check_app(root)
     core = root / "bin" / "xray" / "xray.exe"
-    if not core.is_file():
-        core = Path(input("当前 Xray 可执行文件路径 ").strip().strip('"')).resolve()
-    require((root / "guiConfigs" / "guiNDB.db").is_file() and core.is_file(), "未找到核心或数据库")
-    def choose(description, items):
-        require(items, "没有符合条件的项目")
-        print(description)
-        for i, text in enumerate(items, 1):
-            print(i, text)
-        number = int(input("输入编号 "))
-        require(1 <= number <= len(items), "编号超出范围")
-        return items[number - 1]
+    version = get_version(core)
+    require(version == "26.10.10/701af60", "只支持 Xray 26.10.10 / 701af60，请保留原节点")
+    return core, version
 
-    url = (root / "guiConfigs" / "guiNDB.db").as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(url, uri=True, timeout=2)) as con:
-        con.execute("PRAGMA query_only=ON")
-        con.execute("PRAGMA trusted_schema=OFF")
-        options = [r[0] for r in con.execute("SELECT Remarks FROM RoutingItem WHERE Enabled=1 ORDER BY Sort")]
-        rules = choose("已保存的 GUI 规则集", options)
-        names = {}
-        for role, label in zip(ROLES, ["普通 HY2", "家宽 HY2", "普通 VLESS", "家宽 VLESS"]):
-            items = [r[0] for r in con.execute("SELECT Remarks FROM ProfileItem WHERE ConfigType=? ORDER BY Remarks",
-                                              (7 if role.endswith("hy") else 5,)) if r[0] not in names.values()]
-            names[role] = choose("选择原固定节点 " + label + "（不要选跳跃节点）", items)
-    read_gui(root / "guiConfigs" / "guiNDB.db", rules, names)
-    atomic(folder / "settings.json", dict(root=str(root), core=str(core), rules=rules, names=names))
-    print("设置已保存。另存三个节点的客户端配置到", folder)
-    if os.name == "nt":
-        os.startfile(str(folder))
-    print("home-hy.json   lc-vl.json   home-vl.json")
+
+def release(folder):
+    prefs = settings(folder)
+    core, _ = environment(prefs)
+    bundles = folder / "releases"
+    ident = current(bundles)["active"]
+    require(ident, "还没有生成三组合，请先同步 GUI 规则")
+    return bundles / ident, checked(bundles, ident, core)
+
+
+def compare(folder):
+    _, state = release(folder)
+    actual = digest(file_json(live_path(Path(settings(folder)["root"]))))
+    name = one((n for n, h in state["files"].items() if h == actual),
+               "运行文件与本次发布不同。请在 v2rayN 重新导入、选中组合并等待加载")
+    return dict(action="check", mode=name, rules=state["rules"][:12], status="match", network="not_tested")
+
+
+def run(action, folder=DEFAULT, clipboard=None):
+    if action == "check":
+        return compare(folder)
+    prefs = settings(folder)
+    core, version = environment(prefs)
+    if action == "rollback":
+        return rollback(folder / "releases", core)
+    require(action in ("preview", "sync"), "未知操作")
+    source = snapshot(prefs, clipboard)
+    base, rows, profiles, defaults = source
+    outputs = generate(base, rows, profiles, prefs["code"], defaults)
+    raw = normalize(rows)
+    meta = {"tool": VERSION, "core": version, "guiSchema": "7.25.6", "rules": digest(raw),
+            "count": len(raw), "enabled": sum(r["enabled"] for r in raw),
+            "base": digest(base), "utc": datetime.now(timezone.utc).isoformat()}
+
+    def unchanged():
+        return settings(folder) == prefs and snapshot(prefs) == source
+
+    return publish(folder / "releases", outputs, meta, core, action == "sync", unchanged)
+
+
+def reason(exc):
+    if isinstance(exc, Refused):
+        return str(exc)
+    if isinstance(exc, sqlite3.Error):
+        return "无法只读打开数据库，请核对版本并等待 v2rayN 完成保存"
+    if isinstance(exc, FileNotFoundError):
+        return "缺少程序或配置文件。请确认 v2rayN 已运行，目录正确，备份完整"
+    if isinstance(exc, PermissionError):
+        return "当前用户无法读写所选位置，请检查目录权限，无需提权"
+    if isinstance(exc, subprocess.SubprocessError):
+        return "本地程序未正常完成，请检查核心版本和 Windows 进程状态"
+    if isinstance(exc, OSError):
+        return "文件或本机连接不可用，请检查目录、剩余空间和端口"
+    return "输入格式不兼容，请检查版本、原生出站和已保存规则"
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["setup", "preview", "sync", "rollback", "check", "where"])
+    parser.add_argument("action", choices=["preview", "sync", "rollback", "check"])
     parser.add_argument("--folder", type=Path, default=DEFAULT)
-    parser.add_argument("--clipboard", action="store_true", help="同时核对全选导出的 GUI 规则")
-    parser.add_argument("--links", action="store_true", help="从剪贴板读取两个已验收的跳跃链接")
-    parser.add_argument("--fixed", action="store_true", help="本次只输出固定协议组合")
+    parser.add_argument("--clipboard", action="store_true", help="同时核对 GUI 全选导出的规则")
     args = parser.parse_args()
-    require(sum([args.clipboard, args.links, args.fixed]) <= 1, "请分别执行剪贴板操作")
-    folder = args.folder.resolve()
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if args.action == "setup":
-        return setup(folder)
-    prefs = file_json(folder / "settings.json")
-    root, core = Path(prefs["root"]), Path(prefs["core"])
-    bundles = folder / "releases"
-    if args.action == "rollback":
-        print("已切回备份。请重新导入", rollback(bundles, core))
-        return
-    live = root / "binConfigs" / "config.json"
-    if args.action in ("check", "where"):
-        ident = current(bundles)["active"]
-        state = checked(bundles, ident, core)
-        print("当前发布目录", bundles / ident)
-        if args.action == "where" and os.name == "nt":
-            os.startfile(str(bundles / ident))
-        if args.action == "check":
-            actual = digest(file_json(live))
-            print("v2rayN 当前配置匹配", one((n for n, h in state["files"].items() if h == actual),
-                                         "当前配置与发布版不同。请检查导入副本和重载状态"))
-        return
-    version = get_version(core)
-    require(version == "26.10.10/701af60", "本版只验证了 Xray 26.10.10 / 701af60。保留原节点")
-    base_bytes = live.read_bytes()
-    base = decode(base_bytes)
-    rows, profiles = read_gui(root / "guiConfigs" / "guiNDB.db", prefs["rules"], prefs["names"],
-                              decode(clipboard()) if args.clipboard else None)
-    donors = {"lc-hy": base["outbounds"][0]}
-    for role in ROLES[1:]:
-        donors[role] = one((o for o in file_json(folder / (role + ".json"))["outbounds"]
-                            if o["tag"] == "proxy"), role + " 需要原生客户端导出")
-    hops_file = folder / "ports.json"
-    hops = None if args.fixed or not hops_file.exists() else file_json(hops_file)
-    if args.links:
-        hops = parse_links(clipboard(), donors)
-    outputs = generate(base, donors, rows, profiles, hops)
-    require(live.read_bytes() == base_bytes, "原生配置在读取期间变化")
-    meta = {"tool": VERSION, "core": version, "guiSchema": "7.25.6", "rules": digest(normalize(rows)),
-            "count": len(rows), "enabled": sum(r["enabled"] for r in normalize(rows)),
-            "base": digest(base), "utc": datetime.now(timezone.utc).isoformat()}
-    dest = publish(bundles, outputs, meta, core, args.action == "sync")
-    if dest:
-        if args.links:
-            atomic(hops_file, hops)
-        print("发布成功，请在 v2rayN 导入此目录的模式文件", dest)
+    try:
+        data = None
+        if args.clipboard:
+            require(args.action in ("sync", "preview"), "仅同步和预览可核对剪贴板")
+            import tkinter as tk
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                data = decode(root.clipboard_get())
+            finally:
+                root.destroy()
+        print(json.dumps(run(args.action, args.folder, data)))
+        return 0
+    except Exception as exc:
+        print(json.dumps(dict(action=args.action, status="error", reason=reason(exc))))
+        return 1
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    try:
-        main()
-    except Refused as exc:
-        sys.exit("停止。 " + str(exc))
-    except Exception as exc:
-        sys.exit("停止。请检查输入文件、数据库版本、证书与核心路径。错误类别 " + type(exc).__name__)
+    sys.exit(main())
