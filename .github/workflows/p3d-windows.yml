@@ -1,0 +1,32 @@
+name: P3D Windows
+on:
+  push:
+    branches: [codex/nat-home-p3]
+    paths:
+      - deployments/nat-home-egress/client/**
+      - deployments/nat-home-egress/P3D-Windows.zip
+      - .github/workflows/p3d-windows.yml
+
+permissions:
+  contents: read
+
+jobs:
+  launcher:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: deployments/nat-home-egress
+      - name: Launch ZIP and test synthetic profiles in a Unicode path
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = Join-Path $env:RUNNER_TEMP '中文 双出口 P3D'
+          Expand-Archive -LiteralPath 'deployments/nat-home-egress/P3D-Windows.zip' -DestinationPath $target
+          Set-Location -LiteralPath $target
+          & '.\start.cmd' --smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
+          python -B -X utf8 -m unittest -v
+          if ($LASTEXITCODE -ne 0) { throw 'Offline suite failed' }
