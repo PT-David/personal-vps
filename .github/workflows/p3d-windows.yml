@@ -19,6 +19,22 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: deployments/nat-home-egress
+      - name: Check the official Windows bundle and locate its Xray
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'upstream.zip'
+          $dir = Join-Path $env:RUNNER_TEMP '官方 程序'
+          Invoke-WebRequest -Uri 'https://github.com/2dust/v2rayN/releases/download/7.25.6/v2rayN-windows-64.zip' -OutFile $zip
+          $expected = '9b94718c2a214a246b04dec84b9a27f1' + 'f0ced8489c2dd25eb80a0fbb806bd13f'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Unexpected release digest' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $app = @(Get-ChildItem -Recurse -LiteralPath $dir -Filter v2rayN.exe)
+          if ($app.Count -ne 1) { throw 'Unexpected release layout' }
+          $core = Join-Path $app[0].DirectoryName 'bin/xray/xray.exe'
+          if (!(Test-Path -LiteralPath $core)) { throw 'Missing Xray executable' }
+          "P3_CORE=$core" >> $env:GITHUB_ENV
+          "P3_BUNDLE=1" >> $env:GITHUB_ENV
       - name: Launch ZIP and test synthetic profiles in a Unicode path
         shell: pwsh
         run: |

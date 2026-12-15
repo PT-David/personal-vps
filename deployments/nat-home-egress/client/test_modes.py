@@ -211,6 +211,38 @@ class ModeTest(unittest.TestCase):
                 sync.verify(core, path)
 
 
+    @unittest.skipUnless(os.name == "nt" and os.getenv("P3_BUNDLE"), "Windows release integration only")
+    def test_windows_release(self):
+        import socket
+        import subprocess
+        import time
+        core = Path(os.environ["P3_CORE"])
+        root = core.parents[2]
+        sources.check_app(root)
+        self.assertEqual(sync.environment({"root": str(root)})[1], "26.10.10/701af60")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        only_local = dict(inbounds=[dict(tag="socks", listen="127.0.0.1", port=port, protocol="mixed")],
+                          outbounds=[dict(tag="block", protocol="blackhole")])
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "只读 核验.json"
+            sync.atomic(f, only_local)
+            with subprocess.Popen([str(core), "run", "-c", str(f)], cwd=core.parent,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                try:
+                    for _ in range(50):
+                        with socket.socket() as s:
+                            s.settimeout(0.1)
+                            if not s.connect_ex(("127.0.0.1", port)):
+                                break
+                        time.sleep(0.1)
+                    self.assertEqual(vw.listener(root, port), str(proc.pid))
+                finally:
+                    proc.terminate()
+                    proc.wait(timeout=8)
+
+
 class AppTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
