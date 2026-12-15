@@ -1,0 +1,29 @@
+[
+  {
+    "enabled": true,
+    "remarks": "示例 · 阻断测试",
+    "domain": [
+      "full:blocked.invalid"
+    ],
+    "outboundTag": "block",
+    "ruleType": 1
+  },
+  {
+    "enabled": true,
+    "remarks": "示例 · 家宽",
+    "domain": [
+      "full:api.ipify.org"
+    ],
+    "outboundTag": "CS→家宽｜HY2",
+    "ruleType": 1
+  },
+  {
+    "enabled": true,
+    "remarks": "示例 · 普通",
+    "domain": [
+      "full:ipv4.icanhazip.com"
+    ],
+    "outboundTag": "proxy",
+    "ruleType": 1
+  }
+]
