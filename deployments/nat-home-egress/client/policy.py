@@ -1,0 +1,232 @@
+"""Editable logical exits. Never resolve a protocol from a node remark."""
+
+import re
+import uuid
+from collections import Counter
+from copy import deepcopy
+
+from common import require, unique
+
+EXITS = ("LC", "HOME")
+TARGETS = {"LC": "ipv4.icanhazip.com", "HOME": "api.ipify.org"}
+STRATEGIES = ("AsIs", "IPIfNonMatch", "IPOnDemand")
+ARRAYS = ("domain", "ip", "process", "inboundTag", "protocol")
+KEYS = (*ARRAYS, "id", "type", "enabled", "remarks", "ruleType", "outboundTag", "port", "network")
+SPELLINGS = {form: k for k in KEYS for form in (k, k[0].upper() + k[1:])}
+
+
+def normalize(rows):
+    require(isinstance(rows, list) and rows, "规则列表为空或格式不符")
+    result = []
+    for i, row in enumerate(rows, 1):
+        msg = f"第 {i} 条规则"
+        require(isinstance(row, dict) and set(row) <= SPELLINGS.keys(), msg + " 含未知字段")
+        r = unique((SPELLINGS[k], v) for k, v in row.items() if v is not None)
+        require(isinstance(r.get("id", ""), str), msg + " 标识格式不符")
+        require(type(r.get("enabled")) is bool, msg + " 缺少启用状态")
+        require(r.get("type") in (None, "", "field"), msg + " 类型未知")
+        require(
+            type(r.get("ruleType", 0)) is int and r.get("ruleType", 0) in (0, 1, 2), msg + " 作用范围未知"
+        )
+        require(
+            all(isinstance(r.get(k, ""), str) for k in ("remarks", "port", "network")), msg + " 字段格式错误"
+        )
+        for k in ARRAYS:
+            vals = r.get(k, [])
+            require(
+                isinstance(vals, list) and all(isinstance(v, str) and v and v.strip() == v for v in vals),
+                msg + " 列表无效",
+            )
+        result.append(r)
+    return result
+
+
+def compile_rules(rows, aliases, inbound_tags):
+    """One GUI row becomes up to three ordered OR branches. Shared constraints stay AND."""
+    result = []
+    for i, row in enumerate(normalize(rows), 1):
+        msg = f"第 {i} 条规则"
+        name = row.get("outboundTag")
+        require(isinstance(name, str) and name in aliases, msg + " 未知出站或节点已改名")
+        tag = aliases[name]
+
+        if not row["enabled"]:
+            continue
+        if row.get("ruleType") == 2:
+            require(row.get("domain") and tag in ("direct", "LC"), msg + " 不支持该 DNS 专用规则")
+            continue
+        shared = {k: row[k] for k in ("protocol", "network", "port", "inboundTag") if row.get(k)}
+        require(set(shared.get("inboundTag", [])) <= inbound_tags, msg + " 入站不存在")
+        require(shared.get("network", "tcp") in ("tcp", "udp", "tcp,udp", "udp,tcp"), msg + " 网络类型无效")
+        r = dict(shared, type="field", outboundTag=tag)
+        groups = []
+        for field in ("domain", "ip", "process"):
+            values = row.get(field)
+            if not values:
+                continue
+            if field == "domain":
+                values = [v.replace("<COMMA>", ",") for v in values if not v.startswith("#")]
+                require(values, msg + " 域名只有注释")
+            groups.append({**r, field: values})
+        require(groups or shared, msg + " 没有匹配条件")
+        result.extend(groups or [r])
+    require(result, "缺少有效业务规则。请先导入已有正常规则集或创建规则")
+    return result
+
+
+def project():
+    return dict(schema=3, default="LC", domainStrategy="AsIs", rules=[], nodes={}, modes={}, trust={})
+
+
+def old_helper(rule, names):
+    """Match exact 2.0 rows, including the previously selected remark. Ignore auto-assigned IDs."""
+    row = {k: v for k, v in rule.items() if k != "id" and v not in (None, "", [])}
+    if row.get("type") == "field":
+        row.pop("type")
+    for k, label in {
+        "home-hy": "家宽固定 HY2",
+        "lc-vl": "普通固定 VLESS",
+        "home-vl": "家宽固定 VLESS",
+        "lc-hop": "普通跳跃 HY2",
+        "home-hop": "家宽跳跃 HY2",
+    }.items():
+        if names.get(k) and row == dict(
+            enabled=True,
+            remarks="P3 取参 · " + label,
+            ruleType=1,
+            domain=["full:p3-" + k + ".invalid"],
+            outboundTag=names[k],
+        ):
+            return True
+    for g, target in TARGETS.items():
+        tag = "proxy" if g == "LC" else names.get("home-hy")
+        if tag and row == dict(
+            enabled=True, remarks="P3 核对 " + g, ruleType=1, domain=["full:" + target], outboundTag=tag
+        ):
+            return True
+    return False
+
+
+def import_plan(data, legacy=None):
+    require(isinstance(data, (list, dict)), "需要规则数组或本工具导出的规则对象")
+    if isinstance(data, dict):
+        require(
+            set(data) == {"schema", "default", "domainStrategy", "rules"} and data["schema"] == 3,
+            "规则文件版本或字段未知",
+        )
+    rows = normalize(data if isinstance(data, list) else data["rules"])
+    removed, kept = [], []
+    for r in rows:
+        if old_helper(r, legacy or {}):
+            removed.append(r["remarks"])
+        else:
+            kept.append(r)
+    require(kept, "没有业务规则，旧取参或核对规则不能独立使用。请选择原正常规则集")
+    return kept, removed
+
+
+def import_rules(rows, mapping, logical=False):
+    tags = {"proxy": "LC", "direct": "direct", "block": "block"}
+    if logical:
+        tags.update(LC="LC", HOME="HOME")
+    require(set(mapping).isdisjoint(tags), "内置映射不可覆盖")
+    tags.update(mapping)
+    result = []
+    for i, r in enumerate(normalize(rows), 1):
+        tag = r.get("outboundTag")
+        require(
+            tag in tags and tags[tag] in (*EXITS, "block", "direct"),
+            f"第 {i} 条出站未明确映射。锁定协议的规则不支持",
+        )
+        result.append(dict(r, outboundTag=tags[tag]))
+    return result
+
+
+def export_rules(p):
+    return deepcopy({k: p[k] for k in ("schema", "default", "domainStrategy", "rules")})
+
+
+def summary(p):
+    counts = Counter(r["outboundTag"] for r in p["rules"] if r["enabled"])
+    return "  ·  ".join(f"{k} {counts[k]}" for k in (*EXITS, "direct", "block"))
+
+
+def validate(p, inbounds):
+    require(
+        p["schema"] == 3
+        and p["default"] in (*EXITS, "direct", "block")
+        and p["domainStrategy"] in STRATEGIES,
+        "默认出口或域名策略未知",
+    )
+    rows = normalize(p["rules"])
+    compiled = compile_rules(rows, {k: k for k in (*EXITS, "direct", "block")}, inbounds)
+    require(
+        any(
+            not r.get("domain")
+            or any(
+                v not in {"full:" + s for s in TARGETS.values()}
+                and not re.fullmatch(r"full:p3-[a-z-]+\.invalid", v)
+                for v in r["domain"]
+            )
+            for r in compiled
+        ),
+        "当前只有测试或取参规则，缺少原安全与直连策略。请重新导入正常规则集",
+    )
+    return compiled
+
+
+def put_mode(p, name, selected, mid=None):
+    name = name.strip()
+    require(0 < len(name) <= 64 and not any(c in name for c in "\r\n\t"), "请输入简短组合名称")
+    require(
+        all(k == mid or item["name"].casefold() != name.casefold() for k, item in p["modes"].items()),
+        "已有同名组合，改名或选择原组合编辑",
+    )
+    require(set(selected) == set(EXITS), "每个组合各选一个 LC 与 HOME 节点")
+    for tag, node in selected.items():
+        require(p["nodes"].get(node, {}).get("exit") == tag, "节点缺失或出口分组错误")
+    mid = mid or uuid.uuid4().hex
+    require(re.fullmatch("[0-9a-f]{32}", mid), "组合 ID 无效")
+    p["modes"][mid] = dict(name=name, selected=dict(selected))
+    return mid
+
+
+def presets(p):
+    added = []
+    for kind in ("HY2", "VLESS", "HY2-hop"):
+        name = "智能 " + kind
+        if any(m["name"] == name for m in p["modes"].values()):
+            continue
+        options = {
+            tag: [nid for nid, n in p["nodes"].items() if n["kind"] == kind and n["exit"] == tag]
+            for tag in EXITS
+        }
+        if all(len(v) == 1 for v in options.values()):
+            added.append(put_mode(p, name, {k: v[0] for k, v in options.items()}))
+    return added
+
+
+def drop_node(p, nid):
+    require(
+        all(nid not in m["selected"].values() for m in p["modes"].values()),
+        "组合仍在使用此节点，请先改选或删除相关组合",
+    )
+    del p["nodes"][nid]
+    p["trust"].pop(nid, None)
+
+
+def rule_changes(old, new):
+    a, b = old["rules"], new["rules"]
+    return dict(
+        before=len(a),
+        after=len(b),
+        same_positions=sum(x == y for x, y in zip(a, b)),
+        default_changed=old["default"] != new["default"],
+        strategy_changed=old["domainStrategy"] != new["domainStrategy"],
+        removed_protection=[
+            k
+            for k in ("block", "direct")
+            if any(r["enabled"] and r["outboundTag"] == k for r in a)
+            and not any(r["enabled"] and r["outboundTag"] == k for r in b)
+        ],
+    )
