@@ -1,7 +1,7 @@
 # P3B 单一规则源与手动双出口切换
-> 这是首次 P3B 交付记录。用户报告旧批处理在 Windows 启动失败，本版客户端已改为 P3D 六节点向导。以[当前说明](../client/README.md)为准。
+> 这是首次 P3B 交付记录。用户报告旧批处理在 Windows 启动失败，本版客户端已改为 P3D.2 本地规则编辑器。以[当前说明](../client/README.md)为准。
 
-**云端完成工具、离线校验及双出口实测。Windows 导入和端到端验收待完成。** 依据 main `8714e81` 的 [任务书](../CURRENT_TASK.md)。交付 [Windows 工具包](../P3D-Windows.zip)、[可审阅源码与操作说明](../client/README.md)、[中立域名示例](../client/example-rules.json)。没有修改原四条线路、其他节点、Windows 规则或服务器网站名单。
+**云端完成工具、离线校验及双出口实测。Windows 导入和端到端验收待完成。** 依据 main `8714e81` 的 [任务书](../CURRENT_TASK.md)。交付 [Windows 工具包](../P3D2-Windows.zip)、[可审阅源码与操作说明](../client/README.md)、[中立域名示例](../client/example-rules.json)。没有修改原四条线路、其他节点、Windows 规则或服务器网站名单。
 
 ## 依据与设计
 

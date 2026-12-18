@@ -1,10 +1,12 @@
 # P3D · Windows 独立工具与证书盘点
 
+> 历史记录。以下为已被替代的 2.0 交付，用户实测未通过。请使用 [当前指南](../client/README.md)，无需旧校验码或取参步骤。
+
 2026-12-15｜[审核要求](https://github.com/PT-David/personal-vps/pull/5#issuecomment-7732564890) · [六节点补充](https://github.com/PT-David/personal-vps/pull/5#issuecomment-7733060811) · [执行确认](https://github.com/PT-David/personal-vps/pull/5#issuecomment-7733391351)
 
 **新版已经通过 Windows CI 和云端双出口复测，用户 Windows 实机验收待完成。** 本轮只更新原 PR 中的独立工具、使用与接口说明、报告和限定本分支的 CI。生产服务、认证、证书、监听、固定与跳跃端口、路由、防火墙均未更改，未进入 P4。
 
-[新版 ZIP](../P3D-Windows.zip) · [首次设置及验证](../client/README.md) · [可复用接口和 JSON](../client/API.md) · [Windows 运行记录](https://github.com/PT-David/personal-vps/actions/runs/49541773368)
+[新版 ZIP](../P3D2-Windows.zip) · [首次设置及验证](../client/README.md) · [可复用接口和 JSON](../client/API.md) · [Windows 运行记录](https://github.com/PT-David/personal-vps/actions/runs/49541773368)
 
 ## 用户问题与实现
 
@@ -12,9 +14,9 @@
 
 1. [读取层](../client/sources.py) 查找运行进程与常见目录。用户确认主本及六个角色，保存条目标识和备注。SQLite 使用只读 URI、query_only 和只读事务。仅同步时要求指定主本为唯一活动集、普通固定 HY2 为活动节点。核对规则数、顺序、动态标签、域名策略、TUN 和原生运行文件。发布前再读一次，输入发生变化即停止。
 2. [原生规则上下文](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Handler/Builder/CoreConfigContextBuilder.cs) 读取活动主本并解析具名节点。[路由生成](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayRoutingService.cs) 将它们加入出站。向导仅提供缺少的引用供用户手动追加，使用保留域名及仅路由类型，不必来回切换六次或导出五份私有配置。[完整导出](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/ViewModels/ProfilesViewModel.cs) 仍依赖活动规则和当时上下文，旧导出无法证明当下 TUN、DNS 和各出站一致，故保留同步前切回原生的步骤。已导入组合日常不要求主本活动。
-3. [生成层](../client/modes.py) 逐一核对六个出站。依据用户明确选择的角色，以任一固定家宽备注表示 HOME，普通固定备注和 proxy 表示 LC。规则不能要求锁定特定协议。拒绝把非取参业务规则绑定到跳跃节点。保留 direct、block、DNS、TUN、路由顺序及其他已验证控制项。两首段手动联动，家宽第二段固定 VLESS。没有跨出口故障回退。
+3. [生成层](../client/compose.py) 逐一核对六个出站。依据用户明确选择的角色，以任一固定家宽备注表示 HOME，普通固定备注和 proxy 表示 LC。规则不能要求锁定特定协议。拒绝把非取参业务规则绑定到跳跃节点。保留 direct、block、DNS、TUN、路由顺序及其他已验证控制项。两首段手动联动，家宽第二段固定 VLESS。没有跨出口故障回退。
 4. 每个出站从原生有效配置单独复制，只替换组合内标签。独立私有校验码绑定两组 HY2 的认证、证书、入口与精确端口集合，同时绑定两条 VLESS 身份和 REALITY 参数。未把服务端材料硬编码进包。核对两组不重叠，每组仍为四个原端口，固定模式拒绝跳跃。原生 [Finalmask 覆盖行为](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs) 保持原样。测试改变单条节点拥塞及跳跃间隔，只有对应组合变化。
-5. [发布层](../client/sync.py) 逐份执行真实核心配置检查，再原子切换工具自己的版本指针。校验失败保留上版。v2rayN [导入](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Handler/ConfigHandler.cs) 和[加载](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs) 均使用副本。同步和恢复都要重新导入、选择并等待实际加载。保留原规则、节点及旧副本可独立退回。
+5. [发布层](../client/publish.py) 逐份执行真实核心配置检查，再原子切换工具自己的版本指针。校验失败保留上版。v2rayN [导入](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Handler/ConfigHandler.cs) 和[加载](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs) 均使用副本。同步和恢复都要重新导入、选择并等待实际加载。保留原规则、节点及旧副本可独立退回。
 6. [验证层](../client/verify_windows.py) 在原生主本下记录两站不同 IPv4 的短时对照，核对运行文件、本地监听进程和配置稳定性。每次手动选择组合后并发验证两站，只返回预期和观测类别。IP、访问凭据和完整配置均不进入验证 JSON。运行文件匹配不能证明特定连接的内部协议，须核对出站日志。
 
 ## 测试证据

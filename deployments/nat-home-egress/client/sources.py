@@ -1,24 +1,25 @@
-"""Read only local v2rayN 7.25.6 data. No writes to any v2rayN directory."""
-from contextlib import closing, contextmanager
+"""Read-only 7.25.6 access. The selected binary and the portable data directory may differ."""
+
 import os
-from pathlib import Path
 import re
 import sqlite3
 import subprocess
+from contextlib import closing, contextmanager
+from pathlib import Path
 
-from modes import BUILTINS, LABEL, ROLES, TARGETS, anchor, decode, normalize, one, require
-
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+from common import decode, file_json, one, require, run_local
 
 
-def windows_query(script, **values):
+def windows_query(script, stage, **values):
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    ps = "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
-    result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", ps + script],
-                            capture_output=True, creationflags=NO_WINDOW, timeout=12,
-                            env={**os.environ, **values})
-    require(result.returncode == 0, "Windows 只读查询未完成，请确认 v2rayN 已启动且当前用户可读取进程")
-    return result.stdout.decode("utf-8-sig").strip()
+    pre = "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+    raw = run_local(
+        stage,
+        [str(shell), "-NoProfile", "-NonInteractive", "-Command", pre + script],
+        20,
+        env={**os.environ, **values},
+    )
+    return raw.decode("utf-8-sig").strip()
 
 
 def discover():
@@ -26,9 +27,14 @@ def discover():
     roots = []
     if os.name == "nt":
         try:
-            roots.extend(Path(p).parent for p in windows_query(
-                "Get-Process -Name v2rayN -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }"
-            ).splitlines() if p)
+            roots.extend(
+                Path(p).parent
+                for p in windows_query(
+                    "Get-Process -Name v2rayN -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }",
+                    "发现 v2rayN 进程",
+                ).splitlines()
+                if p
+            )
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     here = Path(__file__).resolve().parent
@@ -40,7 +46,7 @@ def discover():
                 roots.extend(parent / sub / app for app in ("v2rayN", "v2rayN-windows-64"))
     if os.name == "nt":
         roots += [Path(f"{drive}:/Program Files/v2rayN-windows-64") for drive in "CDE"]
-    return list(dict.fromkeys(p for p in roots if (p / "v2rayN.exe").is_file() and database(p).is_file()))
+    return list(dict.fromkeys(p for p in roots if (p / "v2rayN.exe").is_file()))
 
 
 def database(root):
@@ -55,12 +61,38 @@ def app_settings(root):
     return decode((root / "guiConfigs" / "guiNConfig.json").read_bytes())
 
 
-def check_app(root):
-    require((root / "v2rayN.exe").is_file(), "请选择含 v2rayN.exe 的安装目录")
+def location(folder, data=None, core=None):
+    root = Path(folder).resolve()
+    require((root / "v2rayN.exe").is_file(), "安装目录应含 v2rayN.exe")
+    if data:
+        data = Path(data).resolve()
+    else:
+        local = Path(os.environ.get("LOCALAPPDATA", root)) / "v2rayN"
+        choices = list(dict.fromkeys(p for p in (root, local) if database(p).is_file()))
+        data = one(choices, "数据目录缺失或有多个，手选含 guiConfigs 的目录")
+    require(database(data).is_file(), "请核对 v2rayN 数据目录")
+    if not core:
+        choices = [p / "bin/xray/xray.exe" for p in dict.fromkeys((data, root))]
+        core = next((c for c in choices if c.is_file()), choices[0])
+    core = Path(core).resolve()
+    require(core.is_file(), "未找到 Xray，请选择实际 xray.exe")
+    return dict(root=str(root), data=str(data), core=str(core))
+
+
+def check_version(loc):
     if os.name == "nt":
-        v = windows_query("(Get-Item -LiteralPath $env:P3_APP).VersionInfo.ProductVersion",
-                          P3_APP=str(root / "v2rayN.exe"))
-        require(re.match(r"^[vV]?7\.25\.6(?:\D|$)", v), "只支持 v2rayN 7.25.6，请核实所选目录和程序版本")
+        v = windows_query(
+            "(Get-Item -LiteralPath $env:P3_APP).VersionInfo.ProductVersion",
+            "读取 v2rayN 版本",
+            P3_APP=str(Path(loc["root"]) / "v2rayN.exe"),
+        )
+        require(re.match(r"^[vV]?7\.25\.6(?:\D|$)", v), "程序版本未匹配 7.25.6，请核对安装目录")
+    core = Path(loc["core"])
+    version = run_local("读取 Xray 版本", [str(core), "version"], 12, cwd=core.parent)
+    require(
+        re.match(rb"^Xray 26\.10\.10 .*? 701af60[0-9a-f]* ", version),
+        "核心版本不符，需 Xray 26.10.10 / 701af60。请核对实际核心位置",
+    )
 
 
 @contextmanager
@@ -75,99 +107,68 @@ def reader(root):
         yield con
 
 
-def catalog(root):
-    with reader(root) as con:
-        rules = list(con.execute("SELECT Remarks,Enabled,IsActive FROM RoutingItem ORDER BY Sort"))
-        nodes = list(con.execute("SELECT Remarks,ConfigType,Finalmask FROM ProfileItem "
-                                 "WHERE ConfigType IN (5,7) ORDER BY Remarks"))
-    choices = {}
-    for role in ROLES:
-        choices[role] = [r[0] for r in nodes if r[0] and r[1] == (5 if role.endswith("vl") else 7)
-                         and role.endswith("hop") == ("udphop" in (r[2] or "").lower())]
-    return dict(rules=[r[0] for r in rules if r[1] and r[0]], choices=choices,
-                active=next((r[0] for r in rules if r[2]), None))
+def profiles(root, ids=None):
+    with reader(root) as db:
+        if ids is None:
+            return [
+                dict(r)
+                for r in db.execute(
+                    "SELECT IndexId, Remarks, ConfigType, Finalmask FROM ProfileItem "
+                    "WHERE ConfigType IN (5,7) ORDER BY Remarks"
+                )
+            ]
+        return {
+            i: dict(
+                one(
+                    db.execute("SELECT * FROM ProfileItem WHERE IndexId=?", (i,)),
+                    "源节点已删除或标识重复，请在节点库替换并重新核对出口",
+                )
+            )
+            for i in ids
+        }
 
 
-def selection(root, rule_name, names, clipboard=None):
-    """Return ordered GUI rules, six native profiles and the chosen routing record."""
-    require(set(names) == set(ROLES) and all(isinstance(n, str) and n and n.strip() == n for n in names.values()),
-            "请选择六个独立原生节点，备注不能为空或带首尾空格")
-    unique_names = {n.casefold() for n in names.values()}
-    require(len(unique_names) == len(ROLES) and unique_names.isdisjoint({*BUILTINS, "home"}), "节点备注冲突")
-    with reader(root) as con:
-        routing = dict(one(con.execute("SELECT Id,RuleSet,Enabled,RuleNum,IsActive,DomainStrategy "
-                                       "FROM RoutingItem WHERE Remarks=?", (rule_name,)), "主本不存在或同名"))
-        require(routing["Enabled"] == 1, "请启用选中的规则主本")
-        routing["IsActive"] = bool(routing["IsActive"]) and con.execute(
-            "SELECT count(*) FROM RoutingItem WHERE IsActive=1").fetchone()[0] == 1
-        rows = decode(routing.pop("RuleSet"))
-        require(len(rows) == routing["RuleNum"], "规则数量与 GUI 不符，请保存后重试")
-        if clipboard is not None:
-            require(normalize(rows) == normalize(clipboard), "全选导出与已保存规则不符，请核对顺序")
-        profiles = {}
-        for role, name in names.items():
-            p = dict(one(con.execute(
-                "SELECT IndexId,Remarks,ConfigType,CoreType,Address,Port,Password,Sni,AllowInsecure,CertSha,"
-                "PublicKey,ShortId,ProtoExtra,Finalmask,Cert,StreamSecurity,Alpn,EchConfigList,"
-                "VerifyPeerCertByName,Fingerprint,SpiderX,MuxEnabled,Network "
-                "FROM ProfileItem WHERE Remarks=? COLLATE NOCASE", (name,)), LABEL[role] + " 缺失或重名"))
-            require(p["Remarks"] == name and p["ConfigType"] == (5 if role.endswith("vl") else 7),
-                    LABEL[role] + " 类型或备注已改变，请重新选择")
-            profiles[role] = p
-    return rows, profiles, routing
+def routes(root, ident=None):
+    with reader(root) as db:
+        if ident is None:
+            return [dict(r) for r in db.execute("SELECT Id,Remarks,IsActive FROM RoutingItem ORDER BY Sort")]
+        item = one(
+            db.execute("SELECT RuleSet,RuleNum,DomainStrategy FROM RoutingItem WHERE Id=?", (ident,)),
+            "规则集标识丢失或有歧义",
+        )
+        rows = decode(item[0] or "[]")
+        require(rows and len(rows) == item[1], "规则集为空或尚未保存。请选择已有的正常规则集")
+        return rows, item[2] or app_settings(root)["RoutingBasicItem"]["DomainStrategy"]
 
 
-def setup(root, rule_name, names, code, agreed):
-    require(agreed is True, "请确认按出口映射。要锁定协议的规则不适用")
-    require(re.fullmatch(r"[A-Za-z0-9_-]{43}", code), "请粘贴私下收到的部署校验码，无需节点链接")
-    root = root.resolve()
-    check_app(root)
-    core = root / "bin" / "xray" / "xray.exe"
-    require(core.is_file(), "未找到 bin 下的 xray/xray.exe，请核实原生 Xray 安装目录")
-    rows, profiles, routing = selection(root, rule_name, names)
-    ids = {k: v["IndexId"] for k, v in profiles.items()}
-    require(len(set(ids.values())) == 6 and all(ids.values()), "六个节点的内部标识必须不同")
-    return dict(root=str(root), rules=rule_name, rule_id=routing["Id"], names=names,
-                ids=ids, code=code, by_exit=True)
+def custom_files(root):
+    with reader(root) as db:
+        return [
+            dict(r)
+            for r in db.execute(
+                "SELECT IndexId, Address, CoreType, PreSocksPort, Remarks "
+                "FROM ProfileItem WHERE ConfigType=2"
+            )
+        ]
 
 
-def additions(prefs, targets=False):
-    """Generate only local GUI import rows. Nothing is inserted automatically."""
-    names = prefs["names"]
-    rows, _, _ = selection(Path(prefs["root"]), prefs["rules"], names)
-    saved = normalize(rows) if rows else []
-    enabled = {r.get("outboundTag") for r in saved if r["enabled"] and r.get("ruleType") != 2}
-    result = []
-    if targets:
-        for group, domain in TARGETS.items():
-            tag = "proxy" if group == "LC" else names["home-hy"]
-            existing = [r for r in saved if "full:" + domain in r.get("domain", []) and r["enabled"]]
-            if not existing:
-                result.append(dict(enabled=True, remarks="P3 核对 " + group, ruleType=1,
-                                   domain=["full:" + domain], outboundTag=tag))
-    for role in ROLES[1:]:
-        if names[role] not in enabled and not any(r["outboundTag"] == names[role] for r in result):
-            result.append(dict(enabled=True, remarks="P3 取参 · " + LABEL[role], ruleType=1,
-                               domain=[anchor(role)], outboundTag=names[role]))
-    return result
+def extras(root):
+    with reader(root) as db:
+        for table in ("FullConfigTemplateItem", "DNSItem"):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                matches = list(db.execute("SELECT * FROM " + table + " WHERE CoreType=2 AND Enabled=1"))
+                if matches:
+                    require(
+                        table != "FullConfigTemplateItem",
+                        "存在完整自定义模板，无法证明安全规则一致，停止生成",
+                    )
+                    return dict(one(matches, "多个 DNS 模板，无法确定保护基线"))
+    return {}
 
 
-def snapshot(prefs, clipboard=None):
-    root = Path(prefs["root"])
-    rows, profiles, routing = selection(root, prefs["rules"], prefs["names"], clipboard)
-    require(prefs.get("by_exit") is True and routing["Id"] == prefs["rule_id"]
-            and prefs["ids"] == {k: v["IndexId"] for k, v in profiles.items()},
-            "主本或节点被替换。确认备注映射后重新运行向导")
-    require(routing["IsActive"], "请先在 v2rayN 选择向导指定的主本，再同步")
-    app = app_settings(root)
-    require(app.get("IndexId") == profiles["lc-hy"]["IndexId"], "请先在 v2rayN 启用普通固定 HY2，再同步")
-    base = decode(live_path(root).read_bytes())
-    tun = [i for i in base["inbounds"] if i["protocol"] == "tun"]
-    require(bool(tun) == app["TunModeItem"]["EnableTun"], "TUN 与原生配置不一致，请保持防护并核对前置核心")
-    if tun and app["TunModeItem"].get("StrictRoute"):
-        require({"dns", "misconfigtun"} <= set(tun[0]["settings"].get("autoSystemWfpBlockLeak", [])),
-                "缺少当前严格路由的 Windows 防漏设置")
-    strategy = routing["DomainStrategy"] or app["RoutingBasicItem"]["DomainStrategy"]
-    require(base["routing"]["domainStrategy"] == strategy, "主本域名策略与原生配置不一致")
-    defaults = {k.lower(): v for k, v in (app.get("HysteriaItem") or {}).items()}
-    return base, rows, profiles, defaults
+def legacy(folder):
+    path = folder.parent / "VPS-P3D" / "settings.json"
+    if not path.is_file():
+        return {}
+    saved = file_json(path)
+    return {k: saved.get(k, {}) for k in ("root", "rules", "names", "ids", "rule_id")}

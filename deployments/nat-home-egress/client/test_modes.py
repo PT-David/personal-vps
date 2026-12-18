@@ -1,425 +1,433 @@
-"""Synthetic fixtures only. No actual profiles, external HTTPS or production services."""
-from copy import deepcopy
-import ipaddress
+"""Synthetic data only. Set P3_CORE to the official 26.10.10 binary for integration tests."""
+
+import base64
+import hashlib
 import json
 import os
-from pathlib import Path
 import secrets
+import socket
 import sqlite3
+import ssl
+import subprocess
 import tempfile
+import time
 import unittest
-from unittest.mock import patch
 import uuid
+from contextlib import closing, contextmanager
+from copy import deepcopy
+from pathlib import Path
+from unittest.mock import patch
 
-import modes as m
+import compose
+import gui
+import nodes
+import policy
+import publish
 import sources
-import sync
-import verify_windows as vw
+import verify_windows as verify
+from common import Refused, atomic, file_json, packed, run_local
+
+CORE = os.environ.get("P3_CORE")
+LOCAL = "127.0.0.1"
 
 
-def fixture():
-    from base64 import urlsafe_b64encode
-    addr = "192.0.2.10"
-    profiles, donors = {}, {}
-    for i, role in enumerate(m.ROLES[:4]):
-        hy = role.endswith("hy")
-        value = secrets.token_urlsafe(32) if hy else str(uuid.uuid4())
-        cert = secrets.token_hex(32) if hy else ""
-        pk = urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
-        sid = secrets.token_hex(8)
-        sni = role + ".invalid"
-        port = 30101 + i
-        profiles[role] = dict(Remarks=role, IndexId=str(i), ConfigType=7 if hy else 5, Password=value,
-                              Address=addr, Port=port, Sni=sni, ShortId=sid, PublicKey=pk, CertSha=cert,
-                              AllowInsecure="", Finalmask="", ProtoExtra="{}" if hy else
-                              m.packed(dict(Flow="xtls-rprx-vision", VlessEncryption="none")),
-                              StreamSecurity="tls" if hy else "reality", Fingerprint="" if hy else "chrome",
-                              Network="raw", Alpn="", Cert="", SpiderX="", CoreType=None, MuxEnabled=0,
-                              EchConfigList="", VerifyPeerCertByName="")
-        params = dict(address=addr, port=port)
-        if hy:
-            params["version"] = 2
-            st = dict(network="hysteria", security="tls", tlsSettings=dict(serverName=sni, pinnedPeerCertSha256=cert),
-                      hysteriaSettings=dict(version=2, auth=value), finalmask={"quicParams": {"congestion": "bbr"}})
-        else:
-            params.update(id=value, encryption="none", flow="xtls-rprx-vision")
-            st = dict(network="raw", security="reality",
-                      realitySettings=dict(serverName=sni, fingerprint="chrome", publicKey=pk, shortId=sid))
-        donors[role] = dict(settings=params, tag="proxy", streamSettings=st, protocol="hysteria" if hy else "vless")
-    for i, group in enumerate(("lc", "home")):
-        key = group + "-hop"
-        port = 31001 + 100 * i
-        fm = dict(quicParams=dict(congestion="bbr"), udp=[dict(type="udphop", settings=dict(
-            mode="intervalLocal,intervalRemote", interval=5 + i, remotePorts=",".join(map(str, range(port, port+4)))))])
-        profiles[key] = dict(profiles[group+"-hy"], Remarks=key, IndexId=str(4+i), Port=port, Finalmask=m.packed(fm))
-        donors[key] = deepcopy(donors[group+"-hy"])
-        donors[key]["settings"]["port"] = port
-        donors[key]["streamSettings"]["finalmask"] = fm
-    rows = [dict(outboundTag="home-hy", domain=["full:" + m.TARGETS["HOME"]], remarks="家宽", enabled=True),
-            dict(outboundTag="proxy", domain=["full:" + m.TARGETS["LC"]], enabled=True)]
-    rows += [dict(outboundTag=k, domain=[m.anchor(k)], ruleType=1, enabled=True) for k in m.ROLES[2:]]
-    for k in m.ROLES[1:]:
-        donors[k]["tag"] = m.dynamic(profiles[k])
-    base = dict(inbounds=[dict(tag="socks", protocol="mixed", listen="127.0.0.1", port=30220)],
-                outbounds=[donors["lc-hy"], dict(tag="direct", protocol="freedom"),
-                           dict(tag="block", protocol="blackhole"), *list(donors.values())[1:]],
-                routing=dict(domainStrategy="AsIs", rules=[
-                    dict(type="field", port="1", outboundTag="block"),
-                    *[dict(type="field", domain=r["domain"], outboundTag=donors[r["outboundTag"]]["tag"]
-                           if r["outboundTag"] != "proxy" else "proxy") for r in rows],
-                    dict(type="field", inboundTag=["dns-module"], outboundTag="proxy")]))
-    return base, rows, profiles, m.binding(donors)
+def free(kind=socket.SOCK_STREAM):
+    with socket.socket(type=kind) as sock:
+        sock.bind((LOCAL, 0))
+        return sock.getsockname()[1]
 
 
-class ModeTest(unittest.TestCase):
-    def test_preserved(self):
-        base, rows, profiles, code = fixture()
-        base["dns"] = {"tag": "dns-module", "queryStrategy": "UseIPv4"}
-        base["inbounds"].append({"tag": "tun", "protocol": "tun", "settings": {"autoSystemWfpBlockLeak": ["dns"]}})
-        snap = deepcopy(base)
-        out = m.generate(base, rows, profiles, code)
-        self.assertEqual(snap, base)
-        for k, obj in out.items():
-            self.assertEqual(obj["dns"], base["dns"])
-            self.assertEqual(obj["inbounds"], base["inbounds"])
-            self.assertEqual(obj["routing"], out["VLESS"]["routing"])
-            self.assertEqual([x["outboundTag"] for x in obj["routing"]["rules"]][:3], ["block", "HOME", "proxy"])
-            for item in obj["outbounds"][:2]:
-                self.assertEqual(item["protocol"], "vless" if k == "VLESS" else "hysteria")
-                self.assertEqual("udphop" in m.packed(item), k == "HY2-hop")
-
-    def test_local_overrides_are_per_role(self):
-        base, rows, profiles, code = fixture()
-        first = m.generate(base, rows, profiles, code)
-        fm = base["outbounds"][-1]["streamSettings"]["finalmask"]
-        fm["quicParams"] = dict(congestion="brutal", brutalDown="7mbps")
-        fm["udp"][0]["settings"]["interval"] = 13
-        with self.assertRaises(m.Refused):
-            m.generate(base, rows, profiles, code)
-        profiles["home-hop"]["Finalmask"] = m.packed(fm)
-        next_set = m.generate(base, rows, profiles, code)
-        for mode in ("HY2", "VLESS"):
-            self.assertEqual(first[mode], next_set[mode])
-        a, b = [conf["HY2-hop"]["outbounds"] for conf in (first, next_set)]
-        self.assertEqual(a[0], b[0])
-        self.assertEqual(b[1]["streamSettings"]["finalmask"], fm)
-        fixed = base["outbounds"][0]["streamSettings"]["finalmask"]
-        fixed.update(quicParams=dict(congestion="brutal", brutalDown="8mbps"))
-        profiles["lc-hy"]["Finalmask"] = m.packed(fixed)
-        out = m.generate(base, rows, profiles, code)
-        self.assertEqual(out["HY2-hop"], next_set["HY2-hop"])
-        self.assertEqual(out["HY2"]["outbounds"][0]["streamSettings"]["finalmask"], fixed)
-
-    def test_home_vless_means_home(self):
-        b, r, p, code = fixture()
-        r[0]["outboundTag"] = "home-vl"
-        b["routing"]["rules"][1]["outboundTag"] = m.dynamic(p["home-vl"])
-        for cfg in m.generate(b, r, p, code).values():
-            self.assertEqual(cfg["routing"]["rules"][1]["outboundTag"], "HOME")
-
-    def test_rules(self):
-        _, rows, _, _ = fixture()
-        rows = rows[:2]
-        aliases = {"home-hy": "HOME", "proxy": "proxy"}
-        def rules():
-            return m.compile_rules(rows, aliases, {"local"})
-        rows[0].update(ip=["192.0.2.0/24"], process=["demo.exe"], port="80-81", network="tcp",
-                       protocol=["http"], inboundTag=["local"], domain=["#comment", "regexp:x{1<COMMA>3}"])
-        a = rules()
-        self.assertEqual(a[0]["domain"], ["regexp:x{1,3}"])
-        self.assertEqual(len(a), 4)
-        for rule in a[:3]:
-            self.assertEqual(len(set(rule) & {"ip", "domain", "process"}), 1)
-            self.assertEqual(rule["port"], "80-81")
-            self.assertEqual(rule["inboundTag"], ["local"])
-        rows.reverse()
-        self.assertEqual(rules()[0]["outboundTag"], "proxy")
-        rows[0]["enabled"] = False
-        self.assertEqual(len(rules()), 3)
-        del rows[0]
-        rows.append(dict(outboundTag="proxy", domain=["full:new.invalid"], enabled=True))
-        self.assertEqual(rules()[-1]["domain"], ["full:new.invalid"])
-        rows[-1]["ruleType"] = 2
-        self.assertEqual(len(rules()), 3)
-
-    def test_refusals(self):
-        for change in [
-            lambda b,r,p: r.clear(), lambda b,r,p: r.reverse(),
-            lambda b,r,p: r[0].update(outboundTag="absent"),
-            lambda b,r,p: r[0].update(domain=[]), lambda b,r,p: r[0].update(unknown=False),
-            lambda b,r,p: r[0].update(domain=["#only"]), lambda b,r,p: r[0].update(enabled=False),
-            lambda b,r,p: p.pop("home-vl"), lambda b,r,p: p["home-hy"].update(Remarks="renamed"),
-            lambda b,r,p: b["outbounds"][3]["streamSettings"]["tlsSettings"].update(allowInsecure=True),
-            lambda b,r,p: b["routing"].update(balancers=[{}]),
-            lambda b,r,p: b["outbounds"].pop(), lambda b,r,p: p["lc-vl"].update(Password="bad"),
-            lambda b,r,p: b["routing"]["rules"][1].update(outboundTag="proxy"),
-            lambda b,r,p: p["lc-hop"].update(CertSha=secrets.token_hex(32)),
-            lambda b,r,p: p["lc-hop"].update(Password="bad"),
-            lambda b,r,p: r[-1].update(domain=["full:example.org"]),
-            lambda b,r,p: p["home-hy"].update(AllowInsecure="true"),
-            lambda b,r,p: p["home-hop"].update(Port=31102),
-        ]:
-            base, rows, profiles, code = fixture()
-            change(base, rows, profiles)
-            with self.assertRaises(m.Refused):
-                m.generate(base, rows, profiles, code)
-        b, r, p, _ = fixture()
-        with self.assertRaises(m.Refused):
-            m.generate(b, r, p, "A"*43)
-
-    def test_swapped_vless_even_when_db_agrees(self):
-        b, r, p, code = fixture()
-        for i, role in enumerate(("lc-vl", "home-vl")):
-            new_id = str(uuid.uuid4())
-            p[role]["Password"] = new_id
-            b["outbounds"][4 + i]["settings"]["id"] = new_id
-        with self.assertRaisesRegex(m.Refused, "校验码"):
-            m.generate(b, r, p, code)
-
-    def test_bound_port_groups(self):
-        for change in [dict(remoteIPs=["192.0.2.10"]), dict(remotePorts="31001,31002,31003,31004"),
-                       dict(remotePorts="31101,31102,31103,31109"), dict(mode="intervalLocal"),
-                       dict(interval=4), dict(remotePorts="31101,31102,31103,31101")]:
-            b, r, p, code = fixture()
-            fm = b["outbounds"][-1]["streamSettings"]["finalmask"]
-            fm["udp"][0]["settings"].update(change)
-            p["home-hop"]["Finalmask"] = m.packed(fm)
-            with self.assertRaises(m.Refused):
-                m.generate(b, r, p, code)
-        b, r, p, code = fixture()
-        bad = b["outbounds"][-1]["streamSettings"]["finalmask"]
-        p["lc-hy"]["Finalmask"] = m.packed(bad)
-        b["outbounds"][0]["streamSettings"]["finalmask"] = bad
-        with self.assertRaises(m.Refused):
-            m.generate(b, r, p, code)
-
-    def test_launcher(self):
-        raw = Path(__file__).with_name("start.cmd").read_bytes()
-        self.assertTrue(raw.isascii())
-        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))
-        self.assertNotIn(b"chcp", raw.lower())
-        self.assertNotIn(b"choice ", raw.lower())
-
-    @unittest.skipUnless(os.environ.get("P3_CORE"), "Set P3_CORE to run matching Xray")
-    def test_real_core(self):
-        with tempfile.TemporaryDirectory() as td:
-            core = Path(os.environ["P3_CORE"]).resolve()
-            self.assertEqual(sync.get_version(core), "26.10.10/701af60")
-            for mode, conf in m.generate(*fixture()).items():
-                path = Path(td) / ("中文 路径 " + mode + ".json")
-                sync.atomic(path, conf)
-                sync.verify(core, path)
+def profile(i):
+    hy = i > 2
+    mask = dict(quicParams=dict(congestion="bbr"))
+    if i > 4:
+        mask["udp"] = [
+            dict(
+                type="udphop",
+                settings=dict(
+                    mode="intervalLocal,intervalRemote",
+                    interval=10,
+                    remotePorts=",".join(str(i * 2000 + x) for x in range(4)),
+                ),
+            )
+        ]
+    return dict(
+        IndexId=str(i),
+        ConfigType=7 if hy else 5,
+        CoreType=2,
+        ConfigVersion=4,
+        Address=LOCAL,
+        Port=i * 2000,
+        Remarks="样例 " + str(i),
+        Password=secrets.token_hex(16) if hy else str(uuid.uuid4()),
+        Network="" if hy else "raw",
+        StreamSecurity="tls" if hy else "reality",
+        AllowInsecure="false",
+        Sni="fixture.example",
+        Fingerprint="" if hy else "chrome",
+        CertSha=secrets.token_hex(32) if hy else "",
+        PublicKey="" if hy else base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="),
+        ShortId="" if hy else secrets.token_hex(8),
+        Finalmask=packed(mask) if hy else "",
+        ProtoExtra="{}" if hy else packed(dict(Flow="xtls-rprx-vision", VlessEncryption="none")),
+        TransportExtra="{}",
+        PreSocksPort=0,
+    )
 
 
-    @unittest.skipUnless(os.name == "nt" and os.getenv("P3_BUNDLE"), "Windows release integration only")
-    def test_windows_release(self):
-        import socket
-        import subprocess
-        import time
-        core = Path(os.environ["P3_CORE"])
-        root = core.parents[2]
-        sources.check_app(root)
-        self.assertEqual(sync.environment({"root": str(root)})[1], "26.10.10/701af60")
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        only_local = dict(inbounds=[dict(tag="socks", listen="127.0.0.1", port=port, protocol="mixed")],
-                          outbounds=[dict(tag="block", protocol="blackhole")])
-        with tempfile.TemporaryDirectory() as td:
-            f = Path(td) / "只读 核验.json"
-            sync.atomic(f, only_local)
-            with subprocess.Popen([str(core), "run", "-c", str(f)], cwd=core.parent,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
-                try:
-                    for _ in range(50):
-                        with socket.socket() as s:
-                            s.settimeout(0.1)
-                            if not s.connect_ex(("127.0.0.1", port)):
-                                break
-                        time.sleep(0.1)
-                    self.assertEqual(vw.listener(root, port), str(proc.pid))
-                finally:
-                    proc.terminate()
-                    proc.wait(timeout=8)
+@contextmanager
+def process(cfg):
+    with subprocess.Popen(
+        [CORE, "run", "-c", "stdin:"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as child:
+        try:
+            child.stdin.write(packed(cfg).encode())
+            child.stdin.close()
+            time.sleep(0.42)
+            assert child.poll() is None
+            yield child
+        finally:
+            if child.poll() is None:
+                child.kill()
 
 
-class AppTest(unittest.TestCase):
+class Cases(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.folder = Path(tmp.name) / "数据 文件"
-        self.folder.mkdir()
-        self.root = self.folder / "程序 路径 v2rayN"
-        self.live = sources.live_path(self.root)
-        self.db = sources.database(self.root)
-        self.bundles = self.folder / "releases"
-        self.core = self.root / "bin" / "xray" / "xray.exe"
-        for path in (self.live, self.db, self.core):
-            path.parent.mkdir(parents=True)
-        self.core.touch()
-        (self.root / "v2rayN.exe").touch()
-        self.base, self.rows, self.prof, self.code = fixture()
-        self.names = {k:k for k in m.ROLES}
-        sync.atomic(self.live, self.base)
-        self.app = self.db.with_name("guiNConfig.json")
-        sync.atomic(self.app, dict(IndexId="0", RoutingBasicItem=dict(DomainStrategy="AsIs"),
-                                   TunModeItem=dict(EnableTun=False)))
-        self.con = con = sqlite3.connect(self.db)
-        self.addCleanup(con.close)
-        con.execute("create table RoutingItem(Remarks,RuleSet,RuleNum,Enabled,Sort,IsActive,Id,DomainStrategy)")
-        con.execute("insert into RoutingItem values ('主本',?, ?,1,1,1,'r1','')", (m.packed(self.rows),len(self.rows)))
-        cols = list(self.prof["lc-hy"])
-        con.execute("create table ProfileItem(" + ",".join(cols) + ")")
-        for v in self.prof.values():
-            con.execute("insert into ProfileItem values (" + ",".join(["?"] * len(cols)) + ")", list(v.values()))
-        con.commit()
-        self.verify = self.enter(patch.object(sync, "verify"))
-        self.enter(patch.object(sync, "get_version", return_value="26.10.10/701af60"))
-        self.enter(patch.object(sources, "windows_query", return_value="7.25.6"))
-        self.prefs = sources.setup(self.root, "主本", self.names, self.code, True)
-        sync.atomic(self.folder / "settings.json", self.prefs)
-
-    def enter(self, mock):
-        value = mock.start()
+        self.root = root = Path(tmp.name).resolve() / "合成 样例"
+        self.folder = root.parent / "tool"
+        self.p = p = policy.project()
+        p["location"] = dict(root=str(root), data=str(root), core=CORE or "test")
+        (root / "guiConfigs").mkdir(parents=True)
+        (root / "binConfigs").mkdir()
+        self.port = free()
+        self.app = dict(
+            IndexId="custom",
+            Inbound=[dict(LocalPort=self.port)],
+            CoreBasicItem={},
+            SimpleDNSItem=dict(DirectDNS="localhost", RemoteDNS="localhost", BootstrapDNS="localhost"),
+            TunModeItem=dict(EnableTun=False),
+            HysteriaItem=dict(UpMbps=0, DownMbps=0),
+        )
+        atomic(root / "guiConfigs/guiNConfig.json", self.app)
+        self.live = dict(
+            inbounds=[dict(tag="socks", listen=LOCAL, port=self.port, protocol="mixed")],
+            log=dict(loglevel="none"),
+            outbounds=[dict(protocol="blackhole")],
+        )
+        atomic(sources.live_path(root), self.live)
+        self.rows = [
+            dict(enabled=True, network="udp", port="22340", outboundTag="block"),
+            dict(enabled=True, ip=["192.0.2.0/24"], outboundTag="direct"),
+            dict(enabled=True, domain=["full:example.org"], outboundTag="proxy"),
+        ]
+        self.path = root / "guiConfigs" / (str(uuid.uuid4()) + ".json")
+        with closing(sqlite3.connect(sources.database(root))) as db:
+            db.execute(
+                "CREATE TABLE RoutingItem(Id TEXT,Remarks TEXT,RuleSet TEXT,RuleNum INT,"
+                "IsActive INT,Sort INT,DomainStrategy TEXT)"
+            )
+            db.execute(
+                "INSERT INTO RoutingItem VALUES ('base','white',?,3,0,0,'AsIs')", (packed(self.rows),)
+            )
+            db.execute("CREATE TABLE ProfileItem(" + ",".join(profile(1).keys()) + ")")
+            for i in range(1, 7):
+                item = profile(i)
+                db.execute(
+                    "INSERT INTO ProfileItem VALUES (" + ",".join("?" * len(item)) + ")",
+                    tuple(item.values()),
+                )
+            db.execute(
+                "INSERT INTO ProfileItem(IndexId,Address,CoreType,ConfigType,Remarks)"
+                " VALUES('custom',?,2,2,'private')",
+                (self.path.name,),
+            )
+            db.commit()
+        rows, strategy = sources.routes(root, "base")
+        p.update(rules=policy.import_rules(rows, {}), domainStrategy=strategy)
+        self.add_nodes("12")
+        (self.vl,) = policy.presets(p)
+        mock = patch("sources.windows_query", return_value="7.25.6")
+        mock.start()
         self.addCleanup(mock.stop)
-        return value
 
-    def change_rules(self):
-        rows = [{k[0].upper()+k[1:]:v for k,v in row.items()} for row in self.rows]
-        self.con.execute("update RoutingItem set RuleSet=?,RuleNum=?", (m.packed(rows),len(rows)))
-        self.con.commit()
-        sync.atomic(self.live, self.base)
+    def add_nodes(self, ids):
+        for i, row in sources.profiles(self.root, list(ids)).items():
+            node = nodes.candidate(
+                nodes.from_profile(row, self.app), "LC" if int(i) % 2 else "HOME", row["Remarks"], i
+            )
+            nodes.put(self.p, node, confirmed=True)
 
-    def test_read_only_and_clipboard(self):
-        self.change_rules()
-        files = [self.db, self.live, self.app]
-        before = [p.read_bytes() for p in files]
-        self.assertEqual(sources.catalog(self.root)["active"], "主本")
-        with self.assertRaises(m.Refused):
-            sync.run("sync", self.folder, self.rows[::-1])
-        sync.run("preview", self.folder, self.rows)
-        self.assertFalse(sync.current(self.bundles)["active"])
-        sync.run("sync", self.folder, self.rows)
-        self.assertEqual(before, [p.read_bytes() for p in files])
-        self.assertEqual(self.verify.call_count, 6)
-        self.con.execute("insert into ProfileItem select * from ProfileItem where Remarks='home-hy'")
-        self.con.commit()
-        with self.assertRaises(m.Refused):
-            sync.run("sync", self.folder)
+    def test_inactive_without_helpers_or_six(self):
+        self.assertFalse(sources.routes(self.root)[0]["IsActive"])
+        old = sources.database(self.root).read_bytes()
+        out = compose.generate(self.p)[self.vl]
+        self.assertEqual(len(self.p["nodes"]), 2)
+        self.assertEqual([x["tag"] for x in out["outbounds"]], ["LC", "HOME", "direct", "block"])
+        self.assertEqual(old, sources.database(self.root).read_bytes())
+        self.assertNotIn(".invalid", packed(out))
+        with sources.reader(self.root) as db, self.assertRaises(sqlite3.OperationalError):
+            db.execute("DELETE FROM ProfileItem")
 
-    def test_helper(self):
-        self.rows = [dict(outboundTag="block", port="1", enabled=True)]
-        self.change_rules()
-        self.assertEqual(len(sources.additions(self.prefs)), 5)
-        self.rows += sources.additions(self.prefs, True)
-        self.change_rules()
-        self.assertEqual(sources.additions(self.prefs, True), [])
+    def test_multi_entry_mix_presets_no_fallback(self):
+        self.add_nodes("3456")
+        hy, hop = policy.presets(self.p)
+        self.assertEqual(policy.presets(self.p), [])
+        old = policy.export_rules(self.p)
+        mid = policy.put_mode(
+            self.p,
+            "混合",
+            dict(
+                LC=self.p["modes"][hy]["selected"]["LC"], HOME=self.p["modes"][self.vl]["selected"]["HOME"]
+            ),
+        )
+        cfg = compose.generate(self.p)
+        self.assertEqual(len(cfg), 4)
+        self.assertEqual([x["protocol"] for x in cfg[mid]["outbounds"][:2]], ["hysteria", "vless"])
+        for i, c in cfg.items():
+            self.assertEqual("udphop" in packed(c), i == hop)
+            self.assertFalse("balancer" in packed(c))
+        self.assertEqual(old, policy.export_rules(self.p))
+        self.assertRaises(Refused, policy.drop_node, self.p, self.p["modes"][mid]["selected"]["HOME"])
 
-    def test_refuse_drift(self):
-        sync.run("sync", self.folder)
-        first = sync.current(self.bundles)
-        self.con.execute("update RoutingItem set IsActive=0")
-        self.con.commit()
-        with self.assertRaises(m.Refused):
-            sync.run("sync", self.folder)
-        self.con.execute("update RoutingItem set IsActive=1")
-        self.con.commit()
-        app = sync.file_json(self.app)
-        for bad in (dict(app, IndexId="1"), dict(app, TunModeItem=dict(EnableTun=True))):
-            sync.atomic(self.app, bad)
-            with self.assertRaises(m.Refused):
-                sync.run("sync", self.folder)
-        sync.atomic(self.app, app)
-        self.verify.side_effect = lambda *args: sync.atomic(self.app, dict(app, IndexId="1"))
-        with self.assertRaises(m.Refused):
-            sync.run("sync", self.folder)
-        self.verify.side_effect = None
-        sync.atomic(self.app, app)
-        self.con.execute("delete from ProfileItem where Remarks='home-hop'")
-        self.con.commit()
-        with self.assertRaises(m.Refused):
-            sync.run("sync", self.folder)
-        self.assertEqual(sync.current(self.bundles), first)
+    def test_rule_order_default_unknown(self):
+        r = dict(
+            outboundTag="HOME",
+            enabled=True,
+            domain=["full:example.org"],
+            ip=["192.0.2.10"],
+            process=["browser/"],
+            network="tcp",
+            port="10000",
+        )
+        self.p["rules"].insert(0, r)
+        self.p["default"] = "block"
+        cfg = compose.generate(self.p)[self.vl]
+        self.assertEqual(cfg["outbounds"][0]["tag"], "block")
+        self.assertTrue(
+            all(i["outboundTag"] == "HOME" and i["port"] == "10000" for i in cfg["routing"]["rules"][:3])
+        )
+        self.assertRaises(Refused, policy.import_rules, [dict(r, outboundTag="named")], {})
+        self.assertRaises(Refused, policy.import_rules, [dict(r, protocolLock=True)], {})
+        self.assertEqual(policy.import_rules([dict(r, outboundTag="named")], {"named": "HOME"}), [r])
+        self.assertRaises(Refused, policy.validate, dict(self.p, rules=[]), set())
 
-    def test_edit_publish_rollback(self):
-        sync.run("sync", self.folder)
-        original = sync.current(self.bundles)["active"]
-        self.rows.append(dict(enabled=True, domain=["full:added.invalid"], outboundTag="home-vl"))
-        self.base["routing"]["rules"].insert(-1, dict(type="field", domain=["full:added.invalid"],
-                                                    outboundTag=m.dynamic(self.prof["home-vl"])))
-        self.change_rules()
-        self.verify.side_effect = m.Refused("simulated core refusal")
-        with self.assertRaises(m.Refused):
-            sync.run("sync", self.folder)
-        self.assertEqual(sync.current(self.bundles)["active"], original)
-        self.verify.side_effect = None
-        self.assertEqual(len(sync.run("sync", self.folder)["changed"]), 3)
-        self.assertFalse(sync.run("sync", self.folder)["published"])
-        self.rows[-1]["domain"] = ["full:modified.invalid"]
-        self.base["routing"]["rules"][-2]["domain"] = self.rows[-1]["domain"]
-        self.change_rules()
-        second = sync.current(self.bundles)["active"]
-        self.assertEqual(len(sync.run("sync", self.folder)["changed"]), 3)
-        sync.run("rollback", self.folder)
-        self.assertEqual(sync.current(self.bundles)["active"], second)
-        old = sync.current(self.bundles)["previous"]
-        sync.atomic(self.bundles / old / "HY2.json", {})
-        with self.assertRaises(m.Refused):
-            sync.run("rollback", self.folder)
-        self.assertEqual(sync.current(self.bundles)["active"], second)
+    def test_migration_exact_only_and_no_code(self):
+        old = self.folder.parent / "VPS-P3D"
+        old.mkdir()
+        names = {"home-hy": "old"}
+        atomic(old / "settings.json", dict(names=names, code="ignored"))
+        self.assertNotIn("code", sources.legacy(self.folder))
+        extra = dict(
+            enabled=True,
+            remarks="P3 取参 · 家宽固定 HY2",
+            ruleType=1,
+            domain=["full:p3-home-hy.invalid"],
+            outboundTag="old",
+        )
+        self.assertRaises(Refused, policy.import_plan, [extra], names)
+        changed = dict(extra, port="22000")
+        keep, gone = policy.import_plan([extra, changed, *self.rows], names)
+        self.assertEqual((keep[0], gone), (changed, [extra["remarks"]]))
+        self.assertRaises(
+            Refused, policy.validate, dict(self.p, rules=[dict(extra, outboundTag="HOME")]), set()
+        )
 
-    def test_network_mock(self):
-        sync.run("sync", self.folder)
-        verify = vw.Verifier(self.folder)
-        self.enter(patch.object(vw, "listener", return_value="owner"))
-        answers = {domain: ipaddress.IPv4Address(i+1) for i,domain in enumerate(m.TARGETS.values())}
-        req = self.enter(patch.object(vw, "request", side_effect=lambda port, domain: answers[domain]))
-        self.assertEqual(verify.check()["status"], "reference")
-        dest, _ = sync.release(self.folder)
-        self.con.execute("update RoutingItem set IsActive=0")
-        self.con.commit()
-        for mode in m.MODES:
-            self.live.write_bytes((dest / (mode + ".json")).read_bytes())
-            self.assertEqual(sync.compare(self.folder)["mode"], mode)
-            report = verify.check()
-            self.assertEqual(report["status"], "pass")
-            self.assertEqual(report["mode"], mode)
-            for forbidden in [*map(str, answers.values()), self.code, "192.0.2.10", self.prof["lc-hy"]["Password"]]:
-                self.assertNotIn(forbidden, json.dumps(report))
-        req.side_effect = lambda port, domain: answers[m.TARGETS["LC"]]
-        self.assertEqual(verify.check()["results"][1]["status"], "mismatch")
-        req.side_effect = ValueError("private diagnostic")
-        report = verify.check()
-        self.assertEqual(report["status"], "error")
-        self.assertNotIn("private", m.packed(report))
-        count = req.call_count
-        self.assertEqual(vw.Verifier(self.folder).check()["status"], "error")
-        sync.atomic(self.live, {})
-        self.assertEqual(verify.check()["status"], "error")
-        self.assertEqual(count, req.call_count)
+    def test_trust_refresh_pin_and_alias(self):
+        self.add_nodes("34")
+        (hy,) = policy.presets(self.p)
+        nid = self.p["modes"][hy]["selected"]["HOME"]
+        old = self.p["nodes"][nid]
+        renamed = dict(old, alias="new")
+        nodes.put(self.p, renamed, nid)
+        with closing(sqlite3.connect(sources.database(self.root))) as db:
+            db.execute("UPDATE ProfileItem SET Remarks='alias' WHERE IndexId='4'")
+            db.commit()
+            compose.generate(self.p)
+            db.execute("UPDATE ProfileItem SET CertSha=? WHERE IndexId='4'", (secrets.token_hex(32),))
+            db.commit()
+        self.assertRaisesRegex(Refused, "认证或证书", compose.generate, self.p)
+        row = sources.profiles(self.root, ["4"])["4"]
+        fresh = nodes.candidate(nodes.from_profile(row, self.app), "HOME", "new", "4")
+        self.assertRaises(Refused, nodes.put, self.p, fresh, nid)
+        nodes.put(self.p, fresh, nid, True)
+        compose.generate(self.p)
+        for bad in (dict(CertSha=""), dict(AllowInsecure="true"), dict(TransportExtra='{"Other":1}')):
+            self.assertRaises(Refused, nodes.from_profile, dict(row, **bad), self.app)
+        self.assertEqual(nodes.from_text(packed(fresh["outbound"]), self.app), fresh["outbound"])
+        self.assertRaises(
+            Refused, nodes.put, self.p, nodes.candidate(fresh["outbound"], "LC", "other"), None, True
+        )
 
-    @unittest.skipUnless(os.name == "nt" or os.getenv("DISPLAY"), "Requires display")
-    def test_gui(self):
-        import gui
+    def test_listener_alias_dual_stack_race(self):
+        rows = [(a, 10, 5) for a in ("::1", "::", LOCAL, "0.0.0.0")]
+        with (
+            patch.object(verify, "image_of", return_value=(str(self.path), 1)),
+            patch("os.path.samefile", return_value=True),
+        ):
+            with patch.object(verify, "rows", side_effect=[[], rows, rows]):
+                self.assertEqual(verify.listener(10, "alias", 2), (LOCAL, 5, 1))
+            with patch.object(verify, "rows", return_value=rows[:2]):
+                self.assertEqual(verify.owner(10, "alias"), ("::1", 5, 1))
+            with patch.object(verify, "rows", return_value=rows + [(LOCAL, 10, 6)]):
+                self.assertRaisesRegex(Refused, "多个进程", verify.owner, 10, "alias")
+            with patch.object(verify, "rows", return_value=rows):
+                with patch("os.path.samefile", side_effect=PermissionError):
+                    self.assertRaisesRegex(Refused, "不可读", verify.owner, 10, "alias")
+                with patch("os.path.samefile", return_value=False):
+                    self.assertRaisesRegex(Refused, "文件不同", verify.owner, 10, "alias")
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("secret", 4)):
+            self.assertRaisesRegex(Refused, "读取 Xray 版本超时", run_local, "读取 Xray 版本", [], 4)
+        self.assertRaisesRegex(
+            Refused,
+            "主 mixed",
+            compose.mixed,
+            dict(self.app, Inbound=[dict(LocalPort=self.port - 1)]),
+            self.live,
+        )
+
+    def test_tun_reject_and_dns(self):
+        app = deepcopy(self.app)
+        app["TunModeItem"].update(EnableTun=True, EnableLegacyProtect=True)
+        self.assertRaisesRegex(Refused, "前置 TUN", compose.baseline, self.root, app)
+        app["TunModeItem"]["EnableLegacyProtect"] = False
+        self.assertRaises(Refused, compose.baseline, self.root, app)
+        app["SimpleDNSItem"]["BlockAAAAQuery"] = True
+        dns, _, _ = compose.dns_for(self.p, app, {}, [], {})
+        self.assertEqual(dns["queryStrategy"], "UseIPv4")
+
+    @unittest.skipUnless(CORE, "requires verified core")
+    def test_real_core_backup_and_drift(self):
+        folder, p = self.folder, self.p
+        self.add_nodes("3456")
+        hy, hop = policy.presets(p)
+        self.assertFalse(publish.save(p, folder, True)["published"])
+        self.assertFalse((folder / "current.json").exists())
+        publish.save(p, folder)
+        self.assertFalse(publish.save(p, folder)["published"])
+        initial = compose.generate(p)[self.vl]
+        atomic(self.path, initial)
+        publish.enroll(folder, self.vl, "custom", confirm=True)
+        p["rules"].insert(0, dict(enabled=True, outboundTag="HOME", domain=["full:example.org"]))
+        publish.save(p, folder)
+        self.assertRaises(Refused, publish.apply, folder, self.vl)
+        self.assertTrue(publish.apply(folder, self.vl, True))
+        self.assertEqual(file_json(self.path), compose.generate(p)[self.vl])
+        publish.apply(folder, self.vl, True, True)
+        self.assertEqual(file_json(self.path), initial)
+        atomic(self.path, dict(initial, other=True))
+        self.assertRaises(Refused, publish.apply, folder, self.vl, True)
+        self.assertEqual(file_json(sources.live_path(self.root)), self.live)
+        s = publish.state(folder)
+        p["rules"][0]["port"] = "not-valid"
+        self.assertRaisesRegex(Refused, "语法", publish.save, p, folder)
+        self.assertEqual(s, publish.state(folder))
+        self.assertEqual(compose.generate(publish.rollback(folder))[self.vl], initial)
+        with patch.object(verify, "observe", side_effect=PermissionError):
+            report = packed(verify.diagnose(folder))
+        for word in (str(self.root), LOCAL, "fixture.example", "private", self.vl):
+            self.assertNotIn(word, report)
+
+    def test_ui_edit_copy_delete(self):
         root = gui.tk.Tk()
-        app = gui.App(root, self.folder, smoke=True)
-        self.addCleanup(app.close)
-        root.update()
-        self.assertIn("主本", app.info["text"])
-        app.toggle()
-        root.update()
-        app.wizard()
-        root.update()
-        self.assertEqual(app.selectors["rules"].get(), "主本")
-        self.assertEqual(len(app.selectors), 7)
-        self.assertIn("程序 路径", app.path.get())
-        app.prepare()
-        root.update()
-        app.home()
-        root.update()
-        labels = [w["text"] for frame in app.panel.winfo_children() if isinstance(frame, gui.tk.Frame)
-                  for w in frame.winfo_children() if isinstance(w, gui.tk.Button)]
-        self.assertTrue(set(gui.ACTIONS) <= set(labels))
+        self.addCleanup(root.destroy)
+        window = gui.App(root, self.folder)
+        window.p = self.p
+        window.draw(True, self.vl)
+        with (
+            patch("gui.ask", return_value=True),
+            patch("gui.choose", return_value=[True]),
+            patch("gui.messagebox.askyesnocancel", return_value=True),
+        ):
+            window.preview(self.rows, "IPOnDemand")
+            self.assertEqual(window.p["domainStrategy"], "IPOnDemand")
+            window.targets()
+            window.targets()
+            self.assertEqual(len(window.p["rules"]), 5)
+            window.rules.selection_set("2")
+            window.change("top")
+            self.assertEqual(window.p["rules"][0]["outboundTag"], "block")
+            window.change("toggle")
+            self.assertFalse(window.p["rules"][0]["enabled"])
+            window.change("delete")
+            self.assertEqual(len(window.p["rules"]), 4)
+            window.query.set("example")
+            self.assertEqual(len(window.rules.get_children()), 1)
+            window.modes.selection_set(self.vl)
+            with patch(
+                "gui.edit_dialog", side_effect=lambda root, title, fields: {k: v for k, l, v, t in fields}
+            ):
+                window.mode("copy")
+            self.assertEqual(len(window.p["modes"]), 2)
+            window.remove_mode()
+            self.assertEqual(len(window.p["modes"]), 1)
+            root.update()
+
+    @unittest.skipUnless(CORE, "requires verified core")
+    def test_real_hy2_pin_no_fallback(self):
+        # A reachable TCP sink is the negative control. No external connections.
+        cert = json.loads(run_local("test cert", [CORE, "tls", "cert", "-domain=fixture.example"], 10))
+        der = ssl.PEM_cert_to_DER_cert("\n".join(cert["certificate"]))
+        pin = hashlib.sha256(der).hexdigest()
+        row = dict(profile(4), Port=free(socket.SOCK_DGRAM), CertSha=pin)
+        hy = nodes.from_profile(row, self.app)
+        server = dict(
+            log=dict(loglevel="none"),
+            inbounds=[
+                dict(
+                    protocol="hysteria",
+                    listen=LOCAL,
+                    port=row["Port"],
+                    settings=dict(version=2, users=[dict(auth=row["Password"])]),
+                    streamSettings=dict(
+                        network="hysteria",
+                        security="tls",
+                        tlsSettings=dict(certificates=[cert]),
+                        hysteriaSettings=dict(version=2),
+                    ),
+                )
+            ],
+            outbounds=[
+                dict(
+                    protocol="freedom",
+                    settings=dict(finalRules=[dict(action="allow", ip=[LOCAL]), dict(action="block")]),
+                )
+            ],
+        )
+
+        def request(config, target):
+            with process(config) as child:
+                if os.name == "nt":
+                    self.assertEqual(verify.listener(self.port, CORE)[1], child.pid)
+                with socket.create_connection((LOCAL, self.port), timeout=3) as client:
+                    client.sendall(b"\x05\x01\x00")
+                    self.assertEqual(client.recv(2), b"\x05\x00")
+                    client.sendall(
+                        b"\x05\x01\x00\x01" + socket.inet_aton(LOCAL) + target.to_bytes(2, "big") + b"test"
+                    )
+                    try:
+                        conn, _ = sink.accept()
+                    except socket.timeout:
+                        return False
+                    with conn:
+                        conn.settimeout(2)
+                        return conn.recv(4) == b"test"
+
+        with socket.socket() as sink, process(server):
+            sink.bind((LOCAL, 0))
+            sink.listen()
+            sink.settimeout(3)
+            port = sink.getsockname()[1]
+            cfg = compose.generate(self.p)[self.vl]
+            cfg["outbounds"] = [dict(tag="LC", protocol="freedom"), dict(hy, tag="HOME")]
+            cfg["routing"]["rules"] = [dict(type="field", network="tcp", outboundTag="HOME")]
+            self.assertTrue(request(cfg, port))
+            hy["streamSettings"]["tlsSettings"]["pinnedPeerCertSha256"] = secrets.token_hex(32)
+            self.assertFalse(request(cfg, port))
 
 
 if __name__ == "__main__":

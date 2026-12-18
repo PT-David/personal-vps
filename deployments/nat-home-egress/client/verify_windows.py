@@ -1,152 +1,310 @@
-"""Short-lived, explicit SOCKS tests. No permanent probes, traffic capture or direct retry."""
-from concurrent.futures import ThreadPoolExecutor
+"""Read-only observations and explicit, session-only egress comparison. No direct retry."""
+
+import ctypes as c
 import ipaddress
-import json
 import os
-from pathlib import Path
+import secrets
+import socket
+import struct
 import subprocess
-import sys
 import time
+from pathlib import Path
 
-from modes import TARGETS, clean_rule, digest, dynamic, generate, one, require
-from sources import NO_WINDOW, live_path, snapshot, windows_query
-from sync import DEFAULT, file_json, reason, release, settings
+import compose
+import policy
+import publish
+import sources
+from common import (
+    DEFAULT,
+    NO_WINDOW,
+    Refused,
+    digest,
+    file_json,
+    packed,
+    reason,
+    require,
+    run_local,
+)
 
 
-def request(port, domain):
-    require(domain in TARGETS.values(), "只允许内置无登录验证站点")
-    curl = Path(os.environ["SystemRoot"]) / "System32/curl.exe"
-    cmd = [str(curl), "-q", "--noproxy", "", "--socks5-hostname", "127.0.0.1:" + str(port),
-           "--retry", "0", "--max-time", "15", "-sS", "--proto", "=https", "--fail",
-           "--max-filesize", "256", "https://" + domain + "/"]
-    r = subprocess.run(cmd, capture_output=True, timeout=20, creationflags=NO_WINDOW)
-    require(r.returncode == 0, "代理 HTTPS 请求失败，检查本机端口、出站日志和目标可用性")
+def rows():
+    """GetExtendedTcpTable / TCP_TABLE_OWNER_PID_LISTENER. Include dual-stack owners."""
+    api = c.WinDLL("iphlpapi").GetExtendedTcpTable
+    result = []
+    for family, fmt in ((socket.AF_INET, "<I4sIIII"), (socket.AF_INET6, "<16sII16sIIII")):
+        size = c.c_uint32()
+        for _ in range(4):
+            buf = c.create_string_buffer(max(size.value, 4))
+            code = api(buf, c.byref(size), False, family, 3, 0)
+            if code != 122:
+                break
+        require(not code, "进程查询时无法读取 Windows 监听表，请等待网络服务稳定再试")
+        (count,) = struct.unpack_from("<I", buf)
+        for i in range(count):
+            data = struct.unpack_from(fmt, buf, 4 + i * struct.calcsize(fmt))
+            address = socket.inet_ntop(family, data[1 if family == socket.AF_INET else 0])
+            result.append((address, socket.ntohs(data[2] & 65535), data[-1]))
+    return result
+
+
+def image_of(pid):
+    k = c.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = c.c_void_p
+    proc = c.c_void_p(k.OpenProcess(0x1000, 0, pid))
+    message = "进程查询无法读取监听程序的路径或启动时间。请核对登录会话、实际核心位置和权限，保留防护"
+    require(proc.value, message)
     try:
-        value = ipaddress.IPv4Address(r.stdout.decode("ascii").strip())
-    except ValueError:
-        raise ValueError("invalid_response") from None
-    require(value.is_global, "未返回公网 IPv4")
-    return value
+        size = c.c_uint32(32768)
+        name = c.create_unicode_buffer(size.value)
+        timestamps = [c.c_uint64() for _ in range(4)]
+        require(
+            k.QueryFullProcessImageNameW(proc, 0, name, c.byref(size))
+            and k.GetProcessTimes(proc, *(c.byref(t) for t in timestamps)),
+            message,
+        )
+        return name.value, timestamps[0].value
+    finally:
+        k.CloseHandle(proc)
 
 
-def listener(root, port):
-    require(os.name == "nt", "联网核对需要本机 Windows，未发起请求")
-    answer = windows_query(
-        "$p=Get-NetTCPConnection -LocalPort ([int]$env:P3_PORT) -State Listen | "
-        "Where-Object {$_.LocalAddress -in @('127.0.0.1','0.0.0.0')} | "
-        "Select-Object -ExpandProperty OwningProcess -Unique;"
-        "if(@($p).Count -eq 1 -and (Get-Process -Id $p).Path -eq $env:P3_CORE){$p}",
-        P3_PORT=str(port), P3_CORE=str(root / "bin" / "xray" / "xray.exe"))
-    require(answer.isdecimal(), "无法确认本机端口属于所选 Xray，请核对核心及权限，不要关闭防护")
-    return answer
+def owner(port, core):
+    local = {"127.0.0.1": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::1": "::1", "::": "::1"}
+    found = [(local[a], p) for a, b, p in rows() if b == port and a in local]
+    require(found, "监听查询未找到主 mixed 的本机 TCP 监听。请等待 v2rayN 完成重载并核对端口设置")
+    require(len({p for _, p in found}) == 1, "同一 mixed 端口存在多个进程，无法确认。请检查端口冲突")
+    host, pid = min(found)
+    path, stamp = image_of(pid)
+    try:
+        require(os.path.samefile(path, core), "监听进程与所选 Xray 文件不同。请从「分别定位」选择实际核心")
+    except OSError:
+        raise Refused("进程文件身份不可读，请核对当前会话和核心目录的读取权限") from None
+    return host, pid, stamp
 
 
-def destinations(config, profiles=None):
-    """Check both explicit rules before any request. General fallbacks are not proof."""
-    tags = {"LC": "proxy", "HOME": "HOME"}
-    if profiles:
-        tags["HOME"] = dynamic(profiles["home-hy"])
-    pending = set(TARGETS)
-    for raw in config["routing"]["rules"]:
-        r = clean_rule(raw)
-        if not pending:
-            break
-        if r["outboundTag"] in {"block", "dns"} or r.get("process") and r["outboundTag"] == "direct":
-            continue
-        if r.get("inboundTag") and "socks" not in r["inboundTag"]:
-            continue
-        if r.get("network") == "udp":
-            continue
-        matched = [g for g in pending if r.get("domain") == ["full:" + TARGETS[g]]
-                   and r.get("outboundTag") == tags[g]
-                   and set(r) <= {"type", "outboundTag", "domain"}]
-        require(matched, "请把两条精确验证规则移到其他分流规则前，保留必要阻断，再同步")
-        pending.remove(matched[0])
-    require(not pending, "缺少精确验证规则，请在向导生成并追加后同步")
-
-
-class Verifier:
-    """Keep the two reference IPs in this object only. The return value is safe to serialize."""
-    def __init__(self, folder=DEFAULT):
-        self.folder = folder
-        self._reference = None
-
-    def check(self):
-        rows = [dict(target=domain, expected=g, observed="unknown", status="not_tested", reason=None)
-                for g, domain in TARGETS.items()]
-        report = dict(schema=1, mode=None, rules=None, status="error", reason=None, results=rows,
-                      protocol_evidence="config_only", port_hopping="not_tested")
+def listener(port, core, attempts=8):
+    last = None
+    for n in range(attempts):
         try:
-            folder, manifest = release(self.folder)
-            report["rules"] = manifest["rules"][:12]
-            prefs = settings(self.folder)
-            root = Path(prefs["root"])
-            path = live_path(root)
-            data = file_json(path)
-            signature = digest(data)
-            native = signature == manifest["base"]
-            if native:
-                self._reference = None
-                report["mode"] = "native"
-                base, rules, profiles, defaults = snapshot(prefs)
-                expected = generate(base, rules, profiles, prefs["code"], defaults)
-                require(data == base and {k: digest(v) for k, v in expected.items()} == manifest["files"],
-                        "原生主本或节点有变，请先重新同步")
-                destinations(data, profiles)
-            else:
-                report["mode"] = one((k for k, v in manifest["files"].items() if v == signature),
-                                     "运行文件与已发布三组合或原生基准不符，请核对导入版本")
-                destinations(data)
-                require(self._reference and self._reference[0] == folder and
-                        time.monotonic() - self._reference[1] < 1800,
-                        "请先同步并在普通固定 HY2 ＋ 主本下验证一次基准，半小时内保持工具打开")
-            inbound = one((i for i in data["inbounds"] if i.get("tag") == "socks"
-                           and i["protocol"] in ("socks", "mixed")), "找不到主 mixed 入站")
-            port = inbound["port"]
-            require(type(port) is int and 1 <= port <= 65535, "mixed 端口无效")
-            owner = listener(root, port)
-            require(signature == digest(file_json(path)), "运行文件已发生变化，请等待加载完成")
-            answers = {}
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                jobs = {r["target"]: pool.submit(request, port, r["target"]) for r in rows}
-                for row in rows:
-                    try:
-                        answers[row["expected"]] = jobs[row["target"]].result()
-                    except Exception as exc:
-                        row.update(status="error", reason=reason(exc))
-            require(owner == listener(root, port) and signature == digest(file_json(path))
-                    and release(self.folder)[0] == folder, "验证期间核心或配置已改变，结果无效")
-            if native:
-                require(len(answers) == 2 and answers["LC"] != answers["HOME"],
-                        "基准缺失或两出口相同。请核实出站日志和测试域名")
-                self._reference = (folder, time.monotonic(), answers)
-            for row in rows:
-                key = row["expected"]
-                if key in answers:
-                    observed = next((g for g, ip in self._reference[2].items() if ip == answers[key]), "unknown")
-                    success = observed == key
-                    row.update(observed=observed, status="reference" if native else ("pass" if success else "mismatch"),
-                               reason=None if success else "与原生出口不同，请检查动态地址和分流")
-            require(all(r["status"] in ("reference", "pass") for r in rows), "有目标失败或与基准不符，未切换出口")
-            report["status"] = "reference" if native else "pass"
+            first = owner(port, core)
+            time.sleep(0.12)
+            require(first == owner(port, core), "监听进程正在重载，请稍后再试")
+            return first
+        except Refused as exc:
+            last = exc
+            if n + 1 < attempts:
+                time.sleep(0.28)
+    raise last
+
+
+def observe(loc):
+    root = Path(loc["data"])
+    app = sources.app_settings(root)
+    path = sources.live_path(root)
+    live = file_json(path)
+    port = compose.mixed(app, live)
+    host, pid, stamp = listener(port, loc["core"])
+    require(stamp / 1e7 - 11644473600 >= path.stat().st_mtime - 1, "运行文件在进程启动后变更，无法确认重载")
+    require(
+        live == file_json(path) and app.get("IndexId") == sources.app_settings(root).get("IndexId"),
+        "读取时节点或运行文件发生变化，请等待重载结束",
+    )
+    return dict(address=host, port=port, pid=pid, stamp=stamp, file=digest(live), index=app.get("IndexId"))
+
+
+def diagnose(folder=DEFAULT, loc=None):
+    report = dict(schema=3, steps={}, modes=[], network="未请求网络")
+
+    def check(stage, fn):
+        try:
+            result = fn()
+            report["steps"][stage] = "通过"
+            return result
         except Exception as exc:
-            report["reason"] = reason(exc)
+            report["steps"][stage] = reason(exc)
+            return None
+
+    snapshot = check("已发布版本", lambda: publish.current(folder))
+    if not loc and snapshot:
+        loc = snapshot[1]["location"]
+    if not loc:
         return report
+    root = Path(loc["data"])
+    check("程序与核心版本", lambda: sources.check_version(loc))
+    check("只读节点库", lambda: sources.profiles(root))
+    check("全局入站与防护", lambda: compose.baseline(root, sources.app_settings(root)))
+    seen = check("主 mixed 与进程归属", lambda: observe(loc))
+    if snapshot and loc == snapshot[1]["location"]:
+        directory, p, manifest = snapshot
+        report["generatedUTC"] = manifest["utc"]
+        check("节点及基线与生成版一致", lambda: identical(p, manifest))
+        records = check("托管记录", lambda: publish.managed(folder))
+        for n, (mid, h) in enumerate(manifest["files"].items(), 1):
+            copies = check(f"组合 {n} 副本", lambda: publish.copies(folder, mid))
+            check(f"组合 {n} 语法", lambda: publish.syntax(loc, directory / "import" / (mid + ".json")))
+            managed = "未托管"
+            if records and mid in records:
+                bound = check(f"组合 {n} 托管关系", lambda: publish.bound_file(folder, mid))
+                managed = ("最新" if records[mid]["hash"] == h else "待应用") if bound else "异常"
+            loaded = bool(
+                seen and copies and seen["file"] == h and any(x["IndexId"] == seen["index"] for x in copies)
+            )
+            report["modes"].append(
+                dict(
+                    number=n,
+                    copies=len(copies) if copies is not None else None,
+                    managed=managed,
+                    loaded=loaded,
+                    egress="未验证",
+                )
+            )
+    return report
 
 
-def main():
-    verifier = Verifier()
-    for i in range(4):
-        if i:
-            print("请选择下一组合并等待核心加载，按回车继续，输入 q 结束", file=sys.stderr)
-            if sys.stdin.readline().strip().lower() == "q":
-                return 0
-        result = verifier.check()
-        print(json.dumps(result), flush=True)
-        if result["status"] == "error":
-            return 1
-    return 0
+def identical(project, manifest):
+    require(
+        {k: digest(v) for k, v in compose.generate(project).items()} == manifest["files"],
+        "节点或全局设置已变，请预览后重新生成",
+    )
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+def running(folder, mid):
+    _, p, info = publish.current(folder)
+    loc = p["location"]
+    sources.check_version(loc)
+    identical(p, info)
+    obs = observe(loc)
+    require(
+        obs["file"] == info["files"][mid]
+        and any(item["IndexId"] == obs["index"] for item in publish.copies(folder, mid)),
+        "当前选择、副本和运行文件未同时匹配。请在 v2rayN 选择对应自定义节点并重载",
+    )
+    return obs
+
+
+def query(host, port, domain, auth=""):
+    server = ("[" + host + "]" if ":" in host else host) + ":" + str(port)
+    curl = str(Path(os.environ["SystemRoot"]) / "System32/curl.exe")
+    data = ('proxy-user = "' + auth + '"\n').encode() if auth else b""
+    result = run_local(
+        "通过指定 SOCKS 请求出口（无直连重试）",
+        [
+            curl,
+            "-q",
+            "--config",
+            "-",
+            "--silent",
+            "--fail",
+            "--proto",
+            "=https",
+            "--max-filesize",
+            "256",
+            "--noproxy",
+            "",
+            "--socks5-hostname",
+            server,
+            "--max-time",
+            "16",
+            "--retry",
+            "0",
+            "https://" + domain + "/",
+        ],
+        20,
+        input=data,
+        env={k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")},
+    )
+    try:
+        ip = ipaddress.ip_address(result.strip().decode("ascii"))
+    except ValueError:
+        raise Refused("回显服务未返回单一 IP，请稍后重建对照") from None
+    require(ip.version == 4 and ip.is_global, "未得到公网 IPv4，无法判断出口")
+    return ip
+
+
+def reference(loc, cfg, tag):
+    # One outbound only. No TUN/system settings or GUI listener changes.
+    user, password = secrets.token_hex(10), secrets.token_hex(18)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    outbound = next(x for x in cfg["outbounds"] if x["tag"] == tag)
+    require(
+        not compose.is_domain(outbound["settings"]["address"]),
+        "独立对照暂只支持 IP 入口，域名解析需先独立核实",
+    )
+    sample = dict(
+        log=dict(loglevel="none"),
+        inbounds=[
+            dict(
+                listen="127.0.0.1",
+                port=port,
+                protocol="socks",
+                settings=dict(auth="password", accounts=[dict(user=user, **{"pass": password})]),
+            )
+        ],
+        outbounds=[outbound],
+        dns=cfg["dns"],
+    )
+    core = Path(loc["core"])
+    with subprocess.Popen(
+        [str(core), "run", "-c", "stdin:"],
+        stdin=subprocess.PIPE,
+        cwd=core.parent,
+        env=publish.assets(loc),
+        creationflags=NO_WINDOW,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as child:
+        try:
+            child.stdin.write(packed(sample).encode())
+            child.stdin.close()
+            host, pid, stamp = listener(port, core, 16)
+            require(pid == child.pid and child.poll() is None, "临时 Xray 对照监听与启动进程不一致")
+            result = query(host, port, policy.TARGETS[tag], user + ":" + password)
+            require(child.poll() is None and owner(port, core) == (host, pid, stamp), "对照期间进程改变")
+            return result
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def establish(folder, mid):
+    root, p, info = publish.current(folder)
+    sources.check_version(p["location"])
+    identical(p, info)
+    config = file_json(root / "import" / (mid + ".json"))
+    values = {}
+    for tag in policy.EXITS:
+        try:
+            values[tag] = reference(p["location"], config, tag)
+        except Exception as exc:
+            raise Refused(tag + " 独立对照失败。" + reason(exc)) from None
+    require(len(set(values.values())) == 2, "两个对照出口相同，无法区分。请核实原节点归属")
+    return (time.monotonic(), values, info["project"])
+
+
+def compare(folder, mid, baseline):
+    _, p, info = publish.current(folder)
+    require(
+        baseline and time.monotonic() - baseline[0] < 1800 and info["project"] == baseline[2],
+        "对照未建立、已过 30 分钟或本地版本变化，请重新建立",
+    )
+    # Require clear, unconditional domain routes before sending requests to the user's listener.
+    rules = policy.validate(p, {i["tag"] for i in compose.generate(p)[mid]["inbounds"]} | {"dns-module"})
+    for tag, domain in policy.TARGETS.items():
+        require(
+            any(r == dict(type="field", domain=["full:" + domain], outboundTag=tag) for r in rules[:2]),
+            "请在规则页将两条出口回显域名置顶后生成、应用和重载，避免检测流量意外直连",
+        )
+    first = running(folder, mid)
+    result = {}
+    for tag, domain in policy.TARGETS.items():
+        require(first == observe(p["location"]), "检测前监听变化，已中止")
+        try:
+            ip = query(first["address"], first["port"], domain)
+        except Exception as exc:
+            raise Refused(tag + " 出口检测失败。" + reason(exc)) from None
+        require(
+            first == running(folder, mid) and time.monotonic() - baseline[0] < 1800, "重载或对照过期，请重测"
+        )
+        result[tag] = "与对照一致" if ip == baseline[1][tag] else "不一致，需核实"
+    return result

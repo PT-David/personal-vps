@@ -5,7 +5,7 @@ on:
     paths:
       - deployments/nat-home-egress/client/**
       - deployments/nat-home-egress/tests/**
-      - deployments/nat-home-egress/P3D-Windows.zip
+      - deployments/nat-home-egress/P3D2-Windows.zip
       - .github/workflows/p3d-windows.yml
 
 permissions:
@@ -41,7 +41,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $target = Join-Path $env:RUNNER_TEMP '中文 双出口 P3D'
-          Expand-Archive -LiteralPath 'deployments/nat-home-egress/P3D-Windows.zip' -DestinationPath $target
+          Expand-Archive -LiteralPath 'deployments/nat-home-egress/P3D2-Windows.zip' -DestinationPath $target
           Set-Location -LiteralPath $target
           & '.\start.cmd' --smoke
           if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
