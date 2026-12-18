@@ -110,7 +110,7 @@ def fixtures(root, active, index, white):
             "CREATE TABLE ProfileItem(IndexId TEXT PRIMARY KEY, ConfigType INTEGER, CoreType INTEGER,"
             "ConfigVersion INTEGER, Address TEXT, Port INTEGER, Subid TEXT, Remarks TEXT, Password TEXT,"
             "Network TEXT, StreamSecurity TEXT, AllowInsecure TEXT, Sni TEXT, Fingerprint TEXT, PublicKey TEXT,"
-            "ShortId TEXT, ProtoExtra TEXT, TransportExtra TEXT, Finalmask TEXT, CertSha TEXT, DisplayLog INTEGER)"
+            "ShortId TEXT, ProtoExtra TEXT, TransportExtra TEXT, Finalmask TEXT, CertSha TEXT, DisplayLog INTEGER, PreSocksPort INTEGER)"
         )
         for i in range(1, 7):
             hy = i > 2
@@ -269,6 +269,8 @@ def matrix():
                 assert verify.observe(loc)["pid"] > 0
                 if custom:
                     assert live == expected
+                    refreshed = compose.generate(p)[mix]
+                    assert refreshed == expected, [k for k in expected if refreshed.get(k) != expected[k]]
                     assert verify.running(folder, mix)["index"] == "7"
                     status = verify.diagnose(folder)
                     assert sum(row["loaded"] for row in status["modes"]) == 1
