@@ -1,5 +1,6 @@
 """Versioned local publication and opt-in, one-file managed updates."""
 
+import json
 import os
 import shutil
 import stat
@@ -104,7 +105,10 @@ def save(p, folder=DEFAULT, preview=False):
             require(outputs == compose.generate(p), "读取期间全局配置或节点改变，请核对后重试")
             if preview or (not diff["changed"] and previous.get("project") == digest(p)):
                 return diff
-            atomic(temp / "project.json", p)
+            write_new(
+                temp / "project.json",
+                (json.dumps(p, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(),
+            )
             atomic(
                 temp / "manifest.json",
                 dict(project=digest(p), files=files, utc=now(), rules=digest(policy.export_rules(p))[:12]),
@@ -123,6 +127,10 @@ def rollback(folder=DEFAULT):
         s = state(folder)
         root, project, manifest = revision(folder, s["previous"])
         sources.check_version(project["location"])
+        require(
+            {mid: digest(obj) for mid, obj in compose.generate(project).items()} == manifest["files"],
+            "旧版与现有节点或防护基线不符，拒绝回退。请使用保留的原节点并核对来源",
+        )
         for mid in manifest["files"]:
             syntax(project["location"], root / "import" / (mid + ".json"))
         atomic(folder / "current.json", dict(active=s["previous"], previous=s["active"]))
@@ -184,7 +192,11 @@ def enroll(folder, mid, index_id, confirm=False):
         )
         known = managed(folder)
         require(all(k == mid or v["id"] != index_id for k, v in known.items()), "该副本属于另一组合")
+        if mid in known and known[mid]["id"] == index_id and known[mid]["file"] == entry["Address"]:
+            bound_file(folder, mid)
+            return
         known[mid] = dict(
+            version=state(folder)["active"],
             id=index_id,
             file=entry["Address"],
             hash=info["files"][mid],
@@ -224,6 +236,11 @@ def apply(folder, mid, confirm=False, restore=False):
             require(rec.get("backup"), "此副本暂无备份")
             src = folder / "backups" / (identifier(rec["backup"]) + ".json")
             require(digest(file_json(src)) == rec["old_hash"], "备份已变，拒绝恢复")
+            _, prior, original_manifest = revision(folder, rec["old_version"])
+            require(
+                prior["location"] == p["location"] and original_manifest["files"][mid] == rec["old_hash"],
+                "备份安装位置或文件来源变化，停止恢复",
+            )
         sources.check_version(p["location"])
         syntax(p["location"], src)
         data = file_json(src)
@@ -234,11 +251,8 @@ def apply(folder, mid, confirm=False, restore=False):
             )
         else:
             require(
-                data["inbounds"]
-                == compose.baseline(
-                    Path(p["location"]["data"]), sources.app_settings(Path(p["location"]["data"]))
-                )[0]["inbounds"],
-                "当前入站防护变化，拒绝原位恢复",
+                digest(data) == rec["old_hash"] and data == compose.generate(prior)[mid],
+                "原节点或全局保护基线变化，拒绝原位恢复",
             )
         if rec["hash"] == digest(data):
             return False
@@ -250,7 +264,14 @@ def apply(folder, mid, confirm=False, restore=False):
         atomic(path, data)
         try:
             require(digest(file_json(path)) == digest(data), "更新后文件不符")
-            records[mid] = dict(rec, hash=digest(data), old_hash=rec["hash"], backup=backup)
+            records[mid] = dict(
+                rec,
+                hash=digest(data),
+                old_hash=rec["hash"],
+                backup=backup,
+                old_version=rec["version"],
+                version=rec["old_version"] if restore else state(folder)["active"],
+            )
             atomic(folder / "managed.json", records)
         except Exception:
             from common import decode

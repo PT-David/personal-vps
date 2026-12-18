@@ -332,6 +332,105 @@ class Cases(unittest.TestCase):
         for word in (str(self.root), LOCAL, "fixture.example", "private", self.vl):
             self.assertNotIn(word, report)
 
+    def test_system_guards_and_dns(self):
+        app = deepcopy(self.app)
+        app["TunModeItem"].update(
+            EnableTun=True, EnableLegacyProtect=False, Mtu=1400, StrictRoute=True, EnableIPv6Address=True
+        )
+        app["SimpleDNSItem"].update(
+            FakeIP=True,
+            GlobalFakeIp=True,
+            FakeIPRange="192.0.2.0/24",
+            BlockAAAAQuery=True,
+            DirectDNS="::1",
+            RemoteDNS="localhost",
+        )
+        atomic(self.root / "guiConfigs/guiNConfig.json", app)
+        live = deepcopy(self.live)
+        settings = dict(
+            MTU=1400,
+            autoSystemRoutingTable=["0.0.0.0/0", "::/0"],
+            autoSystemWfpBlockLeak=["dns", "misconfigtun"],
+        )
+        live["inbounds"].append(
+            dict(tag="tun", protocol="tun", settings=settings, sniffing=dict(routeOnly=True))
+        )
+        guards = [
+            dict(network="udp", port="135,137-139,5353", outboundTag="block"),
+            dict(ip=["224.0.0.0/3", "ff00::/8"], outboundTag="block"),
+            dict(process=["self/", "xray/"], port="53", outboundTag="dns"),
+            dict(process=["self/", "xray/"], outboundTag="direct"),
+            dict(inboundTag=["tun"], port="53", outboundTag="dns"),
+        ]
+        live["routing"] = dict(rules=guards)
+        atomic(sources.live_path(self.root), live)
+        cfg = compose.generate(self.p)[self.vl]
+        self.assertEqual(cfg["routing"]["rules"][:5], guards)
+        self.assertEqual(cfg["inbounds"], live["inbounds"])
+        self.assertEqual(cfg["fakedns"]["poolSize"], 255)
+        self.assertEqual(cfg["dns"]["queryStrategy"], "UseIPv4")
+        settings["autoSystemWfpBlockLeak"] = ["dns"]
+        atomic(sources.live_path(self.root), live)
+        self.assertRaisesRegex(Refused, "严格防漏", compose.generate, self.p)
+        settings["autoSystemWfpBlockLeak"].append("misconfigtun")
+        settings["autoSystemRoutingTable"].pop()
+        atomic(sources.live_path(self.root), live)
+        self.assertRaisesRegex(Refused, "IPv6", compose.generate, self.p)
+
+    def test_links_json_replace_and_deletion(self):
+        from urllib.parse import urlencode
+
+        row = profile(5)
+        q = urlencode(dict(sni=row["Sni"], pcs=row["CertSha"], fm=row["Finalmask"]))
+        url = "hy2" + "://" + row["Password"] + "@" + LOCAL + ":" + str(row["Port"]) + "/?" + q
+        ob = nodes.from_text(url, self.app)
+        self.assertEqual(ob, nodes.from_profile(row, self.app))
+        self.assertRaises(Refused, nodes.from_text, url + "&insecure=1", self.app)
+        nid = self.p["modes"][self.vl]["selected"]["HOME"]
+        repl = nodes.candidate(ob, "HOME", "alternate")
+        self.assertRaises(Refused, nodes.put, self.p, repl, nid)
+        nodes.put(self.p, repl, nid, True)
+        cfg = compose.generate(self.p)[self.vl]
+        self.assertEqual(cfg["outbounds"][1]["protocol"], "hysteria")
+        with closing(sqlite3.connect(sources.database(self.root))) as db:
+            db.execute("DELETE FROM ProfileItem WHERE IndexId='1'")
+            db.commit()
+        self.assertRaisesRegex(Refused, "源节点已删除", compose.generate, self.p)
+
+    def test_expiry_reload_and_no_direct_retry(self):
+        self.p["rules"][:0] = [
+            dict(enabled=True, outboundTag=tag, domain=["full:" + name])
+            for tag, name in policy.TARGETS.items()
+        ]
+        ref = (time.monotonic(), dict(LC="left", HOME="right"), "rev")
+        obs = dict(address=LOCAL, port=self.port)
+        with (
+            patch("publish.current", return_value=(self.root, self.p, dict(project="rev"))),
+            patch.object(verify, "running", return_value=obs),
+            patch.object(verify, "observe", return_value=obs) as observe,
+            patch.object(verify, "query", side_effect=["left", "right"]) as query,
+        ):
+            self.assertRaisesRegex(
+                Refused, "30 分钟", verify.compare, self.folder, self.vl, (0 - 1801, ref[1], "rev")
+            )
+            query.assert_not_called()
+            self.assertEqual(set(verify.compare(self.folder, self.vl, ref).values()), {"与对照一致"})
+            observe.return_value = dict(obs, pid=1)
+            self.assertRaises(Refused, verify.compare, self.folder, self.vl, ref)
+            self.assertEqual(query.call_count, 2)
+        with (
+            patch.dict(os.environ, {"SystemRoot": "test", "NO_PROXY": "*"}),
+            patch.object(verify, "run_local", side_effect=Refused("模拟失败")) as call,
+        ):
+            self.assertRaises(Refused, verify.query, LOCAL, self.port, "local.example")
+            call.assert_called_once()
+            self.assertIn("--socks5-hostname", call.call_args.args[1])
+            self.assertNotIn("NO_PROXY", call.call_args.kwargs["env"])
+
+    @unittest.skipUnless(os.name == "nt", "Win32")
+    def test_windows_query_permission_error(self):
+        self.assertRaisesRegex(Refused, "无法读取监听程序", verify.image_of, 0)
+
     def test_ui_edit_copy_delete(self):
         root = gui.tk.Tk()
         self.addCleanup(root.destroy)

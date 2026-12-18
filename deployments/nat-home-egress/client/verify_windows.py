@@ -130,6 +130,15 @@ def diagnose(folder=DEFAULT, loc=None):
         return report
     root = Path(loc["data"])
     check("程序与核心版本", lambda: sources.check_version(loc))
+    app = check("全局设置", lambda: sources.app_settings(root))
+    if app:
+        tun = app.get("TunModeItem", {})
+        report["tun"] = (
+            "未启用"
+            if not tun.get("EnableTun")
+            else ("前置核心" if tun.get("EnableLegacyProtect", True) else "原生")
+        )
+        report["strictRequested"] = bool(tun.get("EnableTun") and tun.get("StrictRoute", True))
     check("只读节点库", lambda: sources.profiles(root))
     check("全局入站与防护", lambda: compose.baseline(root, sources.app_settings(root)))
     seen = check("主 mixed 与进程归属", lambda: observe(loc))
@@ -140,7 +149,8 @@ def diagnose(folder=DEFAULT, loc=None):
         records = check("托管记录", lambda: publish.managed(folder))
         for n, (mid, h) in enumerate(manifest["files"].items(), 1):
             copies = check(f"组合 {n} 副本", lambda: publish.copies(folder, mid))
-            check(f"组合 {n} 语法", lambda: publish.syntax(loc, directory / "import" / (mid + ".json")))
+            if report["steps"]["程序与核心版本"] == "通过":
+                check(f"组合 {n} 语法", lambda: publish.syntax(loc, directory / "import" / (mid + ".json")))
             managed = "未托管"
             if records and mid in records:
                 bound = check(f"组合 {n} 托管关系", lambda: publish.bound_file(folder, mid))

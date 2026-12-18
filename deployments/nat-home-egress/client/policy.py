@@ -162,8 +162,12 @@ def validate(p, inbounds):
     compiled = compile_rules(rows, {k: k for k in (*EXITS, "direct", "block")}, inbounds)
     require(
         any(
-            r.get("domain") not in (["full:" + v] for v in TARGETS.values())
-            and not any(re.fullmatch(r"full:p3-[a-z-]+\.invalid", x) for x in r.get("domain", []))
+            not r.get("domain")
+            or any(
+                v not in {"full:" + s for s in TARGETS.values()}
+                and not re.fullmatch(r"full:p3-[a-z-]+\.invalid", v)
+                for v in r["domain"]
+            )
             for r in compiled
         ),
         "当前只有测试或取参规则，缺少原安全与直连策略。请重新导入正常规则集",

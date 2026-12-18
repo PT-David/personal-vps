@@ -35,7 +35,7 @@ def baseline(root, app):
         "当前有额外分片处理，未适配，保留原配置",
     )
     require(
-        not (tun["EnableTun"] and tun.get("EnableLegacyProtect")),
+        not (tun["EnableTun"] and tun.get("EnableLegacyProtect", True)),
         "检测到单独的前置 TUN 核心，无法证明完整继承。请保留原配置与防护",
     )
     port = mixed(app, live)
@@ -64,6 +64,27 @@ def baseline(root, app):
             and i.get("listen") in (("0.0.0.0", "::") if lan else ("127.0.0.1", "::1")),
             "入站监听范围与原 GUI 设置不一致",
         )
+        if "UdpEnabled" in item:
+            require(
+                i.get("settings", {}).get("udp") == item["UdpEnabled"],
+                "入站 UDP 与 GUI 设置不符，请等待重载",
+            )
+        if "SniffingEnabled" in item:
+            sniff = i.get("sniffing", {})
+            expected_dest = set(item.get("DestOverride") or [])
+            if app["SimpleDNSItem"].get("FakeIP"):
+                expected_dest.add("fakedns")
+            require(
+                sniff.get("enabled") == item["SniffingEnabled"]
+                and (
+                    not item["SniffingEnabled"]
+                    or (
+                        set(sniff.get("destOverride") or []) == expected_dest
+                        and bool(sniff.get("routeOnly")) == (bool(item.get("RouteOnly")) or tun["EnableTun"])
+                    )
+                ),
+                "入站嗅探与 GUI 的 DNS 或路由设置不一致，请检查重载状态",
+            )
         if tag == "socks3" and item.get("User") and item.get("Pass"):
             require(
                 i["settings"].get("auth") == "password"
@@ -80,7 +101,13 @@ def baseline(root, app):
             settings.get("autoSystemRoutingTable") and settings.get("MTU") == tun["Mtu"],
             "TUN 路由或 MTU 不匹配",
         )
-        if tun.get("StrictRoute"):
+        require(not tun.get("RouteExcludeAddress"), "暂不能独立核验 TUN 路由排除项，保留原配置")
+        require(
+            "0.0.0.0/0" in settings["autoSystemRoutingTable"]
+            and entry.get("sniffing", {}).get("routeOnly") is True,
+            "原生 TUN 路由基线不完整",
+        )
+        if tun.get("StrictRoute", True):
             require(
                 {"dns", "misconfigtun"} <= set(settings.get("autoSystemWfpBlockLeak", [])),
                 "原生严格防漏缺失",
@@ -100,6 +127,9 @@ def baseline(root, app):
         require(
             len(guards) == 5
             and [r["outboundTag"] for r in guards] == ["block", "block", "dns", "direct", "dns"]
+            and guards[0].get("network") == "udp"
+            and guards[0].get("port") == "135,137-139,5353"
+            and set(guards[1].get("ip", [])) == {"224.0.0.0/3", "ff00::/8"}
             and guards[2].get("port") == "53"
             and guards[2].get("process") == guards[3].get("process")
             and {"self/", "xray/"} <= set(guards[3].get("process", []))
@@ -156,7 +186,10 @@ def dns_for(p, app, hosts, servers, raw):
     dns = dict(tag="dns-module", servers=result)
     if hosts:
         dns["hosts"] = hosts
-    require(not sd.get("AddCommonHosts") or hosts, "缺少内置 hosts 基线，请核实当前 Xray 全局配置")
+    require(
+        not (sd.get("AddCommonHosts") or sd.get("Hosts")) or hosts,
+        "缺少 hosts 基线，请核实当前 Xray 全局配置",
+    )
     if sd.get("ServeStale"):
         dns["serveStale"] = True
     if sd.get("ParallelQuery"):
@@ -165,6 +198,8 @@ def dns_for(p, app, hosts, servers, raw):
         dns["queryStrategy"] = "UseIPv4"
 
     def split(addr):
+        if "://" not in addr and addr.count(":") >= 2 and not addr.startswith("["):
+            addr = "[" + str(ipaddress.IPv6Address(addr)) + "]"
         return urlsplit(addr if "://" in addr else "//" + addr)
 
     def append(group, domains, local=False, expected=None, fallback=False):
@@ -219,7 +254,8 @@ def dns_for(p, app, hosts, servers, raw):
         domains = [v for k in selected for v in buckets[k]]
         if domains:
             pool = sd["FakeIPRange"]
-            fake = dict(ipPool=pool, poolSize=min(65535, ipaddress.ip_network(pool).num_addresses - 1))
+            total = ipaddress.ip_network(pool).num_addresses - 1
+            fake = dict(ipPool=pool, poolSize=total if 0 < total < 2**63 - 1 else 65535)
             append(["fakedns"], domains)
     for key in ("proxy", "local", "pgeo", "lgeo", "expected"):
         local = key in ("local", "lgeo", "expected")
