@@ -223,17 +223,19 @@ def matrix():
 
     white = whitelist()
     native = None
+    custom_routing = None
     for active in (0, 1):
-        for custom in (False, True):
+        for index in ("1", "7", "3", "5") if active == 0 else ("1", "7"):
+            custom = index == "7"
             print(
                 "official 7.25.6",
-                "custom" if custom else "native",
+                {"1": "native VLESS", "3": "native HY2", "5": "native HY2-hop", "7": "custom Mix"}[index],
                 "other" if active else "white",
                 flush=True,
             )
             root = Path(tempfile.mkdtemp(dir=tmp)) / "隔离 测试"
             shutil.copytree(original, root, ignore=shutil.ignore_patterns("guiConfigs", "binConfigs"))
-            port, target = fixtures(root, active, "7" if custom else "1", white)
+            port, target = fixtures(root, active, index, white)
             loc = sources.location(root, root)
             folder = root.parent / "隔离 工具"
             p = policy.project()
@@ -278,7 +280,24 @@ def matrix():
                         "confirmed managed copy, mixed owner, active mode and full local policy", flush=True
                     )
                 else:
-                    assert live["outbounds"][0]["protocol"] == "vless"
+                    official = live["outbounds"][0]
+                    donor = next(n for n in p["nodes"].values() if n["source"] == index)
+                    actual = donor["outbound"]
+                    assert official["protocol"] == actual["protocol"]
+                    for key, value in actual["settings"].items():
+                        assert official["settings"].get(key) == value, ("settings", key)
+                    for key, value in actual["mux"].items():
+                        assert official["mux"].get(key) == value, ("mux", key)
+                    for key, value in actual["streamSettings"].items():
+                        source = official["streamSettings"].get(key)
+                        if key == "network" and value == "raw":
+                            assert source in ("raw", "tcp")
+                        elif isinstance(value, dict):
+                            for prop, setting in value.items():
+                                assert source.get(prop) == setting, (key, prop)
+                        else:
+                            assert source == value, key
+                    print("confirmed adapter protocol, transport, trust, mask and MUX fields", flush=True)
                     assert any(
                         r.get("domain") == ["full:other.example"] for r in live["routing"]["rules"]
                     ) == bool(active)
@@ -287,12 +306,17 @@ def matrix():
                     ) != bool(active)
                     assert publish.save(p, folder)["published"]
                     print(
-                        "confirmed native routing and independent generation with ordinary VLESS selected",
+                        "confirmed native routing and independent generation with ordinary profile selected",
                         flush=True,
                     )
 
             live = run(root, port, observe)
-            if not custom:
+            if custom:
+                if custom_routing is not None:
+                    assert custom_routing == live["routing"]
+                    print("confirmed identical smart routing across different active GUI sets", flush=True)
+                custom_routing = live["routing"]
+            else:
                 native = live
             print("confirmed runtime file and active local listener", flush=True)
 
