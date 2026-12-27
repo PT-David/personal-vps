@@ -188,6 +188,8 @@ class Validation(unittest.TestCase):
         win.destroy()
         idle()
         app.error = "private data " + str(self.folder)
+        app.report = verify.diagnose(self.folder)
+        app.report["generatedUTC"] = "private untrusted manifest data"
         app.copy_report()
         data = root.clipboard_get()
         self.assertNotIn("private", data)
@@ -199,4 +201,69 @@ class Validation(unittest.TestCase):
         idle()
         win = root.grab_current()
         self.assertIn("两个出口均符合各自预期", win.summary.get())
+        with patch.object(verify, "identical", side_effect=Refused("节点或全局设置已变，请重新生成")):
+            win.local_btn.invoke()
+            idle()
+        self.assertFalse(app.tests)
+        self.assertIsNone(app.reference)
+        self.assertTrue(win.accept.instate(["disabled"]))
+        self.assertIn("重新生成", win.loading.get())
+        self.assertNotIn("两个出口均符合各自预期", app.log.get("1.0", "end"))
+        win.destroy()
+
+    def test_same_bytes_under_different_record_are_not_proof_of_loading_bound_target(self):
+        import uuid
+
+        path = self.path.with_name(str(uuid.uuid4()) + ".json")
+        path.write_bytes(self.path.read_bytes())
+        with closing(sqlite3.connect(sources.database(self.root))) as db:
+            db.execute(
+                "INSERT INTO ProfileItem(IndexId,Address,CoreType,ConfigType,Remarks) VALUES(?,?,2,2,?)",
+                ("duplicate", path.name, "智能 VLESS"),
+            )
+            db.commit()
+        atomic(self.root / "guiConfigs/guiNConfig.json", dict(self.app, IndexId="duplicate"))
+        self.assertFalse(any(x["loaded"] for x in verify.diagnose(self.folder)["modes"]))
+        self.assertEqual(verify.inspect_mode(self.folder, self.vl)["code"], "wrong_copy")
+        ref = verify.establish(self.folder, self.vl)
+        self.assertRaises(Refused, verify.compare, self.folder, self.vl, ref)
+        self.assertEqual(self.calls, [])
+
+    def test_failed_second_sample_and_comparison_show_separate_steps(self):
+        root = gui.tk.Tk()
+        app = gui.App(root, self.folder, auto=False)
+        self.addCleanup(app.close)
+
+        def idle():
+            end = time.monotonic() + 25
+            while time.monotonic() < end:
+                root.update()
+                if not app.busy:
+                    return
+                time.sleep(0.02)
+            self.fail("UI did not finish")
+
+        app.tabs.select(3)
+        app.pick.set("智能 VLESS")
+        app.settings_state()
+        idle()
+        app.network()
+        idle()
+        win = root.grab_current()
+        with patch.object(verify, "reference", side_effect=["a", PermissionError("private failure")]):
+            win.actions.children["baseline"].invoke()
+            idle()
+        self.assertIsNone(app.reference)
+        self.assertEqual(app.validation["sample"], {"LC": "独立取样成功", "HOME": "独立取样失败"})
+        self.assertTrue(win.accept.instate(["disabled"]))
+        win.actions.children["baseline"].invoke()
+        idle()
+        with patch.object(verify, "query", side_effect=["a", PermissionError("private failure")]):
+            win.accept.invoke()
+            idle()
+        self.assertEqual(app.validation["comparison"], {"LC": "与对照一致", "HOME": "比较请求失败"})
+        self.assertIn("家宽", win.detail.get())
+        self.assertNotIn("private failure", win.detail.get())
+        self.assertIn("比较未完成", win.summary.get())
+        self.assertTrue(win.winfo_exists())
         win.destroy()

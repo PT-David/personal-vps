@@ -16,6 +16,7 @@ from urllib.parse import quote, urlencode
 import common
 import compose
 import editor
+import history
 import nodes
 import policy
 import publish
@@ -339,6 +340,8 @@ class Publication(unittest.TestCase):
                 InterruptedWrite, publish.update, self.new, self.folder, diff, diff["eligible"], True
             )
         self.assertTrue((self.folder / "pending.json").exists())
+        self.assertRaisesRegex(Refused, "中断", history.preview, self.folder)
+        self.assertEqual(len(list((self.folder / "backups").iterdir())), len(self.paths))
         self.assertRaises(Refused, publish.plan, self.new, self.folder)
         self.assertRaises(Refused, publish.recover, self.folder)
         changed = [k for k, data in self.files().items() if data != self.original[k]]
@@ -348,11 +351,18 @@ class Publication(unittest.TestCase):
         atomic(path, dict(external=True))
         self.assertRaises(Refused, publish.recover, self.folder, True)
         self.assertEqual(file_json(path), dict(external=True))
+        self.assertRaisesRegex(Refused, "中断", history.preview, self.folder)
         path.write_bytes(content)
         publish.recover(self.folder, True)
         self.assertFalse((self.folder / "pending.json").exists())
         self.assertEqual(self.files(), self.original)
         self.assertEqual(publish.state(self.folder), self.state)
+        plan = history.preview(self.folder)
+        self.assertEqual(plan["drop_backups"], len(self.paths))
+        history.cleanup(self.folder, plan, True)
+        self.assertEqual(history.preview(self.folder)["backups"], 0)
+        self.assertEqual(self.files(), self.original)
+        self.assertTrue(all(row["status"] == "bound" for row in publish.scan(self.folder).values()))
 
     def test_drift_and_unshared_files(self):
         diff = self.setup_plan()

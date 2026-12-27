@@ -41,7 +41,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $target = Join-Path $env:RUNNER_TEMP '中文 双出口 P3D'
-          python -B -X utf8 deployments/nat-home-egress/tests/bundle.py --build
+          python -B -X utf8 deployments/nat-home-egress/tests/bundle.py
           if ($LASTEXITCODE -ne 0) { throw 'Archive mismatch' }
           Expand-Archive -LiteralPath 'deployments/nat-home-egress/P3D4-Windows.zip' -DestinationPath $target
           Set-Location -LiteralPath $target

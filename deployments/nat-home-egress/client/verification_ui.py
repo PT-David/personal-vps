@@ -2,6 +2,7 @@
 
 import math
 import queue
+import re
 import tkinter as tk
 from copy import deepcopy
 from tkinter import ttk
@@ -13,6 +14,21 @@ from common import Refused, reason, require
 from widgets import Dialog, button, combo, confirm, enable, line, text
 
 OK = "两个出口均符合各自预期"
+REASONS = {
+    "ordinary": "普通节点活动",
+    "other": "另一组合活动",
+    "outdated": "文件待更新",
+    "process": "进程未确认",
+    "reload": "等待重载",
+    "drift": "绑定文件已改变",
+    "wrong_copy": "活动文件不符",
+    "missing": "尚未导入",
+    "ambiguous": "请确认绑定",
+    "unknown": "活动项未确认",
+    "config": "本机核对失败",
+    "ready": "已匹配",
+}
+
 IDLE = "请先建立独立对照。可保持普通节点活动，无需开启 TUN。"
 TAGS = {"LC": "莱卡云", "HOME": "家宽"}
 
@@ -47,14 +63,15 @@ def redacted(app):
     # Only explicitly classified fields cross the clipboard boundary. In particular, no raw
     # exception messages, selected names, node IDs, mode IDs, paths, or baseline values.
     source = app.report
-    result = {
-        key: source[key]
-        for key in ("schema", "tun", "strictRequested", "generatedUTC", "draft")
-        if key in source
-    }
+    result = {key: source[key] for key in ("schema", "tun", "strictRequested", "draft") if key in source}
+    stamp = source.get("generatedUTC")
+    if isinstance(stamp, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?\+00:00", stamp
+    ):
+        result["generatedUTC"] = stamp
     result["steps"] = {k: ("通过" if v == "通过" else "未通过") for k, v in source.get("steps", {}).items()}
     result["modes"] = []
-    for mid, row in zip(app.p["modes"], source.get("modes", [])):
+    for mid, row in zip(sorted(app.p["modes"]), source.get("modes", [])):
         safe = {key: row[key] for key in ("number", "copies", "managed", "loaded", "code") if key in row}
         safe["egress"] = app.tests.get(mid, "未验证")
         result["modes"].append(safe)
@@ -65,7 +82,7 @@ def redacted(app):
     if data:
         ref = app.reference
         result["network"] = dict(
-            target=list(app.p["modes"]).index(data["mid"]) + 1,
+            target=sorted(app.p["modes"]).index(data["mid"]) + 1,
             activity=data["code"],
             baseline="有效" if ref and ref.remaining() > 0 else "未建立或无效",
             reference=data["sample"],
@@ -202,7 +219,17 @@ class Panel(Dialog):
         else:
             self.rules.set("已有检测域名。请核对出口并将两条无限制的检测规则置顶。")
             self.rule_btn.configure(text="查看已有规则")
-        if info["code"] != "ready" or not info["rules_ok"]:
+        if info["code"] == "config" and self.app.reference:
+            self.app.reference = None
+            self.app.tests = {}
+            state.update(
+                sample=statuses("已失效"),
+                comparison=statuses("待重新比较"),
+                outcome="未完成",
+                summary="本机配置无法核实，旧对照已失效。请按上方提示处理后重新建立对照。",
+                detail="",
+            )
+        elif info["code"] != "ready" or not info["rules_ok"]:
             if state["outcome"] in ("通过", "不一致"):
                 state.update(
                     comparison=statuses("待重新比较"),
@@ -343,6 +370,7 @@ class Panel(Dialog):
             local = verify.inspect_mode(app.folder, mid)
             updates.put(("local", None, local))
             if stage == "establish":
+                require(local["code"] != "config", local["detail"])
                 return verify.establish(app.folder, mid, progress)
             if stage == "compare":
                 require(local["code"] == "ready", local["detail"])
@@ -393,6 +421,9 @@ class Panel(Dialog):
                 for tag in policy.EXITS:
                     if state["sample"][tag] == "等待取样":
                         state["sample"][tag] = "未取样"
+                if stage == "inspect":
+                    app.tests = {}
+                    state["comparison"] = statuses("待重新核对")
                 if stage == "compare":
                     app.tests[mid] = "未完成"
                 if isinstance(exc, verify.Gate) or stage == "inspect" or not self.state_info:

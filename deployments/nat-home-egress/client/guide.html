@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>双出口分流 · P3D.3 操作图解</title>
+<title>双出口分流 · P3D.4 操作图解</title>
 <style>
 *{box-sizing:border-box}
 html{scroll-padding-top:1rem}
@@ -42,11 +42,11 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <body>
 <main>
 <header id="start">
-<nav><strong>双出口分流　·　P3D.3</strong><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#help">恢复与排错</a></nav>
+<nav><strong>双出口分流　·　P3D.4</strong><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
 <h1>第一次用，先试智能 VLESS</h1>
 <small>Windows　·　v2rayN 7.25.6　·　Xray 26.10.10　·　图中为隔离环境中的虚构示例</small>
 <p>让 v2rayN 保持正常运行。完整解压工具包后双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。无需管理员权限。按 <kbd>F1</kbd> 可再打开这份图解。</p>
-<aside>已经看到“已导入，尚未创建组合”？<a href="#create">直接点创建</a>。已绑定过？从<a href="#rules">分流规则</a>开始。</aside>
+<aside>已经看到“已导入，尚未创建组合”？<a href="#create">直接点创建</a>。已绑定过？可直接<a href="#rules">改规则</a>、<a href="#verify">验证出口</a>或<a href="#history">预览存档</a>。</aside>
 <ol>
 <li><strong>确认两个出口。</strong> 工具找到 v2rayN 后，核对每个原节点属于莱卡云还是家宽，确认分组。</li>
 <li><strong>导入一份规则。</strong> 选熟悉的规则集，核对原出站和新的出口。具名出站需手动选出口。</li>
@@ -109,16 +109,52 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <aside class="warn">检查加载只核实本次选择、配置和主监听进程。公网出口、端到端协议、跳跃行为和整机防漏需分开验证。程序不会自动切换线路、修改系统代理或关闭防护。</aside>
 </section>
 <section id="links">
-<h2>添加或替换节点</h2>
+<h2>7　添加或替换节点</h2>
 <p>首选「节点库 → 添加节点」，从本地库选。原节点更新后可用「刷新所选」。使用中的条目需先改选组合，才能移出工具节点库。移出不会删除 v2rayN 原节点。</p>
 <p>要粘贴时，在 v2rayN 只选一条原节点，右键「导出 → 导出 v2rayN 内部分享链接至剪贴板」。在本工具点「添加节点」或「替换节点」，再点「从剪贴板识别一个节点」。先看协议、别名和真实出口分组，再确认。</p>
 <figure><img src="images/11-clipboard.png" alt="工具先识别一条跳跃 HY2 标准分享并核对原生节点，再请用户确认别名和归属"><figcaption>剪贴板保存独立快照。用它替换后保留组合中的位置，解除原节点库关联，不再随原节点刷新。</figcaption></figure>
 <p>7.25.6 的标准 HY2 分享可能省略跳跃设置。缺少信息时需要本地唯一匹配，无法确认就使用内部分享或直接选择本地库。订阅地址请先在 v2rayN 导入或更新。本工具不下载订阅。不要向别人发送完整链接、节点 JSON 或未打码截图。</p>
 </section>
+<section id="verify">
+<h2>8　检查智能 VLESS 的两个出口</h2>
+<p>让 v2rayN 保持运行。进入「设置与诊断 → 可选出口验证」。在目标组合选「智能 VLESS」。只打开窗口或点「重新核对加载」会读取本机状态。联网取样要你主动点击。</p>
+<aside><b>不用开启 TUN。</b> 通过 SOCKS 下载成功说明这次请求可用。要知道两条规则分别走了哪条线路，还需对照两条原线路。示例图片是隔离 Windows 客户端的真实界面，公网回显使用模拟值。</aside>
+<h3>① 先看目标和当前活动项</h3>
+<p>目标组合是本工具要检查的配置。实际活动项取自 v2rayN 的记录。选择表格中的行不会自动切换线路。先核对目标自定义配置的别名和加载说明。</p>
+<figure><img src="images/13-ordinary.png" alt="普通家宽跳跃节点活动时可以建立独立对照，比较按钮暂不可用"><figcaption>普通节点也能建立独立对照。比较前请在 v2rayN 右键面板指定的自定义配置，选「设为活动」。</figcaption></figure>
+<details><summary>实际选了另一个智能节点，会怎样？</summary>
+<figure><img src="images/14-other.png" alt="目标智能 VLESS，另一智能节点活动，已拦截比较"><figcaption>本工具先拦截比较请求。按提示切换活动项并重新核对，或把面板的目标改为实际想验证的组合。后者需要重建对照。</figcaption></figure></details>
+<table>
+<thead><tr><th>面板状态</th><th>下一步</th></tr></thead>
+<tbody>
+<tr><td>已匹配且规则已就绪</td><td>直接取样并比较。无需重加规则、重新导入或重启服务。</td></tr>
+<tr><td>绑定文件待更新</td><td>先点「保存并更新」，勾选该组合，确认后手动重启服务并核对加载。</td></tr>
+<tr><td>已选中但运行文件未匹配</td><td>在 v2rayN 手动点一次「重启服务」，等服务稳定后点「重新核对加载」。现有连接可能会短暂中断。</td></tr>
+<tr><td>监听进程无法确认</td><td>检查所定位的安装、数据和核心目录，以及端口、当前会话和读取权限。保留原有防护。</td></tr>
+<tr><td>检测规则未就绪</td><td>只有比较这两站需要规则。先查看已有规则，确认只把两个检测域名放在最前面、各自指向正确出口。已有条目不要重复添加。缺少时可单独确认补充。改完保存更新、手动重载并重新建立对照。</td></tr>
+</tbody></table>
+<h3>② 建立对照，再比较当前组合</h3>
+<p>点「联网建立对照」，独立核对莱卡云和家宽。等两行都显示「独立取样成功」，确认对照所属组合和剩余时间。面板会留在原处。如果两条线路无法区分，请先核实原节点。</p>
+<p>点「联网比较当前组合」。当前组合通过本机主监听访问相同的两站，各自与独立对照比较。若按钮不可用，按上方提示处理后点「重新核对加载」。工具不会代你切换线路。</p>
+<figure><img src="images/15-compared.png" alt="两个出口逐项比较，每个出口分别与自己的独立对照一致"><figcaption>每个出口分别与自己的对照相符才通过。两个独立对照必须不同。单项失败时看对应行和下方原因。</figcaption></figure>
+<figure><img src="images/16-result.png" alt="关掉验证面板后，设置页还显示本次各出口的结果"><figcaption>关闭面板后，设置页保留本次结果。切换活动节点后请再核对。需要反馈时，只用「复制脱敏结果」。</figcaption></figure>
+<details><summary>对照为什么会失效？</summary>
+<p>对照仅在本次运行中保留 30 分钟。改选目标组合、生成新版本、编辑项目或关闭程序后，请为当前组合重新建立。出口比较只证明本次两站 IPv4 结果，无法证明协议实跑、端口跳跃、DNS、IPv6 或全机防漏。</p>
+<figure><img src="images/17-expired.png" alt="过期后提示重新建立对照，比较按钮已禁用"><figcaption>图中通过调整合成对照的起始时间模拟过期，没有向公网发出请求。</figcaption></figure></details>
+</section>
+<section id="history">
+<h2>9　先看存档占用，再决定是否清理</h2>
+<p>「设置与诊断 → 本地存档」列出可核实的完整版本、备份数、占用和可释放空间。点击「预览与清理」只做检查。保留数量默认 10，修改后点「重新预览」。图中为测试数据。</p>
+<figure><img src="images/12-history.png" alt="本地存档预览，显示受保护版本、预计清理数量和可释放空间"><figcaption>设置页显示当前策略。窗口中可以试算不同的保留数量。未确认的预览不会删文件。</figcaption></figure>
+<ul><li><b>只清理一次</b>　选「仅清理本次」，核对要删除的数量后确认。不改变以后自动清理的设置。</li>
+<li><b>自动清理</b>　初始关闭。点「确认开启自动清理」时只保存授权和保留数量。下一次有变化的发布成功且草稿处理完成后才执行。可在设置页随时关闭。</li></ul>
+<p>完整版本包括整套导入文件、项目和校验清单。备份用于恢复上次绑定文件。除了最近的版本，还保留当前和上个版本、草稿来源、每份绑定及恢复所需的整套旧版和在用备份。旧版本生成时间相同时会保留边界上的同批版本。剩余数量可能超过设定值。</p>
+<aside class="warn">清理不可撤销。遇到未完成更新、损坏记录或链接路径会停止。先处理「恢复中断的更新」等提示，再重新预览。清理失败不撤回已经发布的配置。请勿手动删除版本或备份目录。</aside>
+</section>
 <section id="help">
 <h2>恢复与排错</h2>
 <details open><summary>旧版本升级后需要从头输入吗？</summary>
-<p>P3D.2 已生成项目和绑定保存在原目录，新版会读取。旧版仅存在于内存且已经关闭的输入无法恢复。「迁移旧设置」只用于更早的 2.0。不要同时运行两个版本。新版本每次确认编辑后保存草稿，尚未确认的表单不会自动提交。</p></details>
+<p>P3D.2 和 P3D.3 的已保存项目与绑定保存在原目录，新版会读取。旧版仅存在于内存且已经关闭的输入无法恢复。「迁移旧设置」只用于更早的 2.0。不要同时运行两个版本。新版本每次确认编辑后保存草稿，尚未确认的表单不会自动提交。</p></details>
 <details open><summary>生成失败，或出现“外部已改”怎么办？</summary>
 <p>继续使用原普通节点。按提示核对来源、版本、证书、入站与规则，改好后重试。外部变化不会被覆盖。若要保留外部文件，到「设置与诊断」选对应组合，解除绑定。若提示更新中断，先用「恢复中断的更新」。不要直接编辑数据库、运行配置或工具的备份。</p></details>
 <details open><summary>如何撤销或退回？</summary>

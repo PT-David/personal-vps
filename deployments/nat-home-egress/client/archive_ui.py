@@ -140,8 +140,14 @@ class HistoryDialog(Dialog):
             key="auto",
         )
         self.present("仅清理本次…", self.manual)
-        self.limit.trace_add("write", self.invalidate)
+        self.trace = self.limit.trace_add("write", self.invalidate)
         self.render(plan)
+
+    def destroy(self):
+        if getattr(self, "trace", None):
+            self.limit.trace_remove("write", self.trace)
+            self.trace = None
+        super().destroy()
 
     def invalidate(self, *_):
         self.plan = None

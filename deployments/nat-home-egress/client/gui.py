@@ -1,5 +1,6 @@
 """P3D.4 Windows shell. Read-only setup, private drafts and explicit publication."""
 
+import gc
 import json
 import os
 import sys
@@ -48,6 +49,8 @@ STEPS = ["定位程序", "选择节点", "导入规则", "创建组合", "导入
 
 class App:
     def __init__(self, root, folder=DEFAULT, auto=True):
+        # Finalize any closed Tk session on its owning thread before another worker starts.
+        gc.collect()
         self.root, self.folder = root, Path(folder)
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.busy = False
@@ -123,7 +126,7 @@ class App:
             return
         for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
             self.root.after_cancel(timer)
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.pool.shutdown(wait=True, cancel_futures=True)
         self.root.destroy()
 
     def copy(self, s):
@@ -1340,15 +1343,29 @@ class App:
             self.report = report
             self.loaded = {
                 k: "已匹配" if row["loaded"] else "未匹配"
-                for k, row in zip(self.p["modes"], report["modes"])
+                for k, row in zip(sorted(self.p["modes"]), report["modes"])
             }
             if not self.draft.dirty and self.draft.base:
                 self.rescan()
-            info = [f"{k}　{v}" for k, v in report["steps"].items()]
-            for i, (k, row) in enumerate(zip(self.p["modes"], report["modes"]), 1):
+            info = []
+            for k, row in zip(sorted(self.p["modes"]), report["modes"]):
+                if not row["loaded"] and self.validation.get("mid") == k:
+                    self.validation["code"] = row.get("code", "unknown")
+                    if self.tests.pop(k, None):
+                        self.validation.update(
+                            outcome="未比较",
+                            summary="加载状态已变，请重新核对后再比较。",
+                            detail="",
+                            comparison=verification_ui.statuses("待重新比较"),
+                        )
+                label = self.p["modes"][k]["name"]
+                code = verification_ui.REASONS.get(row.get("code"), self.loaded[k])
                 info.append(
-                    f"组合 {i}　{self.loaded[k]}　·　绑定 {row['managed']}　·　出口 {self.tests.get(k, '待验证')}"
+                    f"组合 {row['number']} · {label}　{code}　·　绑定 {row['managed']}　·　出口 {self.tests.get(k, '待验证')}"
                 )
+            if self.validation:
+                info.insert(0, self.validation["summary"])
+            info.extend(f"{k}　{v}" for k, v in report["steps"].items())
             self.log_text("\n".join(info))
             if show:
                 self.tabs.select(3)

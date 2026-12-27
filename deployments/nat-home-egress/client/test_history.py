@@ -141,6 +141,9 @@ class History(unittest.TestCase):
         keep.write_text("foreign")
         foreign = self.backups / (uuid.uuid4().hex + ".json")
         atomic(foreign, dict(unrelated=True))
+        # Even an identical export is not an owned backup unless its name matches our UUID4 writer.
+        unknown = self.backups / ("0" * 32 + ".json")
+        unknown.write_bytes(self.original[self.vl])
         outsider = self.versions / "other"
         outsider.mkdir()
         (outsider / "notes").write_text("foreign")
@@ -163,7 +166,7 @@ class History(unittest.TestCase):
             with self.subTest(name=path.name):
                 self.assertRaises(Refused, history.cleanup, self.folder, plan, True)
                 self.assertTrue(old.is_dir())
-                self.assertEqual(len(list(self.backups.glob("*.json"))), 10)
+                self.assertEqual(len(list(self.backups.glob("*.json"))), 11)
             if original is None:
                 path.unlink()
             else:
@@ -193,6 +196,7 @@ class History(unittest.TestCase):
         history.cleanup(self.folder, history.preview(self.folder, 1), True)
         self.assertEqual(keep.read_text(), "foreign")
         self.assertEqual(file_json(foreign), dict(unrelated=True))
+        self.assertEqual(unknown.read_bytes(), self.original[self.vl])
         self.assertEqual((outsider / "notes").read_text(), "foreign")
         self.assertEqual(self.files(), expected)
 

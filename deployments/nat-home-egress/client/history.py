@@ -13,6 +13,8 @@ from common import Refused, atomic, digest, file_json, reason, require, transact
 
 DEFAULT_KEEP = 10
 _ID = re.compile(r"[0-9a-f]{32}")
+# Only publish.uid() names can belong to an archive we may remove.
+_OWNED = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 PREF = "retention.json"
 UNSAFE = "存档路径包含链接、共享文件或外部目录。请保留原件并检查本工具的存储位置"
@@ -186,7 +188,7 @@ def _inventory(folder, keep):
     for base in entries(versions):
         directory = stat.S_ISDIR(base.lstat().st_mode)
         _safe(base, directory, dev)
-        if not _ID.fullmatch(base.name):
+        if not _OWNED.fullmatch(base.name):
             ignored += 1
             continue
         require(directory, UNSAFE)
@@ -251,7 +253,7 @@ def _inventory(folder, keep):
     for path in entries(backups):
         directory = stat.S_ISDIR(path.lstat().st_mode)
         _safe(path, directory, dev)
-        if directory or not _ID.fullmatch(path.stem) or path.suffix != ".json":
+        if directory or not _OWNED.fullmatch(path.stem) or path.suffix != ".json":
             ignored += 1
             continue
         size = remember(path)

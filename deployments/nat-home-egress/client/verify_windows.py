@@ -149,6 +149,7 @@ def diagnose(folder=DEFAULT, loc=None):
         report["generatedUTC"] = manifest["utc"]
         check("节点及基线与生成版一致", lambda: identical(p, manifest))
         records = check("绑定记录", lambda: publish.managed(folder))
+        profile = check("读取活动项", lambda: _profile(root))
         for n, (mid, h) in enumerate(manifest["files"].items(), 1):
             copies = check(f"组合 {n} 副本", lambda: publish.copies(folder, mid))
             if report["steps"]["程序与核心版本"] == "通过":
@@ -157,21 +158,38 @@ def diagnose(folder=DEFAULT, loc=None):
             if records and mid in records:
                 bound = check(f"组合 {n} 绑定关系", lambda: publish.bound_file(folder, mid))
                 managed = ("最新" if records[mid]["hash"] == h else "待更新") if bound else "异常"
+            selection = None
+            if profile and records is not None:
+                index, _, kind = profile
+                selection = check(
+                    f"组合 {n} 活动项归属", lambda: _selection(folder, p, manifest, mid, index, kind)
+                )
+            code = selection[1] if selection else "unknown"
             loaded = bool(
-                report["steps"].get(f"组合 {n} 语法") == "通过"
+                code == "selected"
+                and report["steps"].get(f"组合 {n} 语法") == "通过"
                 and report["steps"]["节点及基线与生成版一致"] == "通过"
                 and report["steps"]["全局入站与防护"] == "通过"
                 and seen
                 and copies
+                and seen["index"] == profile[0]
                 and seen["file"] == h
                 and any(x["IndexId"] == seen["index"] for x in copies)
             )
+            if code == "selected":
+                if not seen or seen["index"] != profile[0]:
+                    code = "process"
+                elif seen["file"] != h:
+                    code = "reload"
+                else:
+                    code = "ready" if loaded else "config"
             report["modes"].append(
                 dict(
                     number=n,
                     copies=len(copies) if copies is not None else None,
                     managed=managed,
                     loaded=loaded,
+                    code=code,
                     egress="未验证",
                 )
             )

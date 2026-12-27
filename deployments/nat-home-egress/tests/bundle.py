@@ -13,7 +13,8 @@ publish.py sources.py gui.py widgets.py setup_ui.py rules_ui.py editor.py
 history.py archive_ui.py verification_ui.py test_history.py test_validation.py
 test_modes.py test_editor.py verify_windows.py example-rules.json""".split()
 SHOTS = """01-groups 02-import 03-presets 04-import-guide 05-bind 06-rules
-07-filter 08-confirm 09-publish 10-reload 11-clipboard""".split()
+07-filter 08-confirm 09-publish 10-reload 11-clipboard
+12-history 13-ordinary 14-other 15-compared 16-result 17-expired""".split()
 MEMBERS = sorted(FILES + ["images/" + s + ".png" for s in SHOTS])
 
 
