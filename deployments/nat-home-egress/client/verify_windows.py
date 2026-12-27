@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import books
 import compose
 import policy
 import publish
@@ -345,7 +346,7 @@ def inspect_mode(folder, mid):
     index, active, kind = _profile(data)
     target, code, detail = _selection(folder, p, info, mid, index, kind)
     cfg = file_json(root / "import" / (mid + ".json"))
-    rules = _rule_state(p, cfg)
+    rules = _rule_state(books.for_mode(p, mid), cfg)
     runtime = None
     try:
         sources.check_version(loc)
@@ -509,7 +510,7 @@ def compare(folder, mid, baseline, progress=None, *, on_ip=None, expected_runtim
     check_baseline(baseline, mid, root, info)
     config = compose.generate(p)[mid]
     require(
-        _rule_state(p, config)["rules_ok"],
+        _rule_state(books.for_mode(p, mid), config)["rules_ok"],
         "请将两条正确的无附加条件回显域名规则置顶，保存更新并重载，避免检测流量意外直连",
     )
     first = running(folder, mid)

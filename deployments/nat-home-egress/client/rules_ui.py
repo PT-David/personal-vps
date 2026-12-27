@@ -7,6 +7,7 @@ from tkinter import ttk
 
 import editor
 import policy
+import workbench_ui
 from common import Refused, decode, require
 from setup_ui import EXITS, LABELS, Importer, rule_targets
 from widgets import (
@@ -37,8 +38,16 @@ class RuleBook:
         self.mid = None
         self.issues = {}
         top = line(panel)
-        text(top, "本工具规则", "Heading", "left")
-        text(top, "智能节点共用 · v2rayN 原规则只读", "Muted", "left")
+        text(top, "规则集", "Strong", "left")
+        self.chosen = tk.StringVar()
+        self.sets = combo(
+            top, self.chosen, (), 21, "sets", lambda: self.choose(self.set_ids[self.chosen.get()])
+        )
+        button(top, "新建", lambda: workbench_ui.edit_set(app, "new"), key="new_set")
+        button(top, "独立复制", lambda: workbench_ui.edit_set(app, "copy"), key="copy_set")
+        button(top, "改名", lambda: workbench_ui.edit_set(app, "rename"), "Link", "rename_set")
+        button(top, "查看引用", lambda: workbench_ui.references(app), "Link", "refs")
+        button(top, "删除", lambda: workbench_ui.drop_set(app), "Link", "drop_set")
         self.generate = button(top, "保存并更新", app.generate, "Primary", "save", True)
         self.undo_btn = button(top, "撤销", self.undo, key="undo", right=True)
         text(panel, self.msg, "Muted")
@@ -112,6 +121,19 @@ class RuleBook:
         for var in self.query, self.group:
             var.trace_add("write", lambda *_: self.paint())
 
+    def reset_scope(self):
+        self.mid = None
+        self.last = []
+        self.position = {}
+
+    def choose(self, sid, mid=None):
+        self.app.draft.select(sid)
+        self.reset_scope()
+        self.mid = mid
+        self.app.refresh()
+        self.clear_filter()
+        self.app.notice("已切换规则集。编辑、撤销和试匹配只针对当前规则集。v2rayN 活动项不变。")
+
     def clear_filter(self):
         self.query.set("")
         self.group.set("全部出口")
@@ -122,8 +144,12 @@ class RuleBook:
 
     def refresh(self, select=None):
         p = self.app.p
-        self.options = {m["name"]: k for k, m in editor.display_modes(p)}
-        if self.mid not in p["modes"]:
+        d = self.app.draft
+        self.set_ids = {label: sid for sid, label in d.labels().items()}
+        self.chosen.set(d.labels()[d.sid])
+        self.sets.configure(values=list(self.set_ids))
+        self.options = {m["name"]: k for k, m in editor.display_modes(p) if m["rule_set"] == d.sid}
+        if self.mid not in self.options.values():
             self.mid = next(iter(self.options.values()), None)
         self.modes.configure(values=list(self.options))
         self.mode.set(p["modes"][self.mid]["name"] if self.mid else "尚未创建组合")
@@ -136,8 +162,12 @@ class RuleBook:
             if source
             else "本地或旧版，未记录导入时间"
         )
+        published = d.saved["rule_sets"].get(d.sid) if d.base else None
+        revision = f"已生成 v{published['revision']}" if published else "未生成"
+        if d.sid in d.pending()[0]:
+            revision += " · 有草稿"
         self.msg.set(
-            f"上次导入　{origin}　　默认走{EXITS[p['default']]} · {p['domainStrategy']}　　预览不切换真实节点"
+            f"{revision}　 ·　 {len(self.options)} 个引用　 ·　 默认{EXITS[p['default']]} · {p['domainStrategy']}　 ·　 {origin[:33]}"
         )
         enable(self.generate, p["modes"] and p["rules"])
         enable(self.import_btn, p.get("location"))

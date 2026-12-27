@@ -1,16 +1,17 @@
-"""Build / verify the reviewed Windows distribution. Never package a data directory."""
+"""Verify the stage 1 test fixture. The reviewed P3D.4.3 archive remains a read-only input."""
 
 import hashlib
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ZIP = ROOT / "P3D4-Windows.zip"
 SOURCE = ROOT / "client"
 FILES = """start.cmd README.md guide.html API.md common.py nodes.py compose.py policy.py
 publish.py sources.py gui.py widgets.py setup_ui.py rules_ui.py editor.py
 history.py archive_ui.py verification_ui.py test_history.py test_validation.py
+books.py migration.py workbench_ui.py test_workbench.py
 test_modes.py test_editor.py verify_windows.py example-rules.json""".split()
 SHOTS = """01-groups 02-import 03-presets 04-import-guide 05-bind 06-rules
 07-filter 08-confirm 09-publish 10-reload 11-clipboard
@@ -34,8 +35,8 @@ def source(name):
     return data
 
 
-def build():
-    with zipfile.ZipFile(ZIP, "w") as z:
+def build(path):
+    with zipfile.ZipFile(path, "x") as z:
         for name in MEMBERS:
             info = zipfile.ZipInfo(name, (2026, 12, 27, 0, 0, 0))
             info.create_system = 3
@@ -44,8 +45,8 @@ def build():
             z.writestr(info, source(name))
 
 
-def check():
-    with zipfile.ZipFile(ZIP) as z:
+def check(path):
+    with zipfile.ZipFile(path) as z:
         assert z.namelist() == MEMBERS and z.testzip() is None
         for name in MEMBERS:
             assert z.read(name) == source(name), name
@@ -56,11 +57,18 @@ def check():
         "confirmed ZIP",
         len(MEMBERS),
         "members, CRC and source match",
-        hashlib.sha256(ZIP.read_bytes()).hexdigest(),
+        hashlib.sha256(path.read_bytes()).hexdigest(),
     )
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--build"]:
-        build()
-    check()
+    with tempfile.TemporaryDirectory() as scratch:
+        fixture = Path(scratch) / "stage1-test.zip"
+        build(fixture)
+        check(fixture)
+        if sys.argv[1:]:
+            assert len(sys.argv) == 3 and sys.argv[1] == "--extract-test"
+            target = Path(sys.argv[2])
+            target.mkdir(exist_ok=False)
+            with zipfile.ZipFile(fixture) as z:
+                z.extractall(target)

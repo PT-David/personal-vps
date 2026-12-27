@@ -9,7 +9,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+import books
 import compose
+import migration
 import policy
 import sources
 from common import (
@@ -52,6 +54,7 @@ def revision(folder, version):
     info = file_json(root / "manifest.json")
     project = file_json(root / "project.json")
     require(digest(project) == info["project"] and set(info["files"]) == set(project["modes"]), "备份不完整")
+    require(info["rules"] == books.fingerprint(project), "版本的规则集记录与项目不一致")
     for mid, h in info["files"].items():
         require(
             digest(file_json(root / "import" / (identifier(mid) + ".json"))) == h, "配置已改变，停止覆盖"
@@ -94,6 +97,34 @@ def save(p, folder=DEFAULT, preview=False):
         return diff
 
 
+def _draft_token(folder):
+    path = folder / "draft.json"
+    return digest(file_json(path)) if path.exists() else None
+
+
+def _impact(prior, p, folder):
+    if p["schema"] == 3:
+        require(prior["schema"] == 3, "请在工作台中发布多规则集项目，旧单套写入接口不能覆盖新版项目")
+        return policy.rule_changes(prior, p), {}, {}
+    before = books.upgrade(prior, folder)
+    sets = {}
+    for sid in sorted(p["rule_sets"].keys() | before["rule_sets"].keys()):
+        old = before["rule_sets"].get(sid)
+        new = p["rule_sets"].get(sid)
+        if old != new:
+            sets[sid] = policy.rule_changes(old or policy.project(), new or policy.project())
+    refs = {}
+    for nid in p["nodes"].keys() | prior["nodes"].keys():
+        if p["nodes"].get(nid) != prior["nodes"].get(nid):
+            refs[nid] = [k for k, m in p["modes"].items() if nid in m["selected"].values()]
+    summary = dict(
+        before=sum(len(s["rules"]) for s in before["rule_sets"].values()),
+        after=sum(len(s["rules"]) for s in p["rule_sets"].values()),
+        removed_protection=sorted({k for d in sets.values() for k in d["removed_protection"]}),
+    )
+    return summary, sets, refs
+
+
 def _stage(p, folder, preview, expected=None):
     old = state(folder)
     prior, previous = policy.project(), {}
@@ -102,10 +133,14 @@ def _stage(p, folder, preview, expected=None):
     sources.check_version(p["location"])
     outputs = compose.generate(p)
     files = {k: digest(v) for k, v in outputs.items()}
+    rule_delta, sets, refs = _impact(prior, p, folder)
     diff = dict(
+        draft=_draft_token(folder),
+        rule_sets=sets,
+        node_refs=refs,
         changed=[k for k in outputs if previous.get("files", {}).get(k) != files[k]],
         removed=list(set(previous.get("files", {})) - set(files)),
-        rules=policy.rule_changes(prior, p),
+        rules=rule_delta,
         published=False,
         files=files,
         project=digest(p),
@@ -114,7 +149,7 @@ def _stage(p, folder, preview, expected=None):
     )
     if expected is not None:
         require(
-            all(diff[k] == expected[k] for k in ("base", "files", "project", "bindings")),
+            all(diff[k] == expected[k] for k in ("base", "files", "project", "bindings", "draft")),
             "预览后数据发生变化，未覆盖任何智能节点，请重新预览",
         )
     parent = folder / "versions"
@@ -128,15 +163,20 @@ def _stage(p, folder, preview, expected=None):
             syntax(p["location"], f)
             require(digest(file_json(f)) == files[mid], "配置检查期间文件变化")
         require(outputs == compose.generate(p), "读取期间全局配置或节点改变，请核对后重试")
-        if preview or (not diff["changed"] and previous.get("project") == digest(p)):
+        same = previous.get("project") == digest(p)
+        if p["schema"] == 4 and previous and prior["schema"] == 3:
+            same = books.upgrade(prior, folder) == p
+        if preview or (not diff["changed"] and not diff["removed"] and same):
             return diff
+        if p["schema"] == 4:
+            migration.preserve(folder)
         write_new(
             temp / "project.json",
             (json.dumps(p, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(),
         )
         atomic(
             temp / "manifest.json",
-            dict(project=digest(p), files=files, utc=now(), rules=digest(policy.export_rules(p))[:12]),
+            dict(project=digest(p), files=files, utc=now(), rules=books.fingerprint(p)),
         )
         version = uid()
         temp.rename(parent / version)
@@ -223,7 +263,9 @@ def scan(folder):
         except (ValueError, OSError, KeyError, TypeError, RecursionError):
             continue
     result = {}
+    occupied = {r["id"] for r in records.values()}
     for mid, h in info["files"].items():
+        free = [item for item in matches[mid] if item["IndexId"] not in occupied]
         rec = records.get(mid)
         state_name = "new"
         if rec:
@@ -234,9 +276,10 @@ def scan(folder):
                 state_name = "bound" if h == rec["hash"] else "outdated"
             except (ValueError, OSError, KeyError, TypeError):
                 state_name = "drift"
-        elif matches[mid]:
+        elif free:
             state_name = "found"
-        result[mid] = dict(status=state_name, matches=matches[mid])
+        ambiguous = len(free) > 1 or list(info["files"].values()).count(h) > 1
+        result[mid] = dict(status=state_name, matches=matches[mid], available=free, ambiguous=ambiguous)
     return result
 
 
@@ -325,15 +368,26 @@ def plan(p, folder=DEFAULT):
                 require(records[mid]["data"] == p["location"]["data"], "新旧安装位置不同，请先核实原绑定")
                 if records[mid]["hash"] != h:
                     eligible.append(mid)
-        return dict(diff, eligible=eligible)
+        prior = current(folder)[2]["files"] if diff["base"] else {}
+        backlog = [mid for mid in eligible if mid not in diff["changed"]]
+        outstanding = [mid for mid in prior.keys() & records.keys() if prior[mid] != records[mid]["hash"]]
+        return dict(diff, eligible=eligible, backlog=backlog, outstanding=sorted(outstanding))
 
 
 def _rollback_files(folder, pending):
     """Recheck every pointer and file. Never overwrite changes made after the transaction."""
     previous = pending["before"]
-    _, p, _ = revision(folder, previous["active"])
-    root = Path(p["location"]["data"])
-    items = sources.custom_files(root)
+    if pending["mids"]:
+        _, p, _ = revision(folder, previous["active"])
+        root = Path(p["location"]["data"])
+        items = sources.custom_files(root)
+    if "drafts" in pending:
+        original, revised = pending["drafts"]
+        actual = _draft_token(folder)
+        require(
+            actual in [digest(doc) if doc else None for doc in (original, revised)],
+            "草稿在中断后发生改变，停止恢复",
+        )
     require(
         state(folder) in (previous, pending["after"])
         and managed(folder) in (pending["records"], pending["updated"]),
@@ -350,8 +404,14 @@ def _rollback_files(folder, pending):
         if current_hash == dst["hash"]:
             atomic_bytes(path, raw)
             require(path.read_bytes() == raw, "恢复校验失败，请保留备份并核对")
-    atomic(folder / "managed.json", pending["records"])
-    atomic(folder / "current.json", previous)
+    if pending["mids"]:
+        atomic(folder / "managed.json", pending["records"])
+    if "drafts" in pending:
+        _write_draft(folder, original)
+    if previous["active"]:
+        atomic(folder / "current.json", previous)
+    else:
+        (folder / "current.json").unlink(missing_ok=True)
     (folder / "pending.json").unlink()
 
 
@@ -361,16 +421,24 @@ def recover(folder, confirm=False):
         _rollback_files(folder, file_json(folder / "pending.json"))
 
 
-def _commit(folder, after, updates):
+def _write_draft(folder, doc):
+    if doc is None:
+        (folder / "draft.json").unlink(missing_ok=True)
+    else:
+        atomic(folder / "draft.json", doc)
+
+
+def _commit(folder, after, updates, drafts=None):
     """Stage all backups, replace one independent file at a time, roll back on failure."""
     before = state(folder)
-    if not updates:
+    if not updates and not drafts:
         if after != before:
             atomic(folder / "current.json", after)
         return
     records = managed(folder)
     updated = dict(records)
-    (folder / "backups").mkdir(exist_ok=True, mode=0o700)
+    if updates:
+        (folder / "backups").mkdir(exist_ok=True, mode=0o700)
     paths = {}
     for mid, (data, version) in updates.items():
         rec = records[mid]
@@ -391,6 +459,8 @@ def _commit(folder, after, updates):
             version=version,
         )
     pending = dict(before=before, after=after, records=records, updated=updated, mids=list(updates))
+    if drafts:
+        pending["drafts"] = drafts
     atomic(folder / "pending.json", pending)
     try:
         for mid, (data, _) in updates.items():
@@ -403,7 +473,11 @@ def _commit(folder, after, updates):
             require(digest(file_json(path)) == updated[mid]["hash"], "更新后的配置检查失败")
         for mid in updates:
             bound_file(folder, mid, updated)
-        atomic(folder / "managed.json", updated)
+        if updates:
+            atomic(folder / "managed.json", updated)
+        if drafts:
+            require(_draft_token(folder) == (digest(drafts[0]) if drafts[0] else None), "草稿已改变")
+            _write_draft(folder, drafts[1])
         if after != before:
             atomic(folder / "current.json", after)
         (folder / "pending.json").unlink()
@@ -419,10 +493,12 @@ def _commit(folder, after, updates):
         raise Refused("更新失败，已恢复到更新前的版本。" + reason(exc)) from None
 
 
-def update(p, folder, expected, mids, confirm=False):
+def update(p, folder, expected, mids, confirm=False, *, workspace=None):
     require(confirm and set(mids) <= set(expected["eligible"]), "请按预览选择要更新的已绑定组合并确认")
     with transaction(folder):
         available(folder)
+        if workspace is not None:
+            workspace._check()
         records = managed(folder)
         require(expected["bindings"] == digest(records), "绑定关系变化，请重新检查")
         for mid in p["modes"].keys() & records.keys():
@@ -442,7 +518,13 @@ def update(p, folder, expected, mids, confirm=False):
             data = file_json(root / "import" / (identifier(mid) + ".json"))
             require(digest(data) == info["files"][mid], "已生成的文件在写入前发生变化")
             updates[mid] = (data, after["active"])
-        _commit(folder, after, updates)
+        drafts = None
+        if workspace is not None:
+            pair = workspace.rebase(expected, after, p)
+            if pair[0] != pair[1]:
+                migration.preserve(folder)
+                drafts = pair
+        _commit(folder, after, updates, drafts)
         return dict(diff, updated=list(updates))
 
 

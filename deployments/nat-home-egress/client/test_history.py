@@ -82,14 +82,18 @@ class History(unittest.TestCase):
         self.assertRaises(Refused, history.configure, self.folder, plan, True, True)
         history.configure(self.folder, history.preview(self.folder, 2), True, True)
         self.assertEqual(history.preview(self.folder)["versions"], 4)
-        d = editor.Draft(self.folder)
         same = publish.update(self.p, self.folder, publish.plan(self.p, self.folder), [], True)
         self.assertFalse(same["published"])
         self.assertIsNone(history.after_publish(self.folder, same))
         self.assertEqual(history.preview(self.folder)["versions"], 4)
-        p = deepcopy(d.p)
+        # Emulate the existing v3 client between its independent publish and draft completion hooks.
+        p = editor.prepare(deepcopy(self.p))
         p["rules"][2]["domain"] = ["full:changed.example"]
-        d.change(p)
+        atomic(
+            self.folder / "draft.json",
+            dict(base=publish.state(self.folder)["active"], project=p, utc=publish.now(), undo=None),
+        )
+        d = editor.Draft(self.folder)
         result = publish.update(p, self.folder, publish.plan(p, self.folder), list(self.paths), True)
         self.assertIn("warning", history.after_publish(self.folder, result))
         self.assertEqual(history.preview(self.folder)["versions"], 5)

@@ -352,7 +352,7 @@ class Publication(unittest.TestCase):
         a = editor.Draft(self.folder)
         self.assertFalse(a.dirty)
         self.assertEqual(a.p["nodes"], self.p["nodes"])
-        self.assertEqual(a.p["modes"], self.p["modes"])
+        self.assertEqual(a.p["modes"], {k: dict(v, rule_set=a.sid) for k, v in self.p["modes"].items()})
         self.assertEqual(a.p["rule_ids"], editor.Draft(self.folder).p["rule_ids"])
         changed = deepcopy(a.p)
         changed["rules"][0]["port"] = "invalid"

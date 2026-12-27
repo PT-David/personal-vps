@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-import policy
+import books
 import publish
 from common import Refused, atomic, digest, file_json, reason, require, transaction
 
@@ -129,13 +129,11 @@ def _separate(folder, location):
 
 
 def _document(folder, project):
-    require(
-        project["schema"] == 3
-        and isinstance(project["modes"], dict)
-        and isinstance(project["nodes"], dict)
-        and isinstance(project["rules"], list),
-        BROKEN,
-    )
+    if project["schema"] == 4:
+        books.check(project)
+    else:
+        require(project["schema"] == 3 and isinstance(project["rules"], list), BROKEN)
+    require(isinstance(project["modes"], dict) and isinstance(project["nodes"], dict), BROKEN)
     if project.get("location"):
         _separate(folder, project["location"])
 
@@ -266,10 +264,23 @@ def _inventory(folder, keep):
         if value is not None:
             protected.add(publish.identifier(value))
     if _exists(folder / "draft.json"):
-        require(set(draft) == {"base", "project", "utc", "undo"}, BROKEN)
+        modern = draft.get("schema") == 4
+        required_keys = {"base", "project", "utc", "undo"} | ({"schema", "focus"} if modern else set())
+        require(set(draft) == required_keys, BROKEN)
         _when(draft["utc"])
         _document(folder, draft["project"])
-        if draft["undo"] is not None:
+        if modern:
+            require(
+                draft["project"]["schema"] == 4
+                and draft["focus"] in draft["project"]["rule_sets"]
+                and isinstance(draft["undo"], dict),
+                BROKEN,
+            )
+            for frame in draft["undo"].values():
+                for field, key, value, expected in frame["edits"]:
+                    if field == "location" and value:
+                        _separate(folder, value)
+        elif draft["undo"] is not None:
             _document(folder, draft["undo"])
         if draft["base"] is not None:
             protected.add(publish.identifier(draft["base"]))
@@ -307,7 +318,7 @@ def _inventory(folder, keep):
             _incomplete(version)
         _, project, info = publish.revision(folder, version)
         _document(folder, project)
-        require(info == manifest and info["rules"] == digest(policy.export_rules(project))[:12], BROKEN)
+        require(info == manifest and info["rules"] == books.fingerprint(project), BROKEN)
         dates[version] = _when(info["utc"])
         versions_meta[version] = (info["files"], project["location"]["data"])
         known_hashes.update(info["files"].values())

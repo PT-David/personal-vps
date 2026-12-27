@@ -198,7 +198,7 @@ def target_positions(p, inbounds):
     return positions
 
 
-def put_mode(p, name, selected, mid=None):
+def put_mode(p, name, selected, mid=None, *, rule_set=None):
     name = name.strip()
     require(0 < len(name) <= 64 and not any(c in name for c in "\r\n\t"), "请输入简短组合名称")
     require(
@@ -210,7 +210,13 @@ def put_mode(p, name, selected, mid=None):
         require(p["nodes"].get(node, {}).get("exit") == tag, "节点缺失或出口分组错误")
     mid = mid or uuid.uuid4().hex
     require(re.fullmatch("[0-9a-f]{32}", mid), "组合 ID 无效")
+    if rule_set is None:
+        rule_set = p["modes"].get(mid, {}).get("rule_set")
+    if p["schema"] == 4:
+        require(rule_set in p["rule_sets"], "请为组合选择明确的规则集")
     p["modes"][mid] = dict(name=name, selected=dict(selected))
+    if rule_set is not None:
+        p["modes"][mid]["rule_set"] = rule_set
     return mid
 
 

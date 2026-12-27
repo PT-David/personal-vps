@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import books
 import nodes
 import policy
 import sources
@@ -299,15 +300,19 @@ def generate(p):
     app = sources.app_settings(root)
     base, guards, hosts = baseline(root, app)
     raw = sources.extras(root)
-    rules = policy.validate(p, {i["tag"] for i in base["inbounds"]} | {"dns-module"})
+    if p["schema"] == 4:
+        books.check(p)
+    inbounds = {i["tag"] for i in base["inbounds"]} | {"dns-module"}
     originals = nodes.resolve(p, {i for mode in p["modes"].values() for i in mode["selected"].values()})
     outputs = {}
     for mid, item in p["modes"].items():
-        policy.put_mode(deepcopy(p), item["name"], item["selected"], mid)
+        selected = books.for_mode(p, mid)
+        policy.put_mode(deepcopy(selected), item["name"], item["selected"], mid)
+        rules = policy.validate(selected, inbounds)
         cfg = deepcopy(base)
         exits = {g: dict(deepcopy(originals[nid]), tag=g) for g, nid in item["selected"].items()}
         dns, local_tags, fake = dns_for(
-            p, app, hosts, [x["settings"]["address"] for x in exits.values()], raw
+            selected, app, hosts, [x["settings"]["address"] for x in exits.values()], raw
         )
         cfg["dns"] = dns
         if fake:
@@ -319,12 +324,14 @@ def generate(p):
             exits["dns"] = dict(protocol="dns", tag="dns")
         for tag in (*policy.EXITS, "direct"):
             network(exits[tag], app, raw)
-        cfg["outbounds"] = [exits.pop(p["default"]), *exits.values()]
+        cfg["outbounds"] = [exits.pop(selected["default"]), *exits.values()]
         controls = []
         if local_tags:
             controls.append(dict(type="field", inboundTag=local_tags, outboundTag="direct"))
         if dns.get("tag") == "dns-module":
             controls.append(dict(type="field", inboundTag=["dns-module"], outboundTag="LC"))
-        cfg["routing"] = dict(domainStrategy=p["domainStrategy"], rules=deepcopy(guards + rules + controls))
+        cfg["routing"] = dict(
+            domainStrategy=selected["domainStrategy"], rules=deepcopy(guards + rules + controls)
+        )
         outputs[mid] = cfg
     return outputs

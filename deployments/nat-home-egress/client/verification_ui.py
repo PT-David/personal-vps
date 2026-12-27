@@ -6,6 +6,7 @@ import re
 import tkinter as tk
 from tkinter import ttk
 
+import books
 import editor
 import policy
 import publish
@@ -289,7 +290,9 @@ class Panel(Dialog):
             self.rules.set("两条检测规则已就绪，无需再添加。")
             self.rule_btn.configure(text="规则已就绪")
         else:
-            checks = editor.probe_checks(self.app.p, info["rule_positions"])
+            checks = editor.probe_checks(
+                books.for_mode(self.app.draft.saved, info["mid"]), info["rule_positions"]
+            )
             labels = []
             for tag, check in checks.items():
                 row = f"第 {check['number']} 条" if check["number"] else ""
@@ -382,10 +385,12 @@ class Panel(Dialog):
             return
         app.draft._check()
         require(info["version"] == app.draft.base and not app.draft.dirty, "配置已变化，请重新核对加载")
-        checks = editor.probe_checks(app.p, info["rule_positions"])
-        draft, selected = editor.probe_draft(app.p, checks, info["rule_inbounds"])
+        sid = app.draft.saved["modes"][info["mid"]]["rule_set"]
+        selected_view = books.view(app.draft.project, sid)
+        checks = editor.probe_checks(selected_view, info["rule_positions"])
+        draft, selected = editor.probe_draft(selected_view, checks, info["rule_inbounds"])
         numbers = sorted({n for check in checks.values() for n in check["matches"]})
-        original = [app.p["rule_ids"][n - 1] for n in numbers]
+        original = [selected_view["rule_ids"][n - 1] for n in numbers]
         preview = Dialog(self, "修复检测规则", "repair_rules", 690)
         text(
             preview.body,
@@ -405,7 +410,7 @@ class Panel(Dialog):
         ttk.Separator(preview.body).pack(fill="x", pady=8)
         text(
             preview.body,
-            "各智能组合共用分流规则。更新后，这两个域名将优先于已有的直连和阻断规则。请确认符合你的预期。",
+            f"仅修改「{app.draft.labels()[sid]}」，共 {len(books.refs(app.draft.project, sid))} 个组合引用。两个域名将优先于已有直连和阻断规则。",
             "Warning",
             wraplength=640,
         )
@@ -420,13 +425,13 @@ class Panel(Dialog):
             preview.destroy()
             self.destroy()
             app.tabs.select(2)
-            app.book.mid = info["mid"]
-            app.book.clear_filter()
+            app.book.choose(sid, info["mid"])
             app.book.refresh(ids)
             if ids:
                 app.book.tree.see(ids[0])
 
         def apply():
+            app.draft.select(sid)
             app.commit(
                 draft,
                 "检测规则已写入草稿，可撤销。核对后点「保存并更新」，再到 v2rayN 重启服务，重新建立对照。",
@@ -526,6 +531,7 @@ class Panel(Dialog):
                     )
                     state["outcome"] = "通过" if ok else "不一致"
                     state["comparedUTC"] = publish.now()
+                    app.recheck.discard(mid)
                     app.tests[mid] = "符合预期" if ok else "不一致"
                 elif state["outcome"] == "未完成":
                     state.update(summary="已重新核对本机状态。", detail="", outcome="未比较")
