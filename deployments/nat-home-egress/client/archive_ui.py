@@ -148,6 +148,8 @@ class HistoryDialog(Dialog):
             self.limit.trace_remove("write", self.trace)
             self.trace = None
         super().destroy()
+        # Release Tcl variables on this UI callback, even if widgets keep the dialog in a cycle.
+        self.limit = self.summary = self.detail = None
 
     def invalidate(self, *_):
         self.plan = None

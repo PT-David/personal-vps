@@ -3,6 +3,7 @@
 import os
 import unittest
 import uuid
+import weakref
 from copy import deepcopy
 from unittest.mock import patch
 
@@ -267,8 +268,10 @@ class History(unittest.TestCase):
         self.assertEqual(display["versions"], 3)
         self.assertNotIn("token", display)
         self.assertRaises(Refused, history.cleanup, self.folder, display, True)
+        controls = [weakref.ref(v) for v in (win.limit, win.summary, win.detail)]
         win.auto_btn.invoke()
         idle()
+        self.assertTrue(all(f() is None for f in controls), "closed history retained Tk variables")
         self.assertTrue(history.preferences(self.folder)["enabled"])
         self.assertEqual(len(list(self.versions.iterdir())), 3)
         self.assertFalse(root.grab_current())

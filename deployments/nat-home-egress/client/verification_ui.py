@@ -155,6 +155,10 @@ class Panel(Dialog):
             self.after_cancel(self.timer)
             self.timer = None
         super().destroy()
+        # Results live on app.validation. Closed widgets must not leave Tk finalizers to a worker.
+        self.values.clear()
+        self.selection = self.activity = self.loading = self.rules = None
+        self.baseline = self.summary = self.detail = self.tun = None
 
     def changed(self):
         if self.app.busy:

@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 import unittest
+import weakref
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
@@ -185,8 +186,11 @@ class Validation(unittest.TestCase):
         self.assertIn("两个出口均符合各自预期", app.log.get("1.0", "end"))
         self.assertIn("两个出口均符合各自预期", win.summary.get())
         self.assertTrue(win.rule_btn.instate(["disabled"]))
+        controls = [weakref.ref(v) for v in vars(win).values() if isinstance(v, gui.tk.Variable)]
+        controls.extend(weakref.ref(v) for group in win.values.values() for v in group.values())
         win.destroy()
         idle()
+        self.assertTrue(all(f() is None for f in controls), "closed panel retained Tk variables")
         app.error = "private data " + str(self.folder)
         app.report = verify.diagnose(self.folder)
         app.report["generatedUTC"] = "private untrusted manifest data"

@@ -4,6 +4,7 @@ Only the echo request is replaced. The configured smart files, registry, runtime
 listener ownership, temporary reference Xray processes, and Tk interactions are real.
 """
 
+import gc
 import os
 import shutil
 import sqlite3
@@ -245,4 +246,15 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Python normally logs Tk destructor failures without making the job fail.
+    ignored = []
+
+    def record(failure):
+        ignored.append(failure.exc_type.__name__)
+        sys.__unraisablehook__(failure)
+
+    with patch.object(sys, "unraisablehook", record):
+        main()
+        gc.collect()
+    assert not ignored, "unraisable exceptions in Windows UI: " + str(ignored)
+    print("P3D4 Windows UI shutdown clean", flush=True)
