@@ -1096,7 +1096,7 @@ class App:
         verification_ui.clear(self, "已保存。请为当前组合和版本建立对照。")
         count = len(result.get("updated", []))
         self.tracked = (
-            f"已更新 {count} 个已绑定的智能节点。请在 v2rayN 手动点一次「重启服务」，再回这里「检查加载」。原普通节点不变。"
+            f"已更新 {count} 个已绑定的智能节点。若包含活动项，请在 v2rayN 手动「重启服务」，再「检查加载」。"
             if count
             else None
         )
@@ -1104,7 +1104,14 @@ class App:
         self.guide()
         self.rescan()
         self.paint_home(focus)
-        msg = self.tracked or "已生成本地文件。可先选一个智能节点导入，其余按需使用。"
+        if count:
+            msg = self.tracked
+        elif result.get("published"):
+            msg = "已保存本地版本。未勾选的副本保持原样，首次导入可在首页复制路径。"
+        else:
+            msg = "本次范围内生成内容无变化，未新增版本或写入副本。"
+        if self.draft.dirty:
+            msg += " 其他未发布的草稿仍保留。"
         if cleanup and (cleanup.get("freed") or cleanup.get("warning")):
             detail = archive_ui.result_text(cleanup)
             self.archive.status.set(detail)
@@ -1192,7 +1199,7 @@ class App:
         enable(self.release, item)
         enable(self.restore_btn, item and item.get("backup") and clean)
         enable(self.which, self.mode_choices)
-        enable(self.rollback_btn, publish.state(self.folder)["previous"] and not self.draft.dirty)
+        enable(self.rollback_btn, publish.state(self.folder)["previous"] and clean and not self.draft.warning)
         enable(self.revert, self.draft.dirty or self.draft.warning)
         enable(self.recover, (self.folder / "pending.json").exists())
         enable(self.recover_draft, self.draft.warning)
@@ -1230,7 +1237,7 @@ class App:
         confirm(
             self.root,
             "放弃尚未生成的编辑",
-            "退回上次本地生成版。首次生成前会清空本工具的初始化草稿，原节点和原规则不变。",
+            "将放弃所有规则集、组合与共享节点的未发布编辑。只撤销当前套的一步，请取消并在分流规则页点「撤销」。",
             "确认放弃",
             lambda: self.reload("已放弃本地草稿。", True),
             True,
@@ -1267,8 +1274,8 @@ class App:
         def go():
             self.later(
                 "验证上次生成版",
-                lambda: publish.rollback(self.folder),
-                lambda _: self.reload("已回退本地版本。绑定文件未修改，需另行保存并更新。", True),
+                lambda: publish.rollback(self.folder, workspace=self.draft),
+                lambda _: self.reload("已回退本地版本。未改副本，新版独有的绑定随原版本保留。"),
             )
 
         confirm(
@@ -1309,8 +1316,7 @@ class App:
             self.scanned = {}
             self.loaded = {}
             self.settings_state()
-            if not self.draft.dirty:
-                self.rescan()
+            self.rescan()
             self.notice("已解除绑定，保留 v2rayN 已导入文件和普通节点。")
 
         confirm(

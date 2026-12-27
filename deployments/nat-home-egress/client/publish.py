@@ -166,7 +166,8 @@ def _stage(p, folder, preview, expected=None):
         same = previous.get("project") == digest(p)
         if p["schema"] == 4 and previous and prior["schema"] == 3:
             same = books.upgrade(prior, folder) == p
-        if preview or (not diff["changed"] and not diff["removed"] and same):
+        diff["creates_version"] = bool(diff["changed"] or diff["removed"] or not same)
+        if preview or not diff["creates_version"]:
             return diff
         if p["schema"] == 4:
             migration.preserve(folder)
@@ -186,9 +187,16 @@ def _stage(p, folder, preview, expected=None):
             shutil.rmtree(temp)
 
 
-def rollback(folder=DEFAULT):
+def rollback(folder=DEFAULT, *, workspace=None):
     with transaction(folder):
         available(folder)
+        drafts = None
+        if workspace is not None:
+            workspace._check()
+            require(not workspace.dirty and not workspace.warning, "请先核对并处理草稿，再回退本地版本")
+            if workspace.token:
+                migration.preserve(folder)
+                drafts = (file_json(folder / "draft.json"), None)
         s = state(folder)
         root, project, manifest = revision(folder, s["previous"])
         sources.check_version(project["location"])
@@ -198,7 +206,9 @@ def rollback(folder=DEFAULT):
         )
         for mid in manifest["files"]:
             syntax(project["location"], root / "import" / (mid + ".json"))
-        atomic(folder / "current.json", dict(active=s["previous"], previous=s["active"]))
+        # A clean undo point is cleared with the version change. A new edit after the
+        # transaction must survive the GUI refresh. Preserve bindings from both revisions.
+        _commit(folder, dict(active=s["previous"], previous=s["active"]), {}, drafts)
         return project
 
 
@@ -519,13 +529,14 @@ def update(p, folder, expected, mids, confirm=False, *, workspace=None):
             require(digest(data) == info["files"][mid], "已生成的文件在写入前发生变化")
             updates[mid] = (data, after["active"])
         drafts = None
+        pair = (None, None)
         if workspace is not None:
             pair = workspace.rebase(expected, after, p)
             if pair[0] != pair[1]:
                 migration.preserve(folder)
                 drafts = pair
         _commit(folder, after, updates, drafts)
-        if workspace is not None and pair[1] is not None:
+        if pair[1] is not None:
             diff["remaining_draft"] = digest(pair[1])
         return dict(diff, updated=list(updates))
 

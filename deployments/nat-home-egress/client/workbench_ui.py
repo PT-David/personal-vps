@@ -56,6 +56,7 @@ def edit_set(app, action):
         win.destroy()
         app.book.reset_scope()
         app.edited("已保存规则集草稿。下一步可在首页新建组合，选择这套规则与两个基础节点。")
+        app.book.clear_filter()
 
     win.present("保存到草稿", apply)
     field.focus_set()
@@ -71,6 +72,7 @@ def drop_set(app):
         d.drop_set()
         app.book.reset_scope()
         app.edited("已从草稿移除规则集，可撤销。原节点和文件保持不变。")
+        app.book.clear_filter()
 
     confirm(
         app.root,
@@ -86,7 +88,7 @@ def scope(app):
     """Do not implicitly accept other sets' unfinished edits or old pending file changes."""
     d = app.draft
     groups, shared = d.pending()
-    single = len(d.project["rule_sets"]) == 1 and len(d.saved["rule_sets"]) == 1
+    single = len(d.project["rule_sets"].keys() | d.saved["rule_sets"].keys()) == 1
     if single or (not shared and groups <= {d.sid}):
         return app.preview_scope({d.sid}, shared)
     win = Dialog(app.root, "选择本次发布范围", "scope", 860, 465)
@@ -184,7 +186,7 @@ class Review(Dialog):
             wraplength=875,
         )
         self.included = set(plan["eligible"]) - set(plan["backlog"])
-        if not plan["changed"] and not plan["rule_sets"] and not plan["node_refs"]:
+        if not plan["creates_version"]:
             self.included = set(plan["eligible"])
         self.changes = grid(
             self.body,
@@ -244,9 +246,8 @@ class Review(Dialog):
             m = self.app.draft.saved["modes"][mid]
             rows.append((mid, ("—", m["name"], "本次移除", "—", "—", "无写入", "—"), "warn"))
         sync(self.changes, rows)
-        self.accept.configure(
-            text=f"确认更新 {len(self.included)} 个智能节点" if self.included else "确认保存本地版本"
-        )
+        action = "确认保存本地版本" if plan["creates_version"] else "完成核对 · 不新增版本"
+        self.accept.configure(text=f"确认更新 {len(self.included)} 个智能节点" if self.included else action)
 
     def toggle(self, mid):
         if mid in self.plan["eligible"]:

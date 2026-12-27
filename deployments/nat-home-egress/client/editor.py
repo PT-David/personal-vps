@@ -46,6 +46,9 @@ class Draft:
         self.sid = sid
 
     def reload(self, ignore_draft=False):
+        if ignore_draft:
+            # Check the version and token the user actually saw before refreshing either one.
+            return self.discard()
         self.base = publish.state(self.folder)["active"]
         self.stacks = {}
         src = policy.project()
@@ -61,9 +64,7 @@ class Draft:
             return
         doc = file_json(self.path)
         self.token = digest(doc)
-        if ignore_draft:
-            self.discard()
-        elif doc["base"] == self.base:
+        if doc["base"] == self.base:
             self.project, self.sid, self.stacks = self._decode(doc)
         elif digest(doc["project"]) != self.info.get("project"):
             self.warning = "发现与生成版不同步的草稿。请先到设置选择恢复草稿或放弃草稿。"
@@ -214,7 +215,7 @@ class Draft:
         """Return the exact preimage and remaining drafts for the publication journal."""
         self._check()
         before = file_json(self.path) if self.token else None
-        if after["active"] == self.base and self.dirty:
+        if after["active"] == self.base:
             return before, before
         work = deepcopy(self.project)
         for sid in plan["selection"]:
