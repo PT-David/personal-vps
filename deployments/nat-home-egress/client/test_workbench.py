@@ -655,3 +655,82 @@ class Workbench(unittest.TestCase):
         self.edit(d, self.b, "other.example.org", "LC")
         self.assertIn("warning", history.after_publish(self.folder, result))
         self.assertEqual(d.token, editor.Draft(self.folder).token)
+
+    def test_migrated_rollback_and_return_keep_newer_binding_and_its_version(self):
+        self.pair()
+        records = publish.managed(self.folder)
+        files = snapshot(self.root)
+        current = publish.state(self.folder)["active"]
+        restored = publish.rollback(self.folder)
+        self.assertEqual(restored["schema"], 3)
+        self.assertNotIn(self.bv, restored["modes"])
+        self.assertEqual(publish.managed(self.folder), records)
+        history.cleanup(self.folder, history.preview(self.folder, 1), True)
+        self.assertEqual(publish.revision(self.folder, current)[1]["schema"], 4)
+        publish.rollback(self.folder)
+        self.assertEqual(current, publish.state(self.folder)["active"])
+        self.assertEqual(publish.managed(self.folder), records)
+        self.assertTrue(all(m["status"] == "bound" for m in publish.scan(self.folder).values()))
+        self.assertEqual(snapshot(self.root), files)
+
+    def test_stale_discard_and_rollback_must_not_erase_another_sets_work(self):
+        d = self.pair()
+        self.edit(d, self.a, "one.example.org", "HOME")
+        stale = editor.Draft(self.folder)
+        self.edit(d, self.b, "two.example.org", "LC")
+        before, files = snapshot(self.folder), snapshot(self.root)
+        self.assertRaises(Refused, stale.reload, ignore_draft=True)
+        self.assertRaises(Refused, publish.rollback, self.folder, workspace=stale)
+        self.assertRaises(Refused, publish.rollback, self.folder, workspace=d)
+        self.assertEqual(before, snapshot(self.folder))
+        self.assertEqual(files, snapshot(self.root))
+
+    def test_same_output_in_new_project_version_requires_new_reference(self):
+        d = self.pair()
+        with patch.object(verify, "reference", side_effect=["LC sample", "HOME sample"]):
+            ref = verify.establish(self.folder, self.bv)
+        old, _, info = publish.current(self.folder)
+        verify.check_baseline(ref, self.bv, old, info)
+        with patch.object(verify, "query", side_effect=AssertionError("must fail before network")) as query:
+            self.assertRaisesRegex(Refused, "其他组合", verify.compare, self.folder, self.av, ref)
+            self.edit(d, self.a, "news.example.org", "HOME")
+            d.publish(d.plan(), [self.av, self.ah], True)
+            self.assertEqual(ref.config, publish.current(self.folder)[2]["files"][self.bv])
+            self.assertRaisesRegex(Refused, "版本已改变", verify.compare, self.folder, self.bv, ref)
+            query.assert_not_called()
+
+    def test_unchanged_target_can_be_checked_while_another_set_is_pending(self):
+        d = self.pair()
+        self.edit(d, self.a, "news.example.org", "HOME")
+        self.activate(self.bv)
+        root, app, idle = self.open_gui()
+        app.pick.set(app.p["modes"][self.bv]["name"])
+        app.change_target()
+        self.assertNotIn("disabled", app.advanced_test.state())
+        before = snapshot(self.folder)
+        with patch("verify_windows.listener", return_value=self.listener()):
+            app.network()
+            idle()
+            win = root.grab_current()
+            self.assertEqual(tuple(win.picker["values"]), (app.pick.get(),))
+            self.assertEqual(app.validation["code"], "ready")
+            self.assertEqual(before, snapshot(self.folder))
+
+    def test_replaced_only_set_still_requires_explicit_removal_selection(self):
+        import workbench_ui
+
+        d = self.fresh()
+        b = d.add_set("替代", copy=True)
+        p = deepcopy(d.p)
+        for m in p["modes"].values():
+            m["rule_set"] = b
+        d.change(p)
+        d.select(self.a)
+        d.drop_set()
+        self.assertEqual(d.pending(), ({self.a, b}, False))
+        root, app, idle = self.open_gui()
+        workbench_ui.scope(app)
+        idle()
+        self.assertEqual(root.grab_current().winfo_name(), "scope")
+        self.assertEqual(set(d.candidate({b}, False)["rule_sets"]), {self.a, b})
+        self.assertEqual(set(d.candidate({self.a, b}, False)["rule_sets"]), {b})

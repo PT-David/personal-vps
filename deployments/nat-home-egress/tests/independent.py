@@ -23,7 +23,7 @@ LEGACY = "38733795aaec5f3105a9846922fc56d1" + "0ac4ae742a004e181a2867c9a0a36ed5"
 AV, AH, BV = "智能｜日常｜VLESS", "智能｜日常｜HY2 跳跃", "智能｜社交｜VLESS"
 
 
-def legacy(root, folder):
+def legacy(root, folder, action):
     """Build an actual schema 3 fixture in a different interpreter using the reviewed ZIP."""
     archive = BASE / "P3D4-Windows.zip"
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == LEGACY
@@ -37,6 +37,19 @@ def legacy(root, folder):
         import sources
 
         assert Path(publish.__file__).parent == Path(scratch)
+        if action != "seed":
+            import editor
+
+            if action == "restore":
+                folder = folder / "original-v3"
+            prior = editor.Draft(folder)
+            assert not prior.dirty and len(prior.p["modes"]) == 2 and prior.p["schema"] == 3
+            if action == "bind":
+                matches = {mid: publish.copies(folder, mid) for mid in prior.p["modes"]}
+                assert all(len(rows) == 1 for rows in matches.values())
+                publish.enroll_many(folder, {mid: rows[0]["IndexId"] for mid, rows in matches.items()}, True)
+            assert all(item["status"] == "bound" for item in publish.scan(folder).values())
+            return
         p = policy.project()
         p.update(
             location=sources.location(root, root),
@@ -367,10 +380,17 @@ def run(root, files, pid):
     }
     imported = protected(root)
     same_settings(settings, imported, "first native import", native=bool(pid))
-    publish.enroll_many(folder, mapping, True)
+    args[-3] = "bind"
+    subprocess.run(args, check=True, timeout=40)
     original = publish.managed(folder)
+    assert {mid: item["id"] for mid, item in original.items()} == mapping
     copies = [publish.bound_file(folder, k).read_bytes() for k in (av, ah)]
     a, b = edit_sets(folder, evidence)
+    args[-3] = "restore"
+    saved = old_files(folder)
+    subprocess.run(args, check=True, timeout=40)
+    assert old_files(folder) == saved
+    print("stage1 original-v3 read by previous ZIP with both bindings intact", flush=True)
     assert publish.managed(folder) == original
     assert copies == [publish.bound_file(folder, k).read_bytes() for k in (av, ah)]
     bv = mode(folder, BV)
@@ -434,11 +454,12 @@ def run(root, files, pid):
 
 
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == "seed":
+    if len(sys.argv) == 4 and sys.argv[1] in ("seed", "bind", "restore"):
         root, folder = map(Path, sys.argv[2:])
-        assert folder.parent == root.parent and not folder.exists() and root.name == "v2rayN 测试"
+        assert folder.parent == root.parent and folder.name == "独立规则集" and root.name == "v2rayN 测试"
+        assert (sys.argv[1] == "seed") == (not folder.exists())
         assert root.resolve().is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
-        legacy(root, folder)
+        legacy(root, folder, sys.argv[1])
     elif os.name == "nt":
         assert os.environ["GITHUB_ACTIONS"] == "true"
         tmp = Path(os.environ["RUNNER_TEMP"]).resolve()

@@ -625,7 +625,6 @@ class Driver:
 
     def links(self, root, links):
         import nodes
-        import publish
         import sources
 
         app = self.app
@@ -692,7 +691,8 @@ class Driver:
                     )
                     assert item["kind"] == {1: "VLESS", 3: "HY2", 5: "HY2-hop"}[i]
                     if action == "replace":
-                        check = publish.plan(app.p, self.folder)
+                        check = app.draft.plan(shared=True)
+                        assert key in check["node_refs"]
                         assert not check["changed"] and check["eligible"] == []
                     self.click("undo")
                     assert app.p == original
