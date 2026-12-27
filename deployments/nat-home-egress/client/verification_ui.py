@@ -38,6 +38,8 @@ def statuses(label):
 
 
 def clear(app, message=""):
+    if getattr(app, "validation", None):
+        app.log_text(message)
     app.reference = None
     app.tests = {}
     app.validation = {}
@@ -48,7 +50,6 @@ def invalidate(app, message):
     if not app.validation and not app.reference:
         return
     clear(app, message)
-    app.log_text(message)
     app.paint_home()
 
 
@@ -98,7 +99,7 @@ class Panel(Dialog):
         app.draft._check()
         require(not app.draft.dirty and app.draft.base, "请先保存生成，再进行出口验证")
         expire(app)
-        super().__init__(app.root, "双出口验证", "network", 870, 552)
+        super().__init__(app.root, "双出口验证", "network", 870, 580)
         self.timer = None
         self.state_info = None
         self.selection = tk.StringVar(value=app.pick.get())
@@ -112,6 +113,7 @@ class Panel(Dialog):
             group: {tag: tk.StringVar(value="待检查") for tag in policy.EXITS}
             for group in ("sample", "comparison")
         }
+        self.ips = {group: {tag: tk.StringVar() for tag in policy.EXITS} for group in self.values}
         row = line(self.body)
         text(row, "目标组合", "Strong", "left")
         self.picker = combo(row, self.selection, list(app.mode_choices), 21, "target_mode", self.changed)
@@ -126,19 +128,37 @@ class Panel(Dialog):
         ttk.Separator(self.body).pack(fill="x", pady=5)
         text(self.body, self.baseline, "Accent", wraplength=804)
         head = line(self.body, style="Bar", pad=(10, 6), space=1)
-        for label in ("出口与回显站", "① 独立对照", "② 当前组合比较"):
-            text(head, label, "Bar", "left", "x", width=24)
+        head.columnconfigure((0, 1, 2), weight=1, uniform="exit")
+        for i, label in enumerate(("出口与回显站", "① 独立对照 IP", "② 当前组合实测 IP")):
+            ttk.Label(head, text=label, style="Bar.TLabel").grid(row=0, column=i, sticky="w")
+        ttk.Style(self).configure("IP.TEntry", padding=(4, 1))
         for tag, domain in policy.TARGETS.items():
-            row = line(self.body, pad=(10, 2), space=2)
-            text(row, TAGS[tag] + "  ·  " + domain, "Body", "left", "x", width=24)
-            for field in self.values:
-                text(row, self.values[field][tag], "Strong", "left", "x", width=24)
+            row = line(self.body, pad=(10, 1), space=2)
+            row.columnconfigure((0, 1, 2), weight=1, uniform="exit")
+            ttk.Label(row, text=TAGS[tag] + "  ·  " + domain, style="Body.TLabel").grid(
+                row=0, column=0, sticky="w"
+            )
+            for i, field in enumerate(self.values, 1):
+                cell = ttk.Frame(row)
+                cell.grid(row=0, column=i, sticky="ew")
+                ip = ttk.Entry(
+                    cell,
+                    textvariable=self.ips[field][tag],
+                    width=16,
+                    state="readonly",
+                    style="IP.TEntry",
+                    font="TkTextFont",
+                    exportselection=False,
+                )
+                ip.pack(side="left", padx=(0, 8))
+                ip.bind("<ButtonRelease-1>", lambda e: e.widget.selection_range(0, tk.END))
+                text(cell, self.values[field][tag], "Strong", "left")
         ttk.Separator(self.body).pack(fill="x", pady=6)
         self.result = text(self.body, self.summary, "Accent", wraplength=802)
         text(self.body, self.detail, "Body", wraplength=802)
         text(
             self.body,
-            "只有点击联网按钮才访问上面两站。只比较本次公网 IPv4，不切换节点、不改防护。",
+            "仅点击联网按钮时访问这两站。点选 IP 后按 Ctrl+C 可复制。脱敏结果不含 IP，分享截图前请遮挡。",
             "Muted",
             wraplength=803,
         )
@@ -157,6 +177,7 @@ class Panel(Dialog):
         super().destroy()
         # Results live on app.validation. Closed widgets must not leave Tk finalizers to a worker.
         self.values.clear()
+        self.ips.clear()
         self.selection = self.activity = self.loading = self.rules = None
         self.baseline = self.summary = self.detail = self.tun = None
 
@@ -182,6 +203,7 @@ class Panel(Dialog):
                 version=app.draft.base,
                 sample=statuses("待建立"),
                 comparison=statuses("未请求"),
+                measured={},
                 code="unknown",
                 outcome="未比较",
                 summary=app.validation_note or IDLE,
@@ -223,6 +245,8 @@ class Panel(Dialog):
         else:
             self.rules.set("已有检测域名。请核对出口并将两条无限制的检测规则置顶。")
             self.rule_btn.configure(text="查看已有规则")
+        if info["code"] != "ready" or not info["rules_ok"]:
+            state["measured"].clear()
         if info["code"] == "config" and self.app.reference:
             self.app.reference = None
             self.app.tests = {}
@@ -274,9 +298,12 @@ class Panel(Dialog):
 
     def show_stages(self):
         state = self.model()
+        ref = self.app.reference
         for key, results in self.values.items():
+            addresses = (ref.values if key == "sample" else state["measured"]) if ref else {}
             for tag, var in results.items():
                 var.set(state[key][tag])
+                self.ips[key][tag].set(str(addresses.get(tag, "")))
 
     def render(self):
         app = self.app
@@ -295,7 +322,13 @@ class Panel(Dialog):
             self.loading.get(),
             self.baseline.get().split("  ·  剩余")[0],
         ]
-        lines.extend(f"{TAGS[t]}　{state['sample'][t]}　·　{state['comparison'][t]}" for t in policy.EXITS)
+        for tag in policy.EXITS:
+            parts = [TAGS[tag]]
+            for key, label in (("sample", "对照"), ("comparison", "实测")):
+                ip = self.ips[key][tag].get()
+                status = state[key][tag]
+                parts.append(f"{label} {ip}（{status}）" if ip else status)
+            lines.append("　·　".join(parts))
         lines.append(self.detail.get())
         app.log_text("\n".join(filter(None, lines)))
         app.notice(self.summary.get())
@@ -347,7 +380,8 @@ class Panel(Dialog):
         mid = state["mid"]
         ref = app.reference
         if stage != "inspect":
-            state.update(comparison=statuses("未请求"), outcome="未比较", detail="")
+            state.update(comparison=statuses("未请求"), measured={}, outcome="未比较", detail="")
+            app.log_text("正在重新验证出口…")
             app.tests = {}
         if stage == "establish":
             app.reference = None
@@ -369,6 +403,9 @@ class Panel(Dialog):
         def progress(tag, message):
             updates.put(("sample" if stage == "establish" else "comparison", tag, message))
 
+        def on_ip(tag, ip):
+            updates.put(("measured", tag, ip))
+
         def work():
             app.draft._check()
             local = verify.inspect_mode(app.folder, mid)
@@ -379,7 +416,7 @@ class Panel(Dialog):
             if stage == "compare":
                 require(local["code"] == "ready", local["detail"])
                 require(local["rules_ok"], "请先核对检测规则，未发送比较请求")
-                return verify.compare(app.folder, mid, ref, progress)
+                return verify.compare(app.folder, mid, ref, progress, on_ip=on_ip)
 
         job = app.pool.submit(work)
 
@@ -389,6 +426,9 @@ class Panel(Dialog):
                 key, tag, value = updates.get()
                 if key == "local":
                     self.display_local(value)
+                elif key == "measured":
+                    state["measured"][tag] = value
+                    self.ips["comparison"][tag].set(str(value))
                 else:
                     state[key][tag] = value
                     self.values[key][tag].set(value)
@@ -442,6 +482,8 @@ class Panel(Dialog):
                 ):
                     app.reference = None
                     state["sample"] = statuses("已失效")
+                if not app.reference or stage == "inspect" or isinstance(exc, verify.Gate):
+                    state["measured"].clear()
             self.render()
 
         self.after(70, finish)

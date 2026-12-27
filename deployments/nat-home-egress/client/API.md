@@ -1,4 +1,4 @@
-# P3D.4 本机接口
+# P3D.4.1 本机接口
 
 Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服务、遥测、密钥上传或后台切换。默认存储根目录由 `common.DEFAULT` 指定。只向错误提示或日志传递 `common.reason(exc)` 和 `verify_windows.diagnose` 的结果，不记录异常原文、路径、子进程输出、项目对象或网络响应。本机界面可显示当前安装位置和用户选中的节点别名。
 
@@ -10,7 +10,7 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 | compose | `generate(project)` 返回组合 ID 到完整私有配置的映射。重新读取所用源节点和全局入站，不使用当前普通节点的网页路由或其他代理出站。未匹配流量使用第一个出站。无自动回退。 |
 | publish | `save(project,folder,preview=True)` 只做准备与语法检查。关闭预览后原子发布，返回 changed、removed、rules、published。`current(folder)` 返回版本目录、项目和清单。清单摘要仅用于本地完整性和变化检查。`rollback(folder)` 检查后切回上版。 |
 | publish | `copies(folder,mid)` 查找完全匹配的自定义文件。`enroll(folder,mid,index_id,confirm=True)` 登记单个副本。`apply(folder,mid,confirm=True,restore=False)` 仅替换已确认且未漂移的 GUID 副本，返回是否实际替换。restore 使用该副本前一备份。不能直接写运行文件或 GUI 数据库。 |
-| verify_windows | `diagnose(folder,loc)` 返回 schema、steps、modes、generatedUTC、network，部分项目在未生成时省略。modes 逐项包含序号、匹配副本数、绑定状态、加载证据和出口状态。`inspect_mode(folder,mid)` 在本机核对活动类型、绑定 ID、文件、运行记录和规则，含本地别名，不能直接导出。`establish(folder,mid,progress=None)` 只返回内存中的 Baseline，含时间、两个出口、组合 ID、版本 ID、项目摘要和配置摘要。`compare(folder,mid,baseline,progress=None)` 返回按出口分类的结果。 |
+| verify_windows | `diagnose(folder,loc)` 返回 schema、steps、modes、generatedUTC、network，部分项目在未生成时省略。modes 逐项包含序号、匹配副本数、绑定状态、加载证据和出口状态。`inspect_mode(folder,mid)` 在本机核对活动类型、绑定 ID、文件、运行记录和规则，含本地别名，不能直接导出。`establish(folder,mid,progress=None)` 只返回内存中的 Baseline，含时间、两个出口、组合 ID、版本 ID、项目摘要和配置摘要。`compare(folder,mid,baseline,progress=None,*,on_ip=None)` 返回按出口分类的结果。 |
 | history | `summary(folder)` 只读统计。`preview(folder,keep=None)` 在锁内生成含核对标记的预览。`cleanup(folder,plan,confirm=True)` 只处理这次确认的范围，返回 versions、backups、freed 实际移除数和字节数。`configure(folder,plan,enabled,confirm=True)` 仅保存确认的保留设置。`disable(folder)` 关闭自动清理。 |
 
 ## 存档和对照的边界
@@ -18,7 +18,7 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 - 旧项目没有 retention.json，等同于未授权自动清理，建议保留数为 10，接受 1 至 9999。只有发布有变化、提交成功且 `draft.after_publish()` 完成后，界面才调用 `history.after_publish(folder,result)`。清理失败只报告警告。手动清理复核整份预览，不能只传一个数量。
 - 根据完整版本通过校验的 UTC 生成时间排序，旧格式的同秒边界全部保留。额外保留 current 的两项、managed 每项的 version 和 old_version、草稿 base 指向的完整版本及在用备份。清理只识别本工具版本目录和命名匹配、内容摘要可在完整版本核实的冗余备份。未知项跳过，遇到未完成的更新、缺失引用、异常路径、共享文件或损坏的版本时停止。占用按核实过的文件长度求和，未计目录开销和未识别文件。
 - 只读诊断和打开验证窗口不请求公网。只有用户主动建立对照或比较时联网。建立对照用两个独立的临时 Xray，允许普通节点活动。比较前检查对照属于同一组合和同一生成版、未超过 30 分钟且两个出口可区分。再检查规则优先级、当前自定义配置 ID、文件内容和主监听进程。每次请求前后核对运行状态。切换组合、修改项目、重新发布或过期后需重建。
-- `progress(tag,message)` 只传出口代号和阶段。只有 `verification_ui.redacted(app)` 的分类结果可复制。它不含别名、节点 ID、原始异常、地址、对照值或路径。关闭程序后内存中的对照及比较记录失效。
+- `progress(tag,message)` 只传出口代号和阶段。可选的 `on_ip(tag,ip)` 仅在每项比较通过运行状态复核后向本机界面传递本次实测 IPv4，和对照值分别显示。用户可以点选单个地址复制。地址不写入项目、日志或 `verification_ui.redacted(app)` 的脱敏结果。关闭程序后内存中的对照及比较记录失效。
 
 ## 草稿与更新顺序
 

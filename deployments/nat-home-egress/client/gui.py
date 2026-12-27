@@ -1,4 +1,4 @@
-"""P3D.4 Windows shell. Read-only setup, private drafts and explicit publication."""
+"""P3D.4.1 Windows shell. Read-only setup, private drafts and explicit publication."""
 
 import gc
 import json
@@ -68,7 +68,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("双出口分流  ·  P3D.4")
+        root.title("双出口分流  ·  P3D.4.1")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -79,7 +79,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 9))
         text(header, "双出口分流", "Title", "left")
-        text(header, "P3D.4", "Hint", "left")
+        text(header, "P3D.4.1", "Hint", "left")
         self.meta = tk.StringVar()
         self.status = tk.StringVar()
         text(header, self.meta, "Status", "right")
@@ -1357,6 +1357,7 @@ class App:
                             summary="加载状态已变，请重新核对后再比较。",
                             detail="",
                             comparison=verification_ui.statuses("待重新比较"),
+                            measured={},
                         )
                 label = self.p["modes"][k]["name"]
                 code = verification_ui.REASONS.get(row.get("code"), self.loaded[k])

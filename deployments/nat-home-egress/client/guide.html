@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>双出口分流 · P3D.4 操作图解</title>
+<title>双出口分流 · P3D.4.1 操作图解</title>
 <style>
 *{box-sizing:border-box}
 html{scroll-padding-top:1rem}
@@ -42,7 +42,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <body>
 <main>
 <header id="start">
-<nav><strong>双出口分流　·　P3D.4</strong><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
+<nav><strong>双出口分流　·　P3D.4.1</strong><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
 <h1>第一次用，先试智能 VLESS</h1>
 <small>Windows　·　v2rayN 7.25.6　·　Xray 26.10.10　·　图中为隔离环境中的虚构示例</small>
 <p>让 v2rayN 保持正常运行。完整解压工具包后双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。无需管理员权限。按 <kbd>F1</kbd> 可再打开这份图解。</p>
@@ -136,8 +136,9 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <h3>② 建立对照，再比较当前组合</h3>
 <p>点「联网建立对照」，独立核对莱卡云和家宽。等两行都显示「独立取样成功」，确认对照所属组合和剩余时间。面板会留在原处。如果两条线路无法区分，请先核实原节点。</p>
 <p>点「联网比较当前组合」。当前组合通过本机主监听访问相同的两站，各自与独立对照比较。若按钮不可用，按上方提示处理后点「重新核对加载」。工具不会代你切换线路。</p>
+<p><b>逐行核对 IP。</b>左侧「独立对照 IP」来自各线路的独立取样，右侧「当前组合实测 IP」来自本次比较。点选地址后按 Ctrl+C 可以单独复制，自行核实归属。不会自动查询第三方归属网站。重新比较会先清空旧实测值，失败的出口不会显示上次地址。</p>
 <figure><img src="images/15-compared.png" alt="两个出口逐项比较，每个出口分别与自己的独立对照一致"><figcaption>每个出口分别与自己的对照相符才通过。两个独立对照必须不同。单项失败时看对应行和下方原因。</figcaption></figure>
-<figure><img src="images/16-result.png" alt="关掉验证面板后，设置页还显示本次各出口的结果"><figcaption>关闭面板后，设置页保留本次结果。切换活动节点后请再核对。需要反馈时，只用「复制脱敏结果」。</figcaption></figure>
+<figure><img src="images/16-result.png" alt="关掉验证面板后，设置页还显示本次各出口的结果"><figcaption>关闭面板后，设置页保留本次结果和两列 IP。切换活动节点后请再核对。反馈时请用「复制脱敏结果」，其中不含 IP。请遮挡截图中的地址。</figcaption></figure>
 <details><summary>对照为什么会失效？</summary>
 <p>对照仅在本次运行中保留 30 分钟。改选目标组合、生成新版本、编辑项目或关闭程序后，请为当前组合重新建立。出口比较只证明本次两站 IPv4 结果，无法证明协议实跑、端口跳跃、DNS、IPv6 或全机防漏。</p>
 <figure><img src="images/17-expired.png" alt="过期后提示重新建立对照，比较按钮已禁用"><figcaption>图中通过调整合成对照的起始时间模拟过期，没有向公网发出请求。</figcaption></figure></details>

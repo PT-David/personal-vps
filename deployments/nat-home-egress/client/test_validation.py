@@ -8,6 +8,7 @@ import weakref
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
+from ipaddress import IPv4Address
 from unittest.mock import patch
 
 import gui
@@ -34,7 +35,7 @@ class Validation(unittest.TestCase):
         ]
         self.update()
         self.other = next(k for k in self.paths if k != self.vl)
-        self.addresses = {"LC": "a", "HOME": "b"}
+        self.addresses = {"LC": IPv4Address("192.0.2.10"), "HOME": IPv4Address("198.51.100.201")}
         self.calls = []
         self.activate(self.vl)
 
@@ -180,13 +181,38 @@ class Validation(unittest.TestCase):
         idle()
         self.assertTrue(win.winfo_exists(), "Result was lost when the dialog closed")
         self.assertFalse(self.calls)
+        for tag, ip in self.addresses.items():
+            self.assertEqual(win.ips["sample"][tag].get(), str(ip))
+            self.assertEqual(win.ips["comparison"][tag].get(), "")
         win.accept.invoke()
         idle()
         self.assertTrue(win.winfo_viewable())
         self.assertIn("两个出口均符合各自预期", app.log.get("1.0", "end"))
         self.assertIn("两个出口均符合各自预期", win.summary.get())
         self.assertTrue(win.rule_btn.instate(["disabled"]))
+        for tag, ip in self.addresses.items():
+            self.assertEqual(win.ips["comparison"][tag].get(), str(ip))
+            self.assertEqual(app.log.get("1.0", "end").count(str(ip)), 2)
+        self.assertEqual(self.calls, list(policy.TARGETS.values()))
+
+        def entries(parent):
+            for child in parent.winfo_children():
+                if isinstance(child, gui.ttk.Entry):
+                    yield child
+                yield from entries(child)
+
+        field = next(e for e in entries(win) if e.get() == str(self.addresses["HOME"]))
+        self.assertTrue(field.instate(["readonly"]))
+        app.copy("unchanged")
+        field.event_generate("<ButtonPress-1>", x=8, y=5)
+        field.event_generate("<ButtonRelease-1>", x=8, y=5)
+        idle()
+        self.assertEqual(root.clipboard_get(), "unchanged")
+        field.event_generate("<<Copy>>")
+        idle()
+        self.assertEqual(root.clipboard_get(), str(self.addresses["HOME"]))
         controls = [weakref.ref(v) for v in vars(win).values() if isinstance(v, gui.tk.Variable)]
+        controls.extend(weakref.ref(v) for group in win.ips.values() for v in group.values())
         controls.extend(weakref.ref(v) for group in win.values.values() for v in group.values())
         win.destroy()
         idle()
@@ -196,6 +222,8 @@ class Validation(unittest.TestCase):
         app.report["generatedUTC"] = "private untrusted manifest data"
         app.copy_report()
         data = root.clipboard_get()
+        for ip in self.addresses.values():
+            self.assertNotIn(str(ip), data)
         self.assertNotIn("private", data)
         self.assertNotIn("VLESS", data)
         self.assertNotIn("127.0.0.1", data)
@@ -205,6 +233,20 @@ class Validation(unittest.TestCase):
         idle()
         win = root.grab_current()
         self.assertIn("两个出口均符合各自预期", win.summary.get())
+        previous = str(self.addresses["HOME"])
+        self.assertEqual(win.ips["comparison"]["HOME"].get(), previous)
+        # A different measured address must not be replaced with the expected one.
+        self.addresses["HOME"] = IPv4Address("203.0.113.123")
+        win.accept.invoke()
+        idle()
+        measured = str(self.addresses["HOME"])
+        self.assertEqual(win.ips["sample"]["HOME"].get(), previous)
+        self.assertEqual(win.ips["comparison"]["HOME"].get(), measured)
+        self.assertIn("不一致", win.values["comparison"]["HOME"].get())
+        self.assertIn(measured, app.log.get("1.0", "end"))
+        app.copy_report()
+        self.assertNotIn(previous, root.clipboard_get())
+        self.assertNotIn(measured, root.clipboard_get())
         with patch.object(verify, "identical", side_effect=Refused("节点或全局设置已变，请重新生成")):
             win.local_btn.invoke()
             idle()
@@ -213,6 +255,8 @@ class Validation(unittest.TestCase):
         self.assertTrue(win.accept.instate(["disabled"]))
         self.assertIn("重新生成", win.loading.get())
         self.assertNotIn("两个出口均符合各自预期", app.log.get("1.0", "end"))
+        self.assertFalse(any(v.get() for group in win.ips.values() for v in group.values()))
+        self.assertNotIn(measured, app.log.get("1.0", "end"))
         win.destroy()
 
     def test_same_bytes_under_different_record_are_not_proof_of_loading_bound_target(self):
@@ -262,10 +306,17 @@ class Validation(unittest.TestCase):
         self.assertTrue(win.accept.instate(["disabled"]))
         win.actions.children["baseline"].invoke()
         idle()
-        with patch.object(verify, "query", side_effect=["a", PermissionError("private failure")]):
+        win.accept.invoke()
+        idle()
+        with patch.object(
+            verify, "query", side_effect=[self.addresses["LC"], PermissionError("private failure")]
+        ):
             win.accept.invoke()
             idle()
         self.assertEqual(app.validation["comparison"], {"LC": "与对照一致", "HOME": "比较请求失败"})
+        self.assertEqual(win.ips["comparison"]["LC"].get(), str(self.addresses["LC"]))
+        self.assertEqual(win.ips["comparison"]["HOME"].get(), "")
+        self.assertEqual(app.log.get("1.0", "end").count(str(self.addresses["HOME"])), 1)
         self.assertIn("家宽", win.detail.get())
         self.assertNotIn("private failure", win.detail.get())
         self.assertIn("比较未完成", win.summary.get())

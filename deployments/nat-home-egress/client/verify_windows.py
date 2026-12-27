@@ -492,7 +492,7 @@ def establish(folder, mid, progress=None):
     return Baseline(time.monotonic(), values, mid, root.name, info["project"], info["files"][mid])
 
 
-def compare(folder, mid, baseline, progress=None):
+def compare(folder, mid, baseline, progress=None, *, on_ip=None):
     publish.available(folder)
     root, p, info = publish.current(folder)
     check_baseline(baseline, mid, root, info)
@@ -534,6 +534,9 @@ def compare(folder, mid, baseline, progress=None):
             if progress:
                 progress(tag, "复核失败，结果作废")
             raise
+        # Send only post-checked addresses to the local display. Statuses stay safe to export.
+        if on_ip:
+            on_ip(tag, ip)
         result[tag] = "与对照一致" if ip == baseline.values[tag] else "不一致，需核实"
         if progress:
             progress(tag, result[tag])

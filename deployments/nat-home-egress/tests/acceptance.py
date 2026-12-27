@@ -14,6 +14,7 @@ import uuid
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
+from ipaddress import IPv4Address
 from pathlib import Path
 from unittest.mock import patch
 
@@ -106,6 +107,8 @@ def exercise(root, folder, mids, paths, port, active, evidence):
     before = desktop.snapshot(root)
     copies = {k: p.read_bytes() for k, p in paths.items()}
     calls = []
+    # RFC 5737 documentation addresses only. The test never contacts the public echo sites.
+    echoes = {"LC": IPv4Address("192.0.2.10"), "HOME": IPv4Address("198.51.100.201")}
 
     def simulated_echo(host, which, domain, auth=""):
         assert host in ("127.0.0.1", "::1") and domain in policy.TARGETS.values()
@@ -115,7 +118,7 @@ def exercise(root, folder, mids, paths, port, active, evidence):
         else:
             assert which == port
             calls.append("current")
-        return "simulated-lc" if domain == policy.TARGETS["LC"] else "simulated-home"
+        return echoes["LC" if domain == policy.TARGETS["LC"] else "HOME"]
 
     # Every test uses a passive stand-in at the curl boundary. Never contact the echo sites.
     with patch.object(verify, "query", side_effect=simulated_echo):
@@ -150,6 +153,9 @@ def exercise(root, folder, mids, paths, port, active, evidence):
             driver.click("baseline")
             assert driver.scope() is win and app.reference and calls == ["temporary", "temporary"]
             assert win.state_info["code"] == expected
+            for tag, ip in echoes.items():
+                assert win.ips["sample"][tag].get() == str(ip)
+                assert win.ips["comparison"][tag].get() == ""
             if active != "7":
                 assert win.accept.instate(["disabled"])
                 driver.snap("13-ordinary" if active == "6" else "14-other")
@@ -171,17 +177,19 @@ def exercise(root, folder, mids, paths, port, active, evidence):
                 driver.click("ok")
                 assert driver.scope() is win and calls == ["temporary", "temporary", "current", "current"]
                 assert "两个出口均符合各自预期" in win.summary.get()
+                for tag, ip in echoes.items():
+                    assert win.ips["comparison"][tag].get() == str(ip)
                 driver.snap("15-compared")
                 driver.click("cancel")
                 assert "两个出口均符合各自预期" in app.log.get("1.0", "end")
+                assert all(app.log.get("1.0", "end").count(str(ip)) == 2 for ip in echoes.values())
                 driver.snap("16-result")
                 driver.click("redacted")
                 exported = driver.root.clipboard_get()
                 forbidden = [
                     "智能 VLESS",
                     "普通家宽跳跃",
-                    "simulated-lc",
-                    "simulated-home",
+                    *map(str, echoes.values()),
                     str(root),
                     "127.0.",
                     *mids,
@@ -190,7 +198,10 @@ def exercise(root, folder, mids, paths, port, active, evidence):
                 driver.click("test")
                 win = driver.scope()
                 assert "两个出口均符合各自预期" in win.summary.get()
+                assert all(win.ips["comparison"][tag].get() == str(ip) for tag, ip in echoes.items())
                 driver.choose("target_mode", 1)
+                assert not any(v.get() for group in win.ips.values() for v in group.values())
+                assert not any(str(ip) in app.log.get("1.0", "end") for ip in echoes.values())
                 assert not app.reference and win.accept.instate(["disabled"]) and not app.tests
                 try:
                     verify.compare(folder, mids[1], ref)
@@ -204,6 +215,12 @@ def exercise(root, folder, mids, paths, port, active, evidence):
                 app.reference = replace(app.reference, created=app.reference.created - 1802)
                 driver.wait(lambda: app.reference is None)
                 assert win.accept.instate(["disabled"]) and "30 分钟" in win.summary.get()
+                assert not any(v.get() for group in win.ips.values() for v in group.values())
+                assert not any(str(ip) in app.log.get("1.0", "end") for ip in echoes.values())
+                print(
+                    "P3D4.1 IP fields: sample and measured visible locally, redacted, cleared on change and expiry",
+                    flush=True,
+                )
                 driver.snap("17-expired")
                 assert calls.count("current") == 2
                 print(
