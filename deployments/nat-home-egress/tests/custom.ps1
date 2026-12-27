@@ -155,6 +155,9 @@ for ($n=0;$n -lt 15;$n++) {
     Start-Sleep -Milliseconds 100
 }
 if ($n -ge 15) { throw 'Copy not confirmed' }
+# The GUID may already exist at browse time. Require the browse command to finish
+# and the editor to be usable before choosing its final fields.
+$browse=Get-RequiredControl 'btnBrowse' '' $types::Button
 $core=Get-RequiredControl 'cmbCoreType' '' $types::ComboBox
 $select=[System.Windows.Automation.SelectionPattern]::Pattern
 $selected=$core.GetCurrentPattern($select).Current.GetSelection()
@@ -167,14 +170,22 @@ if ($selected.Count -ne 1 -or $selected[0].Current.Name -ne 'Xray') {
 $socks=Get-RequiredControl 'txtPreSocksPort' '' $types::Edit
 if ($socks.GetCurrentPattern($value).Current.Value -notin @('','0')) { throw 'Unexpected front proxy' }
 $alias=Get-RequiredControl 'txtRemarks' '' $types::Edit
+$alias.SetFocus()
 $alias.GetCurrentPattern($value).SetValue($Label)
 if ($alias.GetCurrentPattern($value).Current.Value -ne $Label) { throw 'Remark mismatch' }
 $save=Get-RequiredControl 'btnSave' '' $types::Button
+$save.SetFocus()
+$finalCore=$core.GetCurrentPattern($select).Current.GetSelection()
+if ($finalCore.Count -ne 1 -or $finalCore[0].Current.Name -ne 'Xray' -or
+    $alias.GetCurrentPattern($value).Current.Value -ne $Label) { throw 'Final fields mismatch' }
 $saveJob=[ModalAction]::Open($save.GetCurrentPattern($invoke))
 for ($n=0;$n -lt 45;$n++) {
     Start-Sleep -Milliseconds 120
-    if (!(Get-FixtureControl 'btnSave' '' $types::Button 1)) {
-        Write-Host 'probe import: saved with v2rayN 7.25.6'
+    if ($saveJob.IsFaulted) { throw 'Save command failed' }
+    # A disabled Save during EditCustomServer is not evidence of a closed dialog.
+    if ($saveJob.IsCompleted -and (Get-FixtureControl '' 'Configuration' $types::MenuItem 1) -and
+        !(Get-FixtureControl 'btnSave' '' $types::Button 1)) {
+        Write-Host 'probe import: editor closed, checking committed copy'
         exit 0
     }
 }

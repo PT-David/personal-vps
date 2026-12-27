@@ -363,10 +363,19 @@ class Driver:
                     job = pool.submit(importer, src, label)
                     self.wait(job.done)
                     job.result()
+
+                # The official app first copies under a temporary alias and later saves
+                # the final metadata asynchronously. Wait for the real UI's own refresh.
+                def recognized():
+                    matches = app.scanned.get(mid, {}).get("matches", [])
+                    return len(matches) == 1 and matches[0]["Remarks"] == label
+
+                self.wait(recognized)
                 copies = publish.copies(self.folder, mid)
                 assert len(copies) == 1 and copies[0]["Remarks"] == label
                 path = app.data() / "guiConfigs" / copies[0]["Address"]
                 assert path.read_bytes() == src.read_bytes()
+                print("UI verified committed GUID copy, core, alias and bytes", j + 1, flush=True)
                 self.root.lift()
                 self.root.focus_force()
                 self.wait()
