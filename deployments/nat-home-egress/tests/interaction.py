@@ -4,14 +4,13 @@ import base64
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import closing
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+import desktop
 import official
 
 
@@ -20,17 +19,8 @@ def prepare(tmp):
     assert original.is_relative_to(tmp) and not (original / "guiConfigs/guiNDB.db").exists()
     root = Path(tempfile.mkdtemp(dir=tmp)) / "v2rayN 测试"
     shutil.copytree(original, root, ignore=shutil.ignore_patterns("guiConfigs", "binConfigs"))
-    port, target = official.fixtures(root, 0, "1", official.whitelist())
-    # These changes are fixture creation, before the app first opens its test database.
-    with closing(sqlite3.connect(root / "guiConfigs/guiNDB.db")) as db:
-        for i in range(1, 7):
-            note = "莱卡云" if i % 2 else "家宽"
-            db.execute(
-                "UPDATE ProfileItem SET Remarks=? WHERE IndexId=?", (f"Fixture{i} {note} +%23 #测试", str(i))
-            )
-        db.execute("UPDATE ProfileItem SET Password=Password||? WHERE ConfigType=7", ("+/&:%3A?#@=",))
-        db.commit()
-    return root, port, target
+    port, files = desktop.prepare_synthetic(root)
+    return root, port, files
 
 
 def copy_links(tmp, app_id):
@@ -102,11 +92,12 @@ def main():
     assert os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
     tmp = Path(os.environ["RUNNER_TEMP"]).resolve()
     sys.path.insert(0, str(tmp / "中文 双出口 P3D"))
-    root, port, _ = prepare(tmp)
+    root, port, files = prepare(tmp)
 
     def run(live, pid):
         links = copy_links(tmp, pid)
         assert len(links) == 3
+        desktop.drive(root, files, links, tmp / "evidence")
 
     official.run(root, port, run)
 

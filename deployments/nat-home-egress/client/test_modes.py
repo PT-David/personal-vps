@@ -433,38 +433,30 @@ class Cases(unittest.TestCase):
 
     def test_ui_edit_copy_delete(self):
         root = gui.tk.Tk()
-        self.addCleanup(root.destroy)
-        window = gui.App(root, self.folder)
-        window.p = self.p
-        window.draw(True, self.vl)
-        with (
-            patch("gui.ask", return_value=True),
-            patch("gui.choose", return_value=[True]),
-            patch("gui.messagebox.askyesnocancel", return_value=True),
-        ):
-            window.preview(self.rows, "IPOnDemand")
-            self.assertEqual(window.p["domainStrategy"], "IPOnDemand")
-            window.targets()
-            window.targets()
-            self.assertEqual(len(window.p["rules"]), 5)
-            window.rules.selection_set("2")
-            window.change("top")
-            self.assertEqual(window.p["rules"][0]["outboundTag"], "block")
-            window.change("toggle")
-            self.assertFalse(window.p["rules"][0]["enabled"])
-            window.change("delete")
-            self.assertEqual(len(window.p["rules"]), 4)
-            window.query.set("example")
-            self.assertEqual(len(window.rules.get_children()), 1)
-            window.modes.selection_set(self.vl)
-            with patch(
-                "gui.edit_dialog", side_effect=lambda root, title, fields: {k: v for k, l, v, t in fields}
-            ):
-                window.mode("copy")
-            self.assertEqual(len(window.p["modes"]), 2)
-            window.remove_mode()
-            self.assertEqual(len(window.p["modes"]), 1)
-            root.update()
+        window = gui.App(root, self.folder, auto=False)
+        self.addCleanup(window.close)
+        window.commit(deepcopy(self.p), "demo")
+        window.guide()
+        root.update()
+        self.assertEqual(window.stage, 5)
+        window.book.tree.selection_set(window.p["rule_ids"][1])
+        window.book.batch("top")
+        root.grab_current().accept.invoke()
+        root.update()
+        self.assertEqual(window.p["rules"][0]["outboundTag"], "direct")
+        window.book.undo()
+        self.assertEqual(window.p["rules"], self.p["rules"])
+        window.book.query.set("example")
+        self.assertEqual(len(window.book.tree.get_children()), 1)
+        window.mode("copy")
+        root.grab_current().accept.invoke()
+        root.update()
+        self.assertEqual(len(window.p["modes"]), 2)
+        window.remove_mode()
+        root.grab_current().accept.invoke()
+        root.update()
+        self.assertEqual(list(window.p["modes"]), [self.vl])
+        self.assertEqual(window.error, "")
 
     @unittest.skipUnless(CORE, "requires verified core")
     def test_real_hy2_pin_no_fallback(self):

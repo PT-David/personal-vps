@@ -1,6 +1,7 @@
 """Explicit protocol adapters, stable source IDs and local review of trust changes."""
 
 import base64
+import hashlib
 import ipaddress
 import re
 import ssl
@@ -10,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import sources
-from common import decode, digest, one, packed, require, unique
+from common import Refused, decode, digest, one, packed, require, unique
 from policy import EXITS
 
 
@@ -171,7 +172,7 @@ def from_profile(p, app):
             serverName=p["Sni"],
             fingerprint=fp,
             publicKey=p["PublicKey"],
-            shortId=p["ShortId"] or "",
+            shortId=p.get("ShortId") or "",
             show=False,
         )
         for key in ("SpiderX", "Mldsa65Verify"):
@@ -244,67 +245,220 @@ def from_profile(p, app):
     return result
 
 
-def from_text(text, app):
-    text = text.strip()
-    if text.startswith("{"):
-        data = decode(text)
-        if "outbounds" in data:
-            data = one(
-                (o for o in data["outbounds"] if o.get("tag") == "proxy"), "请提供单个出站或唯一 proxy 出站"
-            )
-        inspect(data)
-        data.pop("tag", None)
-        return data
-    url = urlsplit(text)
+def checked_alias(value, ob):
+    """Treat clipboard remarks as untrusted presentation text, never as a source identity."""
+    if (
+        not isinstance(value, str)
+        or len(value) > 72
+        or re.search(
+            r"(?i)(://|[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]|[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-z_+=/-]{26,}|(?:\d{1,3}\.){3}\d{1,3})",
+            value,
+        )
+    ):
+        return ""
+    secret = ob["settings"].get("id") or ob["streamSettings"].get("hysteriaSettings", {}).get("auth")
+    if secret and secret in value:
+        return ""
+    return value.strip()
+
+
+def inner_profile(url):
     require(
-        url.scheme in ("hy2", "hysteria2", "vless")
-        and url.username
-        and not url.password
+        url.netloc in ("vless", "hysteria2")
+        and not url.query
+        and not url.fragment
+        and re.fullmatch("/[a-zA-Z0-9_-]+", url.path),
+        "仅支持单个 VLESS 或 HY2 的 v2rayN 内部分享，不接受自定义文件或节点组",
+    )
+    data = url.path[1:]
+    item = decode(base64.b64decode(data + "=" * (-len(data) % 4), altchars=b"-_", validate=True))
+    fields(
+        item,
+        "IndexId ConfigType CoreType ConfigVersion PreSocksPort DisplayLog Remarks Address Port Password "
+        "Network StreamSecurity AllowInsecure Sni Alpn Fingerprint PublicKey ShortId SpiderX Mldsa65Verify "
+        "MuxEnabled Cert CertSha EchConfigList VerifyPeerCertByName Finalmask ProtoExtraObj TransportExtraObj "
+        "AlterId",
+        "内部分享",
+    )
+    require(
+        item.get("ConfigVersion") == 4
+        and item.get("ConfigType") == (5 if url.netloc == "vless" else 7)
+        and not item.get("AlterId"),
+        "内部分享的版本或协议不匹配",
+    )
+    for k in ("ProtoExtra", "TransportExtra"):
+        extra = item.pop(k + "Obj", {})
+        require(isinstance(extra, dict), "内部分享附加设置格式不符")
+        item[k] = packed(extra)
+    # Never use an exported index as a local database key.
+    item.pop("IndexId", None)
+    return item
+
+
+def pin_of(tls):
+    if tls.get("certificates"):
+        certificate = tls["certificates"][0]["certificate"]
+        return hashlib.sha256(ssl.PEM_cert_to_DER_cert("\n".join(certificate))).hexdigest()
+    return tls["pinnedPeerCertSha256"].replace(":", "").lower()
+
+
+def standard(url, app, data):
+    """7.25.6 standard HY2 omits Finalmask even for hopping. Never infer a fixed profile."""
+    require(
+        url.scheme in ("hy2", "hysteria2", "vless"),
+        "无法识别分享格式。请在 v2rayN 选择一个原节点复制，或直接从节点库添加",
+    )
+    hy = url.scheme != "vless"
+    require(
+        url.username
+        and url.password is None
         and url.hostname
-        and url.port
-        and url.path in ("", "/"),
-        "仅支持一条有完整入口的 HY2/VLESS 链接",
+        and url.path in ("", "/")
+        and not url.netloc.endswith(":")
+        and (url.port is not None or hy),
+        "分享地址缺少认证、入口或必需端口，请重新复制",
     )
-    q = unique(parse_qsl(url.query, strict_parsing=True, keep_blank_values=True))
+    # Hysteria2Fmt.Resolve uses the standard HTTPS service port only when absent.
+    from http.client import HTTPS_PORT
+
+    port = HTTPS_PORT if url.port is None else url.port
+    require(port > 0, "分享端口无效")
+    q = unique(parse_qsl(url.query, strict_parsing=True, keep_blank_values=True, errors="strict"))
     require(
-        q.get("allowInsecure", "0") in ("0", "false") and q.get("insecure", "0") == "0", "链接跳过 TLS 校验"
+        q.get("allowInsecure", "0") in ("0", "false") and q.get("insecure", "0") in ("0", "false"),
+        "链接跳过 TLS 校验。请先核对证书，不能降低验证要求",
     )
-    common = dict(
+    raw = dict(
         Address=url.hostname,
-        Port=url.port,
-        Password=unquote(url.username),
+        Port=port,
+        Password=unquote(url.username, errors="strict"),
         StreamSecurity=q.get("security"),
         Sni=q.get("sni"),
         Fingerprint=q.get("fp"),
     )
-    if url.scheme == "vless":
+    if hy:
+        fields(q, "security sni pcs pinSHA256 fm allowInsecure insecure alpn fp vcn", "HY2 链接")
+        require(
+            q.get("pcs") == q.get("pinSHA256") or not (q.get("pcs") and q.get("pinSHA256")),
+            "链接含不同的证书固定值，请独立核实",
+        )
+        raw.update(
+            ConfigType=7,
+            StreamSecurity=q.get("security", "tls"),
+            CertSha=q.get("pcs") or q.get("pinSHA256"),
+            Alpn=q.get("alpn"),
+            Finalmask=q.get("fm"),
+            VerifyPeerCertByName=q.get("vcn"),
+        )
+    else:
         fields(
             q, "sni security fp pbk sid spx pqv type headerType encryption flow allowInsecure", "VLESS 链接"
         )
         require(q.get("headerType", "none") == "none", "不支持附加伪装")
-        common.update(
+        raw.update(
             ConfigType=5,
             Network=q.get("type"),
             PublicKey=q.get("pbk"),
             ShortId=q.get("sid"),
             SpiderX=q.get("spx"),
             Mldsa65Verify=q.get("pqv"),
-            ProtoExtra=packed(dict(Flow=q.get("flow"), VlessEncryption=q.get("encryption"))),
+            ProtoExtra=packed(dict(Flow=q.get("flow"), VlessEncryption=q.get("encryption", "none"))),
         )
-    else:
-        fields(q, "security sni pcs pinSHA256 fm allowInsecure insecure alpn fp", "HY2 链接")
-        require(
-            q.get("pcs") == q.get("pinSHA256") or not (q.get("pcs") and q.get("pinSHA256")),
-            "链接包含不同的 pin",
-        )
-        common.update(
-            ConfigType=7,
-            StreamSecurity=q.get("security", "tls"),
-            CertSha=q.get("pcs") or q.get("pinSHA256"),
-            Alpn=q.get("alpn"),
-            Finalmask=q.get("fm"),
-        )
-    return from_profile(common, app)
+    link = from_profile(raw, app)
+    if hy and q.get("fm"):
+        return link, "已读取链接中的完整掩码"
+    # Local rows are looked up by endpoint, then checked using all identity fields in memory.
+    matches = []
+    if data is not None:
+        with sources.reader(Path(data)) as db:
+            profiles = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT * FROM ProfileItem WHERE ConfigType=? AND Port=? AND Address=? COLLATE NOCASE",
+                    (raw["ConfigType"], port, url.hostname),
+                )
+            ]
+        for row in profiles:
+            if row.get("Password") != raw["Password"] or row.get("Sni") != raw["Sni"]:
+                continue
+            full = from_profile(row, app)
+            stream = full["streamSettings"]
+            incoming = link["streamSettings"]
+            if hy:
+                a, b = stream["tlsSettings"], incoming["tlsSettings"]
+                if (
+                    pin_of(a) != pin_of(b)
+                    or a.get("alpn") != b.get("alpn")
+                    or any(
+                        q.get(k) and a.get(field) != b.get(field)
+                        for k, field in (("fp", "fingerprint"), ("vcn", "verifyPeerCertByName"))
+                    )
+                ):
+                    continue
+            elif (
+                stream["realitySettings"] != incoming["realitySettings"]
+                or full["settings"]["flow"] != link["settings"]["flow"]
+            ):
+                continue
+            matches.append(full)
+    if matches:
+        return one(
+            matches, "有多个原节点符合链接，无法判断跳跃或复用设置。请改选节点库中的原节点或复制内部分享"
+        ), ("已核对本地唯一原节点并保留其跳跃、拥塞和复用设置。导入的是独立快照")
+    require(
+        not hy,
+        "标准 HY2 分享未携带完整跳跃设置，也未匹配本地身份和证书。请在 v2rayN 右键导出内部分享，或从节点库选择原节点",
+    )
+    return link, "未匹配本地原节点。VLESS 标准链接不携带复用设置，按链接关闭复用。需保留原设置时请用内部分享"
+
+
+def read_text(text, app, data=None):
+    """Parse once before prompting. Only alias, protocol, source class and notes belong in the UI."""
+    text = text.strip().lstrip("\ufeff").strip()
+    require(text, "剪贴板为空。请在 v2rayN 选中一条普通节点，复制后再试")
+    require(len(text) <= 262144, "剪贴板内容过长，请只复制一个节点")
+    try:
+        alias = ""
+        if text.startswith("{"):
+            ob = decode(text)
+            if "outbounds" in ob:
+                ob = one(
+                    (o for o in ob["outbounds"] if o.get("tag") == "proxy"),
+                    "请提供单个出站或唯一 proxy 出站",
+                )
+            inspect(ob)
+            ob.pop("tag", None)
+            form, note = "Xray 出站 JSON", "只导入一个出站，不读取其他入站和路由"
+        else:
+            require(len(text.splitlines()) == 1, "剪贴板包含多行。请只复制一个节点，批量添加请从节点库选择")
+            require(
+                not re.search(r"[\x00-\x20\x7f]|%(?![a-fA-F0-9]{2})", text),
+                "链接含未编码字符，请重新复制分享链接",
+            )
+            url = urlsplit(text)
+            require(
+                url.scheme not in ("http", "https"),
+                "这是网页或订阅地址。本工具不会下载，请在 v2rayN 更新订阅后从节点库选择",
+            )
+            if url.scheme == "v2rayn":
+                raw = inner_profile(url)
+                ob = from_profile(raw, app)
+                form, note = "v2rayN 内部分享", "以链接中的节点字段为准，不沿用分享中的原始编号"
+                alias = raw.get("Remarks", "")
+            else:
+                ob, note = standard(url, app, data)
+                form = "标准分享"
+                alias = unquote(url.fragment, errors="strict")
+        kind, _ = inspect(ob)
+        return dict(outbound=ob, kind=kind, alias=checked_alias(alias, ob), form=form, note=note)
+    except Refused:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, UnicodeError, RecursionError):
+        raise Refused("分享内容不完整或编码无效。请复制单节点内部分享，或从 v2rayN 本地节点库选择") from None
+
+
+def from_text(text, app, data=None):
+    return read_text(text, app, data)["outbound"]
 
 
 def candidate(ob, group, alias, source=None):

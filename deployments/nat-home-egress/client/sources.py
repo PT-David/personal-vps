@@ -22,7 +22,7 @@ def windows_query(script, stage, **values):
     return raw.decode("utf-8-sig").strip()
 
 
-def discover():
+def discover(running_only=False):
     """Only known locations. Never run a discovered executable during discovery."""
     roots = []
     if os.name == "nt":
@@ -37,6 +37,8 @@ def discover():
             )
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
+    if running_only:
+        return list(dict.fromkeys(p.resolve() for p in roots if (p / "v2rayN.exe").is_file()))
     here = Path(__file__).resolve().parent
     roots.extend([here, here.parent])
     for name in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "USERPROFILE"):
@@ -131,7 +133,10 @@ def profiles(root, ids=None):
 def routes(root, ident=None):
     with reader(root) as db:
         if ident is None:
-            return [dict(r) for r in db.execute("SELECT Id,Remarks,IsActive FROM RoutingItem ORDER BY Sort")]
+            return [
+                dict(r)
+                for r in db.execute("SELECT Id,Remarks,IsActive,RuleNum FROM RoutingItem ORDER BY Sort")
+            ]
         item = one(
             db.execute("SELECT RuleSet,RuleNum,DomainStrategy FROM RoutingItem WHERE Id=?", (ident,)),
             "规则集标识丢失或有歧义",
@@ -146,8 +151,8 @@ def custom_files(root):
         return [
             dict(r)
             for r in db.execute(
-                "SELECT IndexId, Address, CoreType, PreSocksPort, Remarks "
-                "FROM ProfileItem WHERE ConfigType=2"
+                "SELECT IndexId, Address, CoreType, PreSocksPort, Remarks, ConfigType "
+                "FROM ProfileItem WHERE ConfigType IN (2,13)"
             )
         ]
 

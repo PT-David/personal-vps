@@ -1,891 +1,1417 @@
-"""Tk shell. All changes are drafts until local generation succeeds."""
+"""P3D.3 Windows shell. Read-only setup, private drafts and explicit publication."""
 
 import json
-import subprocess
 import sys
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, ttk
 
+import editor
 import nodes
 import policy
 import publish
 import sources
 import verify_windows as verify
-from common import DEFAULT, decode, digest, reason, require
+from common import DEFAULT, reason, require
+from rules_ui import RuleBook
+from setup_ui import EXITS, KINDS, Importer, NodePicker
+from widgets import (
+    Dialog,
+    button,
+    clear,
+    combo,
+    confirm,
+    enable,
+    entry,
+    grid,
+    line,
+    sync,
+    text,
+    theme,
+)
 
-DEST = (*policy.EXITS, "direct", "block")
-
-
-def line(parent):
-    row = ttk.Frame(parent)
-    row.pack(fill="x", pady=4)
-    return row
-
-
-def buttons(parent, *actions):
-    row = line(parent)
-    for caption, fn in actions:
-        ttk.Button(row, text=caption, command=fn, width=0, padding=(10, 5)).pack(side="left", padx=(0, 5))
-    return row
-
-
-def note(parent, msg):
-    ttk.Label(parent, text=msg, foreground="#40546b", justify="left", wraplength=860).pack(
-        anchor="w", pady=5
-    )
-
-
-def table(parent, spec):
-    wrap = ttk.Frame(parent)
-    wrap.pack(fill="both", expand=True, pady=6)
-    t = ttk.Treeview(wrap, show="headings", columns=list(range(len(spec))), selectmode="browse", height=5)
-    y = ttk.Scrollbar(wrap, orient="vertical", command=t.yview)
-    t.configure(yscrollcommand=y.set)
-    for i, (title, size) in enumerate(spec):
-        t.heading(i, text=title, anchor="w")
-        t.column(i, width=size, minwidth=35)
-    y.pack(side="right", fill="y")
-    t.pack(fill="both", expand=True)
-    return t
-
-
-def choose(root, title, labels, many=False, details="", confirm="确定"):
-    require(labels, "暂无可选项，请先检查来源或完成上一步")
-    win = tk.Toplevel(root)
-    win.title(title)
-    win.transient(root)
-    selected = []
-    body = ttk.Frame(win, padding=12)
-    body.pack(fill="both", expand=True)
-    note(body, title + ("　可用 Ctrl 或 Shift 多选" if many else ""))
-    pane = ttk.Frame(body)
-    pane.pack(fill="both", expand=True)
-    items = tk.Listbox(
-        pane,
-        width=78,
-        height=min(17, max(4, len(labels))),
-        exportselection=False,
-        selectmode="extended" if many else "browse",
-    )
-    bar = ttk.Scrollbar(pane, command=items.yview)
-    xbar = ttk.Scrollbar(pane, orient="horizontal", command=items.xview)
-    items.configure(yscrollcommand=bar.set, xscrollcommand=xbar.set)
-    xbar.pack(side="bottom", fill="x")
-    bar.pack(side="right", fill="y")
-    items.pack(fill="both", expand=True)
-    for label in labels:
-        items.insert("end", label)
-    if details:
-        note(body, details)
-
-    def accept():
-        selected.extend(items.curselection())
-        if confirm != "确定":
-            selected.append(True)
-        if selected:
-            win.destroy()
-
-    buttons(body, (confirm, accept), ("取消", win.destroy))
-    win.grab_set()
-    root.wait_window(win)
-    return selected
-
-
-def ask(title, msg):
-    return messagebox.askyesno(title, msg, default="no")
-
-
-def pick(root, title, data, label):
-    values = list(data)
-    indexes = choose(root, title, [label(i) for i in values])
-    return values[indexes[0]] if indexes else None
-
-
-def edit_dialog(root, title, fields):
-    """A field is (name, label, value, optional choice list / text height)."""
-    dlg = tk.Toplevel(root)
-    dlg.title(title)
-    dlg.transient(root)
-    body = ttk.Frame(dlg, padding=16)
-    body.pack(fill="both", expand=True)
-    getters, answer = {}, {}
-    for key, label, value, kind in fields:
-        row = line(body)
-        ttk.Label(row, text=label, width=18).pack(side="left", anchor="n")
-        if isinstance(kind, int):
-            field = tk.Text(row, height=kind, width=55, wrap="word", undo=True)
-            field.insert("1.0", value)
-            getters[key] = lambda f=field: f.get("1.0", "end-1c").strip()
-        else:
-            var = tk.StringVar(value=value)
-            field = (
-                ttk.Combobox(row, values=kind, textvariable=var, state="readonly", width=54)
-                if kind
-                else ttk.Entry(row, textvariable=var, width=54)
-            )
-            getters[key] = var.get
-        field.pack(side="left", fill="x", expand=True)
-
-    def accept():
-        answer.update({k: f() for k, f in getters.items()})
-        dlg.destroy()
-
-    buttons(body, ("确定", accept), ("取消", dlg.destroy))
-    dlg.grab_set()
-    root.wait_window(dlg)
-    return answer
+STATES = {
+    "new": "待导入",
+    "found": "待绑定",
+    "bound": "已绑定",
+    "outdated": "待更新",
+    "drift": "外部已改 · 锁定",
+}
+STEPS = ["定位程序", "选择节点", "导入规则", "创建组合", "导入智能节点"]
 
 
 class App:
-    def __init__(self, root, folder=DEFAULT):
-        self.root, self.folder = root, folder
-        root.title("双出口分流   /   P3D.2     ·     v2rayN 7.25.6")
-        root.geometry("1010x710")
-        root.minsize(870, 590)
-        root.report_callback_exception = lambda t, e, b: self.failed(e)
+    def __init__(self, root, folder=DEFAULT, auto=True):
+        self.root, self.folder = root, Path(folder)
         self.pool = ThreadPoolExecutor(max_workers=1)
-        self.p, self.last, self.report, self.tests = policy.project(), {}, {}, {}
+        self.busy = False
+        self.auto = auto
+        self.scanned = {}
+        self.loaded = {}
+        self.report = {}
+        self.tests = {}
         self.reference = None
-        self.dirty = False
-        self.status = tk.StringVar(value="首次使用请先定位安装目录。所有编辑仅保存在本机。")
-        self.meta, self.summary = tk.StringVar(), tk.StringVar()
-        self.query, self.group = tk.StringVar(), tk.StringVar(value="全部")
-        ttk.Style().configure("Treeview", rowheight=29)
-        ttk.Style().configure("TNotebook.Tab", padding=(14, 7))
-        shell = ttk.Frame(root, padding=15)
+        self.stage = 0
+        self.tracked = None
+        self.error = ""
+        self.available_paths = []
+        self.loc_error = ""
+        self.last_step = None
+        self.draft = editor.Draft(self.folder)
+        self.finding = auto and not self.p.get("location")
+        root.title("双出口分流  ·  P3D.3")
+        root.geometry(
+            f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
+        )
+        root.minsize(910, 590)
+        theme(root)
+        root.report_callback_exception = lambda t, e, b: self.failed(e)
+        shell = ttk.Frame(root, style="Bg.TFrame", padding=(16, 10, 16, 8))
         shell.pack(fill="both", expand=True)
-        top = line(shell)
-        ttk.Label(
-            top, text="双出口分流", font=("Microsoft YaHei UI", 16, "bold"), foreground="#154769"
-        ).pack(side="left")
-        ttk.Label(top, textvariable=self.meta).pack(side="left", padx=18)
-        ttk.Button(top, text="保存并生成", command=self.generate, padding=7).pack(side="right")
-        ttk.Label(shell, textvariable=self.status, foreground="#075d62", wraplength=840).pack(
-            side="bottom", fill="x", pady=8
-        )
-        nb = self.tabs = ttk.Notebook(shell)
-        nb.pack(fill="both", expand=True, pady=(8, 0))
-        home, lib, rules, health = [ttk.Frame(nb, padding=12) for _ in range(4)]
-        for widget, title in zip(
-            (home, lib, rules, health), ("组合与发布", "节点库", "编辑分流规则", "诊断与恢复")
+        header = line(shell, style="Bg", space=(0, 9))
+        text(header, "双出口分流", "Title", "left")
+        text(header, "P3D.3", "Hint", "left")
+        self.meta = tk.StringVar()
+        self.status = tk.StringVar()
+        text(header, self.meta, "Status", "right")
+        text(line(shell, style="Bg", side="bottom", space=(6, 0)), self.status, "Status", wraplength=865)
+        self.tabs = ttk.Notebook(shell, name="pages")
+        self.tabs.pack(fill="both", expand=True)
+        self.home, self.lib, self.rules_page, self.advanced = [
+            ttk.Frame(self.tabs, padding=(17, 10, 17, 10)) for _ in range(4)
+        ]
+        for page, title in zip(
+            (self.home, self.lib, self.rules_page, self.advanced),
+            ("首页 · 智能节点", "节点库", "分流规则", "设置与诊断"),
         ):
-            nb.add(widget, text=title)
-        note(home, "首次使用　定位 v2rayN → 节点库分组 → 导入原规则 → 创建组合 → 保存并生成")
-        buttons(
-            home,
-            ("自动发现", self.discover),
-            ("选择安装目录", self.locate),
-            ("分别定位", lambda: self.locate(True)),
-            ("迁移旧设置", self.migrate),
-            ("只读诊断", self.diagnose),
-        )
-        buttons(
-            home,
-            ("按节点创建预设", self.presets),
-            ("新建组合", self.mode),
-            ("编辑", lambda: self.mode("edit")),
-            ("复制", lambda: self.mode("copy")),
-            ("删除", self.remove_mode),
-            ("预览检查", lambda: self.generate(True)),
-        )
-        self.modes = table(
-            home,
-            [
-                ("组合", 138),
-                ("LC 节点", 145),
-                ("HOME 节点", 145),
-                ("本地 / 副本", 140),
-                ("加载核对", 100),
-                ("上次出口测试", 145),
-            ],
-        )
-        self.modes.bind("<Double-1>", lambda e: self.mode("edit"))
-        note(home, "首次选中组合，定位 JSON，在 v2rayN 手动添加 Xray 自定义配置。导入后可授权托管该副本。")
-        buttons(
-            home,
-            ("定位导入文件", self.show_file),
-            ("授权托管副本", self.enroll),
-            ("应用到托管副本", self.apply),
-            ("检查加载状态", self.diagnose_here),
-        )
-        note(home, "日常先保存并生成，再应用并在 v2rayN 重载。可选测试只比较两站 IPv4，结果不证明全机防漏。")
-        buttons(home, ("建立出口对照", self.establish), ("验证当前组合", self.verify))
-        note(lib, "从 v2rayN 多选原有节点，分别加入 LC 或 HOME。别名可改，原节点和订阅均不修改。")
-        buttons(
-            lib,
-            ("导入 LC", lambda: self.import_nodes("LC")),
-            ("导入 HOME", lambda: self.import_nodes("HOME")),
-            ("粘贴链接 / JSON", self.paste_node),
-            ("刷新所选", self.refresh_node),
-        )
-        self.library = table(
-            lib, [("本地别名", 280), ("逻辑出口", 115), ("类型", 145), ("来源", 130), ("使用组合数", 110)]
-        )
-        buttons(
-            lib,
-            ("修改别名", self.rename),
-            ("从节点库替换", self.replace),
-            ("粘贴替换", lambda: self.paste_node(True)),
-            ("删除所选", self.delete_node),
-            ("去编辑规则", lambda: nb.select(2)),
-        )
-        note(
-            lib,
-            "刷新按原始 ID 读取。入口或认证变化时，先通过独立可信渠道核实，再确认。仅 HY2-hop 类型启用跳跃。",
-        )
-        note(rules, "按序号从上至下，首个匹配生效。direct 为本机直连，block 为阻断。筛选不改变优先级。")
-        buttons(
-            rules,
-            ("导入已有规则集", self.import_set),
-            ("剪贴板导入", self.paste_rules),
-            ("导出全部规则", self.export),
-            ("默认出口与策略", self.defaults),
-            ("可选 · 置顶出口检测域名", self.targets),
-        )
-        filters = line(rules)
-        ttk.Label(filters, text="搜索  ").pack(side="left")
-        ttk.Entry(filters, textvariable=self.query, width=22).pack(side="left")
-        ttk.Combobox(
-            filters, values=("全部", *DEST), textvariable=self.group, state="readonly", width=10
-        ).pack(side="left", padx=8)
-        ttk.Label(filters, textvariable=self.summary).pack(side="left")
-        self.rules = table(
-            rules, [("序号", 55), ("状态", 55), ("名称", 156), ("出口", 80), ("匹配条件", 420)]
-        )
-        self.rules.bind("<Double-1>", lambda e: self.edit(True))
-        buttons(
-            rules,
-            ("新增", self.edit),
-            ("编辑", lambda: self.edit(True)),
-            ("启停", lambda: self.change("toggle")),
-            ("置顶", lambda: self.change("top")),
-            ("上移", lambda: self.change("up")),
-            ("下移", lambda: self.change("down")),
-            ("删除", lambda: self.change("delete")),
-            ("去创建组合", lambda: nb.select(0)),
-        )
-        for v in (self.query, self.group):
-            v.trace_add("write", lambda *_: self.draw_rules())
-        note(health, "诊断只读本机状态，不请求出口。加载核对比对所选副本、运行文件、主监听进程和启动时间。")
-        buttons(
-            health,
-            ("运行只读诊断", self.diagnose),
-            ("复制脱敏结果", self.copy_report),
-            ("回退本地生成版", self.rollback),
-            ("恢复所选托管副本", lambda: self.apply(True)),
-        )
-        self.log = tk.Text(health, wrap="word", height=10, padx=14, pady=12, relief="flat", state="disabled")
-        self.log.pack(fill="both", expand=True)
-        note(
-            health,
-            "回退本地版本不会改动已导入的节点。恢复托管副本前，回到首页选中对应组合，恢复后在 v2rayN 重载。",
-        )
-        if (folder / "current.json").exists():
-            try:
-                self.load()
-            except Exception as e:
-                self.status.set(reason(e))
-        self.draw()
-        root.protocol("WM_DELETE_WINDOW", self.close)
+            self.tabs.add(page, text=title)
+        self.library_page()
+        self.book = RuleBook(self, self.rules_page)
+        self.settings_page()
+        self.tabs.bind("<<NotebookTabChanged>>", self.tab_changed)
+        self.refresh()
+        self.guide()
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        if self.draft.warning or (self.folder / "pending.json").exists():
+            self.tabs.select(3)
+            self.notice(self.draft.warning or "上次更新中断。请先恢复，再继续使用原节点。")
+        elif not self.p.get("location") and auto:
+            root.after(60, self.discover)
+        elif self.draft.base and not self.draft.dirty:
+            self.rescan()
+        if auto:
+            root.after(3200, self.watch)
 
-    def load(self):
-        _, self.p, self.last = publish.current(self.folder)
-        self.dirty = False
-        self.reference = None
-        self.tests, self.report = {}, {}
-        self.status.set("本地版本已保存。选中组合后定位导入文件，或应用到已授权的托管副本。")
+    @property
+    def p(self):
+        return self.draft.p
+
+    def data(self):
+        require(self.p.get("location"), "请先在首页定位 v2rayN")
+        return Path(self.p["location"]["data"])
 
     def close(self):
-        if not self.dirty or ask("关闭", "放弃尚未保存的编辑并退出？"):
-            self.root.destroy()
+        if self.busy:
+            self.notice("正在检查或保存，请等当前步骤完成。")
+            return
+        for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+            self.root.after_cancel(timer)
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.root.destroy()
 
-    def failed(self, exc):
-        self.status.set(reason(exc))
-        self.report["lastError"] = reason(exc)
-        messagebox.showwarning("本次操作未完成", reason(exc), parent=self.root)
+    def copy(self, s):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(s)
+
+    def notice(self, message):
+        self.status.set(message)
+
+    def failed(self, exc, step="当前操作"):
+        self.error = step + "未完成。" + reason(exc)
+        self.notice(self.error)
+        if self.root.winfo_exists():
+            parent = self.root.grab_current() or self.root
+            if "error" in parent.children:
+                return
+            win = Dialog(parent, "请检查这一步", "error")
+            text(win.body, self.error, "Warning", wraplength=585)
+            text(
+                win.body, "已保存的草稿仍在。可以返回修改，或在设置中运行只读诊断。", "Body", wraplength=580
+            )
+            win.actions.children["cancel"].pack_forget()
+            win.present("返回", win.destroy)
 
     def later(self, title, fn, done):
-        win = tk.Toplevel(self.root)
-        win.title(title)
-        win.transient(self.root)
-        win.protocol("WM_DELETE_WINDOW", lambda: None)
-        ttk.Label(win, text=title + "，请稍候…", padding=24).pack()
-        win.grab_set()
+        require(not self.busy, "正在执行上一步，请稍候")
+        self.busy = True
+        self.notice(title + "…")
+        overlay = Dialog(self.root, title, "busy", width=475)
+        overlay.actions.pack_forget()
+        bar = ttk.Progressbar(overlay.body, mode="indeterminate")
+        bar.pack(fill="x", pady=14)
+        bar.start(20)
+        overlay.fit()
+        overlay.deiconify()
+        overlay.grab_set()
+        overlay.protocol("WM_DELETE_WINDOW", lambda: None)
+        overlay.unbind("<Escape>")
         job = self.pool.submit(fn)
 
         def finish():
             if not job.done():
-                self.root.after(100, finish)
+                self.root.after(70, finish)
                 return
-            win.destroy()
-            done(job.result())
+            self.busy = False
+            bar.stop()
+            overlay.destroy()
+            try:
+                done(job.result())
+            except Exception as exc:
+                self.failed(exc, title)
 
-        self.root.after(100, finish)
+        self.root.after(70, finish)
 
-    def loc(self):
-        require("location" in self.p, "请先在首页定位 v2rayN")
-        return self.p["location"]
+    def tab_changed(self, *_):
+        if self.tabs.index("current") == 0:
+            if self.stage != self.needed() and self.last_step != self.stage:
+                self.guide()
+        else:
+            self.last_step = None
+        if self.tabs.index("current") == 3:
+            self.settings_state()
 
-    def data(self):
-        return Path(self.loc()["data"])
-
-    def draw(self, change=False, focus=None):
-        if change:
-            self.dirty = True
-            self.tests, self.report, self.reference = {}, {}, None
-            self.status.set("有未保存编辑。可先预览检查，再保存并生成。")
+    def refresh(self, node_ids=None, rule_ids=None):
         p = self.p
+        loc = "已定位 v2rayN" if p.get("location") else "待定位"
+        saved = "草稿已保存" if self.draft.dirty else ("本地已生成" if self.draft.base else "首次设置")
         self.meta.set(
-            ("已定位" if p.get("location") else "待定位")
-            + f"   ·   节点 {len(p['nodes'])}   ·   规则 {len(p['rules'])}   ·   默认 {p['default']}   ·   "
-            + ("草稿" if self.dirty else self.last.get("utc", "未生成"))
+            f"{loc}    ·    {len(p['nodes'])} 个原节点    ·    {len(p['rules'])} 条规则    ·    {saved}"
         )
-        for tree in (self.modes, self.library):
-            tree.delete(*tree.get_children())
-        for nid, n in p["nodes"].items():
-            self.library.insert(
-                "",
-                "end",
-                iid=nid,
-                values=(
-                    n["alias"],
-                    n["exit"],
-                    n["kind"],
-                    "v2rayN" if n["source"] else "本地导入",
-                    sum(nid in m["selected"].values() for m in p["modes"].values()),
-                ),
-            )
-        for j, (mid, m) in enumerate(p["modes"].items()):
-            status = self.report.get("modes", [])
-            match = status[j] if j < len(status) else {}
-            copied = (
-                ("草稿" if self.dirty else "已生成")
-                if not match
-                else (("已导入" if match["copies"] else "未匹配") + " / " + match["managed"])
-            )
-            loaded = ("已匹配" if match["loaded"] else "未匹配") if match else "未检查"
-            pair = [p["nodes"][m["selected"][g]]["alias"] for g in policy.EXITS]
-            self.modes.insert(
-                "", "end", iid=mid, values=(m["name"], *pair, copied, loaded, self.tests.get(mid, "待验证"))
-            )
-            if focus == mid:
-                self.modes.selection_set(mid)
-        self.draw_rules()
+        self.draw_nodes(node_ids)
+        self.book.refresh(rule_ids)
+        self.settings_state()
+        if self.stage == 5 and self.needed() == 5:
+            self.paint_home()
+        elif self.stage and self.tabs.index("current") != 0:
+            self.stage = 0
 
-    def draw_rules(self):
-        self.summary.set(policy.summary(self.p) + "   ·   " + self.p["domainStrategy"])
-        self.rules.delete(*self.rules.get_children())
-        for j, r in enumerate(self.p["rules"]):
-            if (
-                self.group.get() not in ("全部", r["outboundTag"])
-                or self.query.get().casefold() not in str(r).casefold()
-            ):
-                continue
-            parts = [
-                "%s=%s" % (k, ",".join(v) if isinstance(v, list) else v)
-                for k, v in r.items()
-                if k not in ("id", "remarks", "outboundTag", "type", "enabled") and v
-            ]
-            self.rules.insert(
-                "",
-                "end",
-                iid=str(j),
-                values=(
-                    j + 1,
-                    "开" if r["enabled"] else "停",
-                    r.get("remarks", ""),
-                    r["outboundTag"],
-                    " · ".join(parts),
-                ),
-            )
+    def commit(self, project, message, node_ids=None, rule_ids=None):
+        self.draft.change(project)
+        self.reference = None
+        self.loaded, self.tests, self.report = {}, {}, {}
+        self.refresh(node_ids, rule_ids)
+        self.notice(message)
 
-    @staticmethod
-    def selected(tree):
-        require(tree.selection(), "请先选中一行")
-        return tree.selection()[0]
+    def undo(self):
+        self.draft.undo()
+        self.reference = None
+        self.loaded, self.tests, self.report = {}, {}, {}
+        self.refresh()
+        self.notice("已撤销上一步本地编辑。v2rayN 原有规则和节点未改动。")
+
+    def needed(self):
+        p = self.p
+        if not p.get("location"):
+            return 1
+        if set(n["exit"] for n in p["nodes"].values()) != set(policy.EXITS):
+            return 2
+        if not p["rules"]:
+            return 3
+        if not p["modes"]:
+            return 4
+        return 5
+
+    def guide(self, step=None):
+        self.tabs.select(0)
+        self.stage = step or self.needed()
+        self.last_step = self.stage
+        clear(self.home)
+        if self.stage == 5:
+            self.dashboard()
+            return
+        bar = line(self.home)
+        for n, label in enumerate(STEPS, 1):
+            if n > 1:
+                text(bar, "›", "Muted", "left")
+            text(
+                bar,
+                ("✓ " if n < self.stage else str(n) + "  ") + label,
+                "Accent" if n == self.stage else "Muted",
+                "left",
+            )
+        if self.stage > 1:
+            button(bar, "上一步", lambda: self.guide(self.stage - 1), "Link", "back", True)
+        if 1 < self.stage < self.needed():
+            button(bar, "保留并继续", lambda: self.guide(self.stage + 1), "Link", "forward", True)
+        elif self.stage == 3:
+            button(bar, "自己新建规则", lambda: self.tabs.select(2), "Link", "create", True)
+        ttk.Separator(self.home).pack(fill="x", pady=5)
+        if self.stage == 1:
+            self.location_page()
+        elif self.stage == 2:
+            text(self.home, "把原节点分到两个出口", "Heading")
+            text(self.home, "已定位　" + self.p["location"]["root"], "Accent", wraplength=850)
+            self.picker = NodePicker(self, self.home)
+        elif self.stage == 3:
+            text(self.home, "选择已有规则集，确认每条规则指向哪个出口", "Heading")
+            self.importer = Importer(self, self.home)
+        else:
+            self.preset_page(self.home)
+
+    def location_page(self):
+        if self.finding:
+            text(self.home, "正在查找运行中的 v2rayN…", "Heading")
+            text(self.home, "只读取本机安装位置，找到后将自动展示可用节点。", "Body")
+            return
+        if self.p.get("location"):
+            text(self.home, "已定位 v2rayN", "Heading")
+            text(self.home, self.p["location"]["root"], "Accent", wraplength=810)
+            button(line(self.home), "继续选择节点", lambda: self.guide(2), "Primary", "next")
+        elif self.available_paths:
+            text(self.home, "找到多个 v2rayN，请选择正在使用的安装目录", "Heading")
+            self.paths = grid(self.home, [("安装位置", 700)], key="paths")
+            sync(self.paths, [(str(i), (str(path),), "") for i, path in enumerate(self.available_paths)])
+            btn = button(
+                line(self.home),
+                "使用选中位置",
+                lambda: self.locate(path=self.available_paths[int(self.paths.selection()[0])]),
+                "Primary",
+                "next",
+            )
+            enable(btn, False)
+            self.paths.bind("<<TreeviewSelect>>", lambda e: enable(btn, self.paths.selection()))
+        else:
+            text(self.home, "选择 v2rayN 安装位置", "Heading")
+            text(
+                self.home,
+                self.loc_error or "暂未发现运行中的 v2rayN。请选择含 v2rayN.exe 的文件夹。",
+                "Body",
+                wraplength=820,
+            )
+            bar = line(self.home)
+            button(bar, "选择安装目录", self.locate, "Primary", "locate")
+            button(bar, "重新查找", self.discover, key="discover")
+        text(
+            self.home,
+            "适用 v2rayN 7.25.6 和 Xray 26.10.10。独立数据目录、其他核心位置和旧设置迁移在「设置与诊断」。",
+            "Muted",
+            wraplength=825,
+        )
 
     def discover(self):
+        self.finding = True
+        self.loc_error = ""
+        self.guide(1)
+
+        def find():
+            return sources.discover(running_only=True) or sources.discover()
+
         def found(paths):
-            folder = pick(self.root, "确认 v2rayN 安装位置", paths, str)
-            if folder:
-                self.p["location"] = sources.location(folder)
-                self.draw(True)
+            self.finding = False
+            self.available_paths = paths
+            self.notice("仅在本机查找，没有改动原节点和规则。")
+            if len(paths) == 1:
+                try:
+                    self.locate(path=paths[0])
+                    return
+                except Exception as exc:
+                    self.available_paths = []
+                    self.loc_error = reason(exc)
+            self.guide(1)
 
-        self.later("查找正在运行的 v2rayN 与常见目录", sources.discover, found)
+        self.later("定位 v2rayN", find, found)
 
-    def locate(self, advanced=False):
-        path = filedialog.askdirectory(title="选择含 v2rayN.exe 的目录")
+    def locate(self, advanced=False, path=None):
+        path = path or filedialog.askdirectory(title="选择含 v2rayN.exe 的目录")
         if not path:
             return
         data = core = None
         if advanced:
             data = filedialog.askdirectory(title="选择含 guiConfigs 的数据目录")
-            core = filedialog.askopenfilename(title="选择实际 xray.exe", filetypes=[("Xray", "xray.exe")])
-            if not data or not core:
+            if not data:
                 return
-        self.p["location"] = sources.location(path, data, core)
-        self.draw(True)
+            core = filedialog.askopenfilename(title="选择实际的 xray.exe", filetypes=[("Xray", "xray.exe")])
+            if not core:
+                return
+        loc = sources.location(path, data, core)
+        sources.profiles(Path(loc["data"]))
+        if self.p.get("location") and self.p["location"]["data"] != loc["data"]:
+            require(
+                not self.p["nodes"] and not publish.managed(self.folder),
+                "已有节点引用或绑定。为避免混用两个节点库，请先核实原目录、解除绑定并移除原引用",
+            )
+        draft = deepcopy(self.p)
+        draft["location"] = loc
+        self.commit(draft, "已定位 v2rayN。下一步请确认节点的出口分组。")
+        self.guide()
 
-    def migrate(self):
-        old = sources.legacy(self.folder)
-        require(old and not self.p["nodes"], "需要原 2.0 设置和空节点库。已有节点时可直接导入原规则集")
-        if not ask("迁移到新草稿", "按原 ID 读取可用节点与分组。旧目录和 v2rayN 均不会修改。继续？"):
-            return
-        self.p["location"] = self.p.get("location") or sources.location(old["root"])
-        items = {i["IndexId"]: i for i in sources.profiles(self.data())}
-        pairs = [
-            (i, "HOME" if k.startswith("home-") else "LC")
-            for k, i in old["ids"].items()
-            if k in {"lc-hy", "lc-vl", "lc-hop", "home-hy", "home-vl", "home-hop"} and i in items
-        ]
-        require(pairs, "未找到原 ID。请从节点库重新选择")
-        if self.add_rows(pairs):
-            self.presets()
-            if old.get("rule_id") and ask(
-                "迁移规则", "预览旧规则集？如果只有旧技术规则，请取消并导入原白名单。"
-            ):
-                self.read_set(old["rule_id"])
-
-    def import_nodes(self, tag, nid=None):
-        items = sources.profiles(self.data())
-        indexes = choose(
-            self.root,
-            "选取归入 " + tag + " 的节点",
-            [
-                f"{i['Remarks']}　{'VLESS' if i['ConfigType'] == 5 else 'HY2'}　·　{j + 1}"
-                for j, i in enumerate(items)
-            ],
-            not nid,
-        )
-        if indexes:
-            self.add_rows([(items[i]["IndexId"], tag) for i in indexes], nid)
-
-    def add_rows(self, pairs, nid=None):
-        raw = sources.profiles(self.data(), [i for i, g in pairs])
-        app = sources.app_settings(self.data())
-        draft, lines = deepcopy(self.p), []
-        for key, g in pairs:
-            row = raw[key]
-            alias = self.p["nodes"][nid]["alias"] if nid else row["Remarks"]
-            if not alias or any(
-                k != nid and x["alias"].casefold() == alias.casefold() for k, x in draft["nodes"].items()
-            ):
-                alias = simpledialog.askstring("本地别名", "原备注为空或重复，请输入不同的别名")
-                if not alias:
-                    return
-            entry = nodes.candidate(nodes.from_profile(row, app), g, alias, key)
-            diff = nodes.changes(self.p["nodes"].get(nid), entry)
-            nodes.put(draft, entry, nid, True)
-            lines.append(f"{alias} → {g}   {entry['kind']}　" + ("、".join(diff) or "配置未变"))
-        if ask(
-            "确认所选来源与出口", "\n".join(lines) + "\n\n请独立核实认证、证书和出口归属。确认加入本机草稿？"
-        ):
-            self.p = draft
-            self.draw(True)
-            return True
-
-    def refresh_node(self):
-        nid = self.selected(self.library)
-        n = self.p["nodes"][nid]
-        require(n["source"], "本地粘贴的节点请用粘贴替换")
-        self.add_rows([(n["source"], n["exit"])], nid)
-
-    def replace(self):
-        nid = self.selected(self.library)
-        self.import_nodes(self.p["nodes"][nid]["exit"], nid)
-
-    def paste_node(self, replace=False):
-        nid = self.selected(self.library) if replace else None
-        old = self.p["nodes"].get(nid, {})
-        item = edit_dialog(
-            self.root,
-            "从本机剪贴板读取一条链接或单个出站",
-            [
-                ("alias", "本地别名", old.get("alias", ""), None),
-                ("group", "逻辑出口", old.get("exit", "LC"), DEST[:2]),
-            ],
-        )
-        if not item:
-            return
-        out = nodes.from_text(self.root.clipboard_get(), sources.app_settings(self.data()))
-        entry = nodes.candidate(out, item["group"], item["alias"])
-        diff = nodes.changes(old, entry)
-        if ask(
-            "本地核实",
-            entry["kind"]
-            + " → "
-            + entry["exit"]
-            + "\n"
-            + "、".join(diff)
-            + "\n已独立核实身份与归属，确认导入？",
-        ):
-            nodes.put(self.p, entry, nid, True)
-            self.draw(True)
-
-    def rename(self):
-        nid = self.selected(self.library)
-        item = self.p["nodes"][nid]
-        alias = simpledialog.askstring("本地别名", "不会改动 v2rayN", initialvalue=item["alias"])
-        if alias and alias.strip():
-            nodes.put(self.p, dict(item, alias=alias.strip()), nid)
-            self.draw(True)
-
-    def delete_node(self):
-        nid = self.selected(self.library)
-        if ask("删除本地引用", "仅移出本工具的节点库，继续？"):
-            policy.drop_node(self.p, nid)
-            self.draw(True)
-
-    def presets(self):
-        added = policy.presets(self.p)
-        if added:
-            self.draw(True, added[0])
+    def preset_page(self, parent, dialog=None):
+        self.suggested = editor.templates(self.p)
+        n = len(self.suggested)
+        if self.p["modes"]:
+            text(parent, "按现有原节点补充标准组合", "Heading")
         else:
-            self.status.set("没有能唯一配对的新模板。可用「新建组合」分别选择两个出口。")
+            text(parent, "已导入，尚未创建组合", "Heading")
+        if not n:
+            text(
+                parent,
+                "没有可唯一配对的新组合。可分别选择一个莱卡云节点和一个家宽节点，协议可以不同。",
+                "Body",
+                wraplength=825,
+            )
+            button(line(parent), "自定义组合", lambda: self.mode("new"), "Primary", "custom")
+            return
+        text(
+            parent,
+            "同一份网站规则分别使用下列两条线路。只有选到跳跃 HY2 时，对应出口才会跳跃。",
+            "Body",
+            wraplength=870,
+        )
+        choices = grid(
+            parent,
+            [("智能节点", 169), ("莱卡云出口 · 使用节点", 298), ("家宽出口 · 使用节点", 298)],
+            key="templates",
+            height=4,
+        )
+        sync(
+            choices,
+            [
+                (str(j), (m["name"], editor.label(self.p, m, "LC"), editor.label(self.p, m, "HOME")), "")
+                for j, m in enumerate(self.suggested)
+            ],
+        )
+        text(
+            parent,
+            "命中家宽规则时，预览智能 VLESS 就使用家宽 VLESS，预览智能 HY2 就使用家宽 HY2。切换预览不会切换真实节点。",
+            "Muted",
+            wraplength=860,
+        )
 
-    def mode(self, action="new"):
-        mid = self.selected(self.modes) if action != "new" else None
-        old = self.p["modes"].get(mid, {})
-        fields = [("name", "组合名", old.get("name", "") + (" 副本" if action == "copy" else ""), None)]
-        groups = {}
-        for tag in policy.EXITS:
-            opts = {
-                n["alias"] + "   ·   " + n["kind"]: i for i, n in self.p["nodes"].items() if n["exit"] == tag
+        def create():
+            draft = deepcopy(self.p)
+            for m in self.suggested:
+                policy.put_mode(draft, m["name"], m["selected"])
+            self.commit(draft, "组合已保存到草稿。")
+            if dialog:
+                dialog.destroy()
+            self.guide()
+            if not self.draft.base:
+                self.generate()
+
+        caption = f"创建{n}个智能节点"
+        if dialog:
+            dialog.present(caption, create)
+        else:
+            bottom = line(parent)
+            button(bottom, caption, create, "Primary", "next")
+            button(bottom, "自定义组合", lambda: self.mode("new"), "Link", "custom")
+            text(parent, "先在本机生成，不会改动 v2rayN。生成后可以只导入一个，其余按需导入。", "Muted")
+
+    def dashboard(self):
+        self.head = tk.StringVar()
+        self.message = tk.StringVar()
+        self.progress = tk.StringVar()
+        self.instructions = tk.StringVar()
+        self.foot = tk.StringVar()
+        top = line(self.home)
+        text(top, self.head, "Heading", "left", fill="x")
+        self.primary = button(top, "保存并更新", self.primary_action, "Primary", "primary", True)
+        self.check = button(top, "检查加载", self.diagnose_here, key="check", right=True)
+        text(self.home, self.message, "Body", wraplength=865)
+        bar = line(self.home)
+        self.rule_btn = button(bar, "编辑分流规则", lambda: self.tabs.select(2), key="rules")
+        self.edit_mode = button(bar, "编辑组合", lambda: self.mode("edit"), key="edit")
+        button(bar, "新建组合", lambda: self.mode("new"), key="new")
+        self.duplicate = button(bar, "复制", lambda: self.mode("copy"), key="duplicate")
+        self.delete_mode = button(bar, "删除", self.remove_mode, "Link", "delete")
+        self.more = button(bar, "补充标准组合", self.more_presets, "Link", "more", True)
+        text(self.home, self.progress, "Muted")
+        bottom = ttk.Frame(self.home, style="Bar.TFrame", padding=(13, 10))
+        bottom.pack(side="bottom", fill="x", pady=(6, 2))
+        text(bottom, self.instructions, "Bar", wraplength=825)
+        self.quick = line(self.home, side="bottom", space=3)
+        self.quick_path = button(self.quick, "复制导入路径", self.show_file, key="copy_path")
+        self.quick_bind = button(self.quick, "绑定已导入的智能节点", self.enroll, key="bind")
+        self.quick_refresh = button(self.quick, "重新识别", self.rescan, "Link", "refresh")
+        text(self.quick, self.foot, "Muted", "right")
+        self.modes = grid(
+            self.home,
+            [
+                ("智能节点", 137),
+                ("莱卡云出口", 196),
+                ("家宽出口", 196),
+                ("导入状态", 120),
+                ("加载核对", 108),
+                ("出口检测", 102),
+            ],
+            key="modes",
+            height=5,
+        )
+        self.modes.bind("<<TreeviewSelect>>", lambda e: self.selection_home())
+        self.modes.bind("<Double-1>", lambda e: self.mode("edit") if self.modes.selection() else None)
+        self.paint_home()
+
+    def mode_id(self):
+        if self.stage == 5 and self.modes.winfo_exists() and self.modes.selection():
+            return self.modes.selection()[0]
+        return None
+
+    def paint_home(self, choose=None):
+        if self.stage != 5:
+            return
+        p = self.p
+        old = self.mode_id()
+        rows = []
+        for mid, m in p["modes"].items():
+            state = self.scanned.get(mid, {}).get("status")
+            status = "草稿" if self.draft.dirty else STATES.get(state, "识别中")
+            loaded = self.loaded.get(mid, "未核对")
+            rows.append(
+                (
+                    mid,
+                    (
+                        m["name"],
+                        editor.label(p, m, "LC"),
+                        editor.label(p, m, "HOME"),
+                        status,
+                        loaded,
+                        self.tests.get(mid, "待验证"),
+                    ),
+                    "warn" if state == "drift" else "good" if loaded == "已匹配" else "",
+                )
+            )
+        order = {"智能 VLESS": 0, "智能 HY2": 1, "智能 HY2-hop": 2}
+        rows.sort(key=lambda r: order.get(r[1][0], 3))
+        selected = choose or old or (rows[0][0] if rows else None)
+        sync(self.modes, rows, [selected] if selected else [])
+        self.selection_home()
+
+    def selection_home(self):
+        if self.stage != 5:
+            return
+        mid = self.mode_id()
+        p = self.p
+        dirty = self.draft.dirty
+        saved = bool(self.draft.base and not dirty)
+        status = self.scanned.get(mid, {}).get("status")
+        found = sum(v["status"] == "found" for v in self.scanned.values())
+        bound = sum(v["status"] in ("bound", "outdated") for v in self.scanned.values())
+        update = any(v["status"] == "outdated" for v in self.scanned.values())
+        changed = any(v["status"] == "drift" for v in self.scanned.values())
+        enable(self.edit_mode, mid)
+        enable(self.duplicate, mid)
+        enable(self.delete_mode, mid)
+        enable(self.more, editor.templates(p))
+        enable(self.check, saved)
+        self.head.set("智能节点 · 草稿已保存" if dirty else f"智能节点　{len(p['modes'])} 个")
+        self.message.set("网站只选出口，组合决定协议。v2rayN 原规则只读，本工具规则仅用于智能节点。")
+        self.progress.set(
+            f"已识别导入 {bound + found} / {len(p['modes'])}　 ·　 已绑定 {bound}　 ·　 "
+            f"启用的业务与控制规则 {sum(bool(r['enabled']) for r in p['rules'])}　 ·　 默认{EXITS[p['default']]}"
+        )
+        self.action = "save"
+        caption = "保存并更新" if self.draft.base else "保存并生成"
+        msg = "确认组合和分流规则后保存。先核对变更范围，再一次更新已绑定的智能节点。未绑定的文件只在本机生成。"
+        if saved and not self.scanned:
+            self.action, caption = "scan", "识别已导入节点"
+            msg = "请等待检查或点「识别已导入节点」。每个智能节点只需首次手动导入一次。"
+        elif changed:
+            self.action, caption = "settings", "核对异常绑定"
+            msg = "有绑定文件被修改或丢失。已锁定更新，请到设置核对并按需解除绑定。"
+        elif saved and found:
+            self.action, caption = "bind", f"绑定已导入的智能节点（{found}）"
+            msg = "找到了内容一致的自定义配置。请核对归属并绑定，以后即可统一保存更新。绑定不会切换节点。"
+        elif saved and status == "new" and not update:
+            self.action, caption = "copy", "复制导入路径"
+            msg = (
+                "① 复制所选文件路径　② 在 v2rayN 添加自定义配置，粘贴文件路径，核心选 Xray，不设前置端口。"
+                "备注建议用「"
+                + p["modes"][mid]["name"]
+                + "」　③ 保存后回这里绑定。可先只导入这一个。\n文件　"
+                + mid
+                + ".json"
+            )
+        elif saved and not update:
+            msg = "日常在这里编辑组合或分流规则，保存并更新后在 v2rayN 手动重载一次。已导入或已绑定不代表已加载。"
+            if self.tracked:
+                msg = self.tracked
+        elif update and not dirty:
+            msg = "本地生成版与已绑定文件不同。请保存并更新选中的变更，再在 v2rayN 手动重载并检查加载。"
+        self.primary.configure(text=caption)
+        enable(self.primary, mid or self.action in ("settings", "scan", "bind", "save"))
+        for w, visible in (
+            (self.quick_path, saved and status == "new" and self.action != "copy"),
+            (self.quick_bind, saved and found and self.action != "bind"),
+            (self.quick_refresh, saved and self.action != "scan"),
+        ):
+            if visible:
+                w.pack(side="left", padx=(0, 6))
+            else:
+                w.pack_forget()
+        self.instructions.set(msg if mid else "请选中一个智能节点以查看对应文件和下一步。")
+        self.foot.set(
+            ("上次生成　" + self.draft.info["utc"][:19].replace("T", " ") + " UTC")
+            if self.draft.info
+            else "尚未生成"
+        )
+
+    def primary_action(self):
+        {
+            "scan": self.rescan,
+            "save": self.generate,
+            "copy": self.show_file,
+            "bind": self.enroll,
+            "settings": lambda: self.tabs.select(3),
+        }[self.action]()
+
+    def more_presets(self):
+        win = Dialog(self.root, "补充标准组合", "presets", 900, 480)
+        self.preset_page(win.body, win)
+
+    def mode(self, action):
+        mid = self.mode_id() if action != "new" else None
+        require(action == "new" or mid, "请在首页选择要编辑的组合")
+        p = self.p
+        old = p["modes"].get(mid, {})
+        opts = {}
+        for g in policy.EXITS:
+            opts[g] = {
+                n["alias"] + " · " + KINDS[n["kind"]]: i for i, n in p["nodes"].items() if n["exit"] == g
             }
-            require(opts, "请先在节点库导入 " + tag + " 节点")
-            groups[tag] = opts
-            previous = old.get("selected", {}).get(tag)
-            value = next(
-                (k for k, v in opts.items() if v == previous), next(iter(opts)) if len(opts) == 1 else ""
+            require(opts[g], "请先添加" + EXITS[g] + "的原节点")
+        win = Dialog(
+            self.root,
+            {"edit": "编辑智能节点组合", "new": "新建自定义组合", "copy": "复制组合"}[action],
+            "mode_edit",
+        )
+        text(
+            win.body,
+            "两个出口可以使用不同的协议。更改组合不会改动分流规则或原节点。",
+            "Body",
+            wraplength=580,
+        )
+        name = tk.StringVar(value=old.get("name", "") + (" 副本" if action == "copy" else ""))
+        bar = line(win.body)
+        text(bar, "组合名称", "Text", "left", width=13)
+        entry(bar, name, 40, "name", True)
+        sel = {}
+        for g in policy.EXITS:
+            nid = old.get("selected", {}).get(g)
+            selected = next(
+                (label for label, i in opts[g].items() if i == nid),
+                next(iter(opts[g])) if len(opts[g]) == 1 else "",
             )
-            fields.append((tag, tag + " 线路", value, list(opts)))
-        data = edit_dialog(self.root, "独立选择两个出口的协议", fields)
-        if data:
-            selected = {g: groups[g].get(data[g]) for g in groups}
-            self.draw(
-                True, policy.put_mode(self.p, data["name"], selected, mid if action == "edit" else None)
+            sel[g] = tk.StringVar(value=selected)
+            bar = line(win.body)
+            text(bar, EXITS[g], "Text", "left", width=13)
+            combo(bar, sel[g], opts[g], 46, g.lower())
+        text(
+            win.body, "只有选用“跳跃 HY2”的出口启用跳跃。故障不会自动改走其他出口。", "Muted", wraplength=590
+        )
+
+        def finish():
+            draft = deepcopy(self.p)
+            focus = policy.put_mode(
+                draft,
+                name.get(),
+                {g: opts[g].get(v.get()) for g, v in sel.items()},
+                mid if action == "edit" else None,
             )
+            self.commit(draft, "已保存组合草稿。请保存并更新后手动重载。")
+            win.destroy()
+            self.guide()
+            self.paint_home(focus)
+            self.book.mid = focus
+            self.book.refresh()
+
+        win.present("确认组合", finish)
 
     def remove_mode(self):
-        mid = self.selected(self.modes)
-        if ask("删除组合", "仅移除本地组合，已导入的副本不会删除。继续？"):
-            del self.p["modes"][mid]
-            self.draw(True)
-
-    def import_set(self):
-        item = pick(
-            self.root,
-            "选择已有规则集（原件只读）",
-            sources.routes(self.data()),
-            lambda i: i["Remarks"] + ("　· 当前" if i["IsActive"] else ""),
-        )
-        if item:
-            self.read_set(item["Id"])
-
-    def read_set(self, ident):
-        rows, strategy = sources.routes(self.data(), ident)
-        self.preview(rows, strategy)
-
-    def paste_rules(self):
-        data = decode(self.root.clipboard_get())
-        self.preview(data, self.p["domainStrategy"])
-
-    def preview(self, data, strategy):
-        logical = isinstance(data, dict)
-        old = sources.legacy(self.folder)
-        rows, removed = policy.import_plan(data, old.get("names", {}))
-        known = {"proxy", "direct", "block"} | (set(policy.EXITS) if logical else set())
-        mapping = {}
-        for tag in dict.fromkeys(r.get("outboundTag") for r in rows):
-            require(isinstance(tag, str) and tag, "缺少出站标签")
-            if tag not in known:
-                dest = pick(
-                    self.root, "将「" + tag + "」改为哪一逻辑出口？如需锁定协议请取消，当前不支持", DEST, str
-                )
-                if not dest:
-                    return
-                mapping[tag] = dest
-        mapped = policy.import_rules(rows, mapping, logical)
-        draft = deepcopy(self.p)
-        replace = True
-        if self.p["rules"]:
-            replace = messagebox.askyesnocancel(
-                "选择导入方式",
-                "是　预览替换全部规则与默认策略\n否　追加到末尾，保留现有默认策略\n取消　不导入",
-            )
-            if replace is None:
-                return
-        if replace:
-            draft.update(
-                rules=mapped,
-                default=data["default"] if logical else "LC",
-                domainStrategy=data["domainStrategy"] if logical else strategy,
-            )
-        else:
-            draft["rules"].extend(mapped)
-        diff = policy.rule_changes(self.p, draft)
-        msg = (
-            f"原 {diff['before']} 条 → {diff['after']} 条，同位置相同 {diff['same_positions']} 条。"
-            f"默认 {draft['default']}，策略 {draft['domainStrategy']}。proxy 映射到 LC。\n"
-            + policy.summary(draft)
-            + "\n将剔除的旧辅助项　"
-            + ("、".join(removed) or "无")
-            + "\n失去的保护类别　"
-            + ("、".join(diff["removed_protection"]) or "无")
-            + "\n仅修改本地草稿。请核对全部规则与顺序，确认没有遗漏原安全策略。"
-        )
-        lines = [str(j + 1) + "  " + json.dumps(r, ensure_ascii=False) for j, r in enumerate(draft["rules"])]
-        if choose(
-            self.root, "导入预览　" + ("替换" if replace else "追加"), lines, details=msg, confirm="确认导入"
-        ):
-            self.p = draft
-            self.query.set("")
-            self.group.set("全部")
-            self.draw(True)
-            self.tabs.select(2)
-
-    def export(self):
-        require(self.p["rules"], "尚无规则")
-        self.copy(json.dumps(policy.export_rules(self.p), ensure_ascii=False, indent=2))
-        self.status.set("已复制全部规则与默认策略，不含节点。规则可能包含私人域名，请勿公开。")
-
-    def defaults(self):
-        answer = edit_dialog(
-            self.root,
-            "编辑本地默认策略",
-            [
-                ("default", "未匹配时", self.p["default"], DEST),
-                ("domainStrategy", "域名策略", self.p["domainStrategy"], policy.STRATEGIES),
-            ],
-        )
-        if answer and ask("确认", "未命中规则时将走 " + answer["default"] + "，确认？"):
-            self.p.update(answer)
-            self.draw(True)
-
-    def edit(self, existing=False):
-        rows = self.p["rules"]
-        idx = int(self.selected(self.rules)) if existing else 0
-        old = rows[idx] if existing else dict(enabled=True, outboundTag="HOME")
-        fields = [
-            ("remarks", "名称", old.get("remarks", ""), None),
-            ("outboundTag", "逻辑出口", old["outboundTag"], DEST),
-            ("enabled", "状态", "开" if old["enabled"] else "停", ("开", "停")),
-            ("ruleType", "范围", str(old.get("ruleType", 0)), ("0", "1", "2")),
-        ]
-        for k, label, height in zip(
-            policy.ARRAYS, ("域名，每行一个", "IP / 网段", "进程", "入站标签", "协议"), (3, 2, 2, 1, 1)
-        ):
-            fields.append((k, label, "\n".join(old.get(k, [])), height))
-        fields.extend(
-            [
-                (k, label, old.get(k, ""), None)
-                for k, label in (("network", "网络 tcp / udp"), ("port", "目标端口"))
-            ]
-        )
-        data = edit_dialog(self.root, "规则 · 0 路由和 DNS　1 仅路由　2 仅 DNS　新增置顶", fields)
-        if not data:
-            return
-        new = dict(old, **data)
-        new.update(enabled=data["enabled"] == "开", ruleType=int(data["ruleType"]))
-        for k in policy.ARRAYS:
-            new[k] = [v.strip() for v in data[k].splitlines() if v.strip()]
+        mid = self.mode_id()
         require(
-            any(new[k] for k in (*policy.ARRAYS, "network", "port")),
-            "请至少输入一个匹配条件，如 full:example.org",
+            mid not in publish.managed(self.folder), "组合仍有关联，请先在设置中解除绑定。原智能节点不会删除"
         )
-        if existing:
-            rows[idx] = new
-        else:
-            rows.insert(0, new)
-        self.draw(True)
 
-    def change(self, action):
-        rows = self.p["rules"]
-        i = int(self.selected(self.rules))
-        j = i
-        if action == "toggle":
-            rows[i]["enabled"] = not rows[i]["enabled"]
-        elif action == "delete":
-            if not ask("删除规则", "从本地草稿删除该条规则？"):
-                return
-            rows.pop(i)
-        else:
-            j = max(0, i - 1) if action == "up" else min(len(rows) - 1, i + 1) if action == "down" else 0
-            rows.insert(j, rows.pop(i))
-        self.draw(True)
-        if self.rules.exists(str(j)):
-            self.rules.selection_set(str(j))
-            self.rules.see(str(j))
+        def remove():
+            draft = deepcopy(self.p)
+            del draft["modes"][mid]
+            self.commit(draft, "已移出本地组合，v2rayN 未改变。")
+            self.guide()
 
-    def targets(self):
-        msg = "\n".join(d + " → " + g for g, d in policy.TARGETS.items())
-        if ask(
-            "可选的两站出口测试",
-            msg
-            + "\n仅置顶这两个完整域名，优先于其他规则，便于检测。不会发请求，生成组合也无需此步骤。继续？",
-        ):
-            rows = self.p["rules"]
-            extra = [
-                dict(enabled=True, ruleType=1, remarks="出口检测 " + g, outboundTag=g, domain=["full:" + d])
-                for g, d in policy.TARGETS.items()
-            ]
-            self.p["rules"] = extra + [r for r in rows if r not in extra]
-            self.draw(True)
+        confirm(
+            self.root,
+            "移除组合",
+            "仅移除本工具的「"
+            + self.p["modes"][mid]["name"]
+            + "」。保留 v2rayN 里的自定义节点及原普通节点。",
+            "移除",
+            remove,
+        )
 
-    def generate(self, preview=False):
-        self.loc()
+    def library_page(self):
+        top = line(self.lib)
+        text(top, "节点库", "Heading", "left")
+        text(top, "从同一张表选择并分组，原节点只读。", "Muted", "left")
+        self.add_nodes = button(top, "添加节点", self.node_picker, "Primary", "add", True)
+        self.node_note = tk.StringVar()
+        self.library_info = tk.StringVar()
+        self.node_find = tk.StringVar()
+        bar = line(self.lib)
+        text(bar, "查找", "Text", "left")
+        entry(bar, self.node_find, 24, "query")
+        self.select_nodes = button(
+            bar, "全选可见", lambda: self.library.selection_set(self.library.get_children()), "Link", "all"
+        )
+        self.node_undo = button(bar, "撤销", self.undo, key="undo", right=True)
+        button(bar, "回到首页", self.guide, "Link", "home", True)
+        text(self.lib, self.node_note, "Muted")
+        foot = line(self.lib, side="bottom")
+        self.node_buttons = [
+            button(foot, "替换节点", lambda: self.node_picker(True), key="replace"),
+            button(foot, "修改别名", self.rename, key="rename"),
+            button(foot, "刷新所选", self.refresh_nodes, key="refresh"),
+            button(foot, "移出节点库", self.drop_nodes, "Danger", "delete"),
+        ]
+        text(line(self.lib, side="bottom"), self.library_info, "Body", wraplength=820)
+        self.library = grid(
+            self.lib,
+            [("本地别名", 205), ("出口分组", 120), ("协议", 125), ("来源", 139), ("使用它的智能节点", 234)],
+            key="nodes",
+            many=True,
+        )
+        self.library.bind("<<TreeviewSelect>>", lambda e: self.node_selected())
+        self.library.bind("<Delete>", lambda e: self.drop_nodes() if self.library.selection() else None)
+        self.node_find.trace_add("write", lambda *_: self.draw_nodes())
 
-        def ready(diff):
-            self.status.set("检查通过。尚未写入正式版本。")
-            changed = [self.p["modes"][i]["name"] for i in diff["changed"]]
-            info = diff["rules"]
-            msg = (
-                policy.summary(self.p)
-                + f"\n默认 {self.p['default']}，策略 {self.p['domainStrategy']}"
-                + "\n配置变更　"
-                + ("、".join(changed) or "无")
-                + "\n移除的组合数　"
-                + str(len(diff["removed"]))
-                + "\n失去的保护类别　"
-                + ("、".join(info["removed_protection"]) or "无")
-                + "\n请核对原直连和阻断规则。语法检查通过，尚未验证出口。"
+    def draw_nodes(self, ids=None):
+        p = self.p
+        word = self.node_find.get().strip().casefold()
+        rows = []
+        for nid, n in p["nodes"].items():
+            refs = editor.references(p, [nid])
+            vals = (
+                n["alias"],
+                EXITS[n["exit"]],
+                KINDS[n["kind"]],
+                "v2rayN · 可刷新" if n["source"] else "剪贴板 · 快照",
+                "、".join(refs) or "尚未创建组合",
             )
-            if preview:
-                messagebox.showinfo("预览检查", msg)
-            elif ask("生成本地版本", msg + "\n保存本地版本？此步不会应用到 v2rayN。"):
-                self.later("保存本地版本", lambda: publish.save(self.p, self.folder), self.saved)
+            if word in " ".join(vals).casefold():
+                rows.append((nid, vals, ""))
+        rows.sort(key=lambda r: (r[1][1], r[1][2], r[1][0]))
+        sync(self.library, rows, ids)
+        enable(self.add_nodes, p.get("location"))
+        enable(self.node_undo, self.draft.history)
+        enable(self.select_nodes, rows)
+        self.node_selected()
 
-        self.later("检查规则、节点、基线与核心语法", lambda: publish.save(self.p, self.folder, True), ready)
+    def node_selected(self):
+        ids = self.library.selection()
+        p = self.p
+        self.node_note.set(
+            f"已选 {len(ids)} 条 · 可见 {len(self.library.get_children())} / {len(p['nodes'])} 条　 Ctrl / Shift 多选，Ctrl+A 只选可见行。"
+        )
+        source = all(p["nodes"][i]["source"] for i in ids)
+        for w, ok in zip(self.node_buttons, (len(ids) == 1, len(ids) == 1, ids and source, ids)):
+            enable(w, ok)
+        refs = editor.references(p, ids)
+        if not p.get("location"):
+            msg = "请先在首页定位 v2rayN。"
+        elif not ids:
+            msg = "选中一条可替换或改名。支持多选刷新和移除，使用中的节点必须先改选组合。"
+        else:
+            msg = "使用中的组合　" + ("、".join(refs) or "无")
+            if not source:
+                msg += "。剪贴板快照没有原节点关联，请用替换节点更新。"
+        self.library_info.set(msg)
 
-    def saved(self, result):
-        self.load()
-        self.draw()
+    def node_picker(self, replace=False):
+        nid = self.library.selection()[0] if replace else None
+        win = Dialog(self.root, "替换节点" if replace else "添加节点", "pick", 925, 596)
+        try:
+            self.extra_picker = NodePicker(self, win.body, win, nid)
+        except Exception:
+            win.destroy()
+            raise
 
-    def saved_id(self):
-        require(not self.dirty, "先保存并生成，避免误用旧版")
-        mid = self.selected(self.modes)
-        require(publish.current(self.folder)[2]["project"] == digest(self.p), "版本已变化，请重开工具")
-        return mid
+    def refresh_nodes(self, pairs=None, parent=None):
+        p = self.p
+        draft = deepcopy(p)
+        pairs = pairs or [(k, p["nodes"][k]["source"]) for k in self.library.selection()]
+        require(pairs and all(key for _, key in pairs), "只能刷新仍关联 v2rayN 的原节点")
+        raw = sources.profiles(self.data(), [key for _, key in pairs])
+        app = sources.app_settings(self.data())
+        lines = []
+        for nid, key in pairs:
+            old = p["nodes"][nid]
+            node = nodes.candidate(nodes.from_profile(raw[key], app), old["exit"], old["alias"], key)
+            diff = nodes.changes(old, node)
+            if diff:
+                lines.append(
+                    old["alias"]
+                    + " → "
+                    + (raw[key]["Remarks"] or "未命名")
+                    + " · "
+                    + KINDS[node["kind"]]
+                    + " · "
+                    + "、".join(diff)
+                )
+            nodes.put(draft, node, nid, True)
+        if not lines:
+            if parent:
+                parent.destroy()
+            self.notice("同一来源的节点参数未改变，保留本地别名和组合关联。")
+            return
+
+        def done():
+            require(
+                sources.profiles(self.data(), raw.keys()) == raw
+                and app == sources.app_settings(self.data()),
+                "核对期间来源改变，请重新刷新",
+            )
+            self.commit(draft, "节点已更新，组合关联保留。请保存并更新。", node_ids=[i for i, _ in pairs])
+            if parent:
+                parent.destroy()
+
+        msg = "\n".join(lines) + "\n\n保留本地别名、原有出口和组合。请独立核实变更的认证、证书和出口归属。"
+        confirm(parent or self.root, "核对节点变化", msg, "确认更新", done, True)
+
+    def rename(self):
+        nid = self.library.selection()[0]
+        node = self.p["nodes"][nid]
+        win = Dialog(self.root, "修改本地别名", "rename")
+        name = tk.StringVar(value=node["alias"])
+        entry(line(win.body), name, 40, "name", True)
+
+        def done():
+            require(name.get().strip(), "请输入本地别名")
+            draft = deepcopy(self.p)
+            nodes.put(draft, dict(node, alias=name.get().strip()), nid)
+            self.commit(draft, "别名已保存，原节点与组合关联不变。", node_ids=[nid])
+            win.destroy()
+
+        win.present("确认修改", done)
+
+    def drop_nodes(self):
+        ids = self.library.selection()
+        refs = editor.references(self.p, ids)
+        if refs:
+            confirm(
+                self.root,
+                "暂不能移除所选节点",
+                "以下组合仍在使用它们，请先在首页改选线路，再移除。\n" + "、".join(refs),
+                "回到首页",
+                self.guide,
+                True,
+            )
+            return
+
+        def done():
+            draft = deepcopy(self.p)
+            for nid in ids:
+                policy.drop_node(draft, nid)
+            self.commit(draft, "只移除了本地引用。原始节点不变，可撤销。")
+
+        confirm(
+            self.root,
+            "移出节点库",
+            f"仅移出选中的 {len(ids)} 条本地引用。使用组合为 0，隐藏行和原节点保持不变。",
+            "确认移出",
+            done,
+        )
+
+    def rescan(self):
+        if not self.draft.base or self.draft.dirty:
+            self.notice("当前是草稿，请先生成本地版本。")
+            return
+        self.scanned = publish.scan(self.folder)
+        self.paint_home()
+        self.settings_state()
+        self.notice("已按内容核对 v2rayN 自定义配置。识别文件不能证明节点已加载。")
+
+    def watch(self):
+        if (
+            not self.busy
+            and self.stage == 5
+            and self.tabs.index("current") == 0
+            and not self.root.grab_current()
+            and not self.draft.dirty
+        ):
+            if self.draft.base and not getattr(self, "watching", False):
+                self.watching = True
+                version = self.draft.base
+                job = self.pool.submit(publish.scan, self.folder)
+
+                def finish():
+                    if not job.done():
+                        self.root.after(180, finish)
+                        return
+                    self.watching = False
+                    if self.busy or self.draft.base != version or self.draft.dirty:
+                        return
+                    try:
+                        scanned = job.result()
+                        if scanned != self.scanned:
+                            self.scanned = scanned
+                            self.loaded = {}
+                            self.paint_home()
+                            self.settings_state()
+                    except Exception as exc:
+                        self.notice("自动识别未完成。" + reason(exc))
+
+                self.root.after(180, finish)
+        self.root.after(4800, self.watch)
 
     def show_file(self):
-        mid = self.saved_id()
-        require(
-            not publish.copies(self.folder, mid),
-            "已有相同配置的副本。请检查加载状态或直接授权托管，避免重复导入",
-        )
-        require(mid not in publish.managed(self.folder), "已有托管记录，请核对并应用到原副本")
+        mid = self.mode_id()
+        self.draft._check()
+        require(mid and not self.draft.dirty, "先保存并生成，避免误用旧文件")
+        self.rescan()
+        require(self.scanned[mid]["status"] == "new", "已找到导入或绑定记录，请核对后继续，避免重复添加")
         path = publish.current(self.folder)[0] / "import" / (mid + ".json")
         self.copy(str(path))
-        subprocess.Popen(["explorer.exe", "/select,", str(path)])
-        self.status.set("已复制文件路径。添加自定义配置，核心选 Xray，不设前置端口。文件含凭证，请勿外传。")
+        self.notice(
+            "已复制选中 JSON 的文件路径。请在 v2rayN 的自定义配置文件选择框按 Ctrl+V。文件内含连接资料，请勿外传。"
+        )
 
     def enroll(self):
-        mid = self.saved_id()
-        items = publish.copies(self.folder, mid)
-        require(items, "未找到内容一致的 Xray 自定义副本。请确认已导入并保存")
-        require(
-            len({i["Remarks"] for i in items}) == len(items),
-            "多个相同副本重名，无法区分。请先在 v2rayN 核实",
+        self.rescan()
+        ids = [k for k, v in self.scanned.items() if v["status"] == "found"]
+        require(ids and not self.draft.dirty, "未找到匹配的自定义配置，请先完成首次手动导入")
+        win = Dialog(self.root, "绑定已导入的智能节点", "bind", 815, 490)
+        text(
+            win.body,
+            "v2rayN 首次导入会另存 JSON。绑定后，点「保存并更新」并确认，工具才能更新这些文件。不会改原规则或普通节点。",
+            "Body",
+            wraplength=760,
         )
-        item = pick(self.root, "仅选择要授权的自定义副本", items, lambda i: i["Remarks"])
-        if item and ask("授权托管", "允许本工具在你每次确认后更新该副本？原普通节点保持不变。"):
-            publish.enroll(self.folder, mid, item["IndexId"], True)
-            self.diagnose_here()
-
-    def apply(self, restore=False):
-        mid = self.saved_id()
-        name = self.p["modes"][mid]["name"]
-        verb = "恢复上次备份" if restore else "应用当前版本"
-        if ask(verb, name + " 将只更新已授权的单个自定义副本并备份，随后需在 v2rayN 手动重载。继续？"):
-
-            def done(changed):
-                self.report, self.tests = {}, {}
-                self.draw(False, mid)
-                self.status.set(
-                    "副本已更新。请在 v2rayN 重载后检查加载状态。"
-                    if changed
-                    else "副本已一致，无需重复应用。"
+        text(win.body, "已选中唯一匹配的文件，可用 Ctrl 调整。多个相同文件请只选正确的一个。", "Muted")
+        choices = grid(
+            win.body,
+            [("本工具组合", 182), ("v2rayN 自定义节点", 236), ("导入文件尾号", 144), ("匹配结果", 130)],
+            "bindings",
+            True,
+            5,
+        )
+        lookup = {}
+        items = []
+        counts = {}
+        for k in ids:
+            for x in self.scanned[k]["matches"]:
+                counts[x["IndexId"]] = counts.get(x["IndexId"], 0) + 1
+        pick = []
+        for k in ids:
+            for item in self.scanned[k]["matches"]:
+                i = str(len(lookup))
+                lookup[i] = (k, item["IndexId"])
+                single = len(self.scanned[k]["matches"]) == 1 and counts[item["IndexId"]] == 1
+                items.append(
+                    (
+                        i,
+                        (
+                            self.p["modes"][k]["name"],
+                            item.get("Remarks") or "未命名",
+                            item["Address"][-13:],
+                            "唯一匹配" if single else "请手动核对",
+                        ),
+                        "good" if single else "warn",
+                    )
                 )
+                if single:
+                    pick.append(i)
+        sync(choices, items, pick)
 
-            self.later(verb, lambda: publish.apply(self.folder, mid, True, restore), done)
+        def bind():
+            selected = choices.selection()
+            mapping = dict(lookup[k] for k in selected)
+            require(
+                len(selected) == len(mapping) == len(set(mapping.values())) and mapping,
+                "每个智能节点只能绑定一份独立配置",
+            )
+            publish.enroll_many(self.folder, mapping, confirm=True)
+            win.destroy()
+            self.rescan()
+            self.tracked = "绑定完成。在 v2rayN 选择对应智能节点后点「检查加载」。日常改完规则或组合，点「保存并更新」。"
+            self.paint_home()
+            self.notice(f"已绑定 {len(mapping)} 个智能节点。尚未确认加载或出口。")
+
+        win.present("确认绑定所选节点", bind)
+
+    def generate(self):
+        require(self.needed() == 5, "请在首页选择原节点，导入规则并创建至少一个组合")
+        self.draft._check()
+        p = deepcopy(self.p)
+        if not self.draft.base:
+            self.later("首次生成智能节点", lambda: publish.save(p, self.folder), self.published)
+            return
+        self.later("检查规则、节点和绑定文件", lambda: publish.plan(p, self.folder), self.review)
+
+    def review(self, plan):
+        win = Dialog(self.root, "保存并更新智能节点", "publish", 895, 575)
+        text(
+            win.body,
+            "v2rayN 原规则和普通节点保持只读。本工具规则仅用于智能节点，未绑定时只生成本地文件。",
+            "Body",
+            wraplength=820,
+        )
+        diff = plan["rules"]
+        bound = publish.managed(self.folder)
+        text(
+            win.body,
+            f"规则 {diff['before']} → {diff['after']} 条　 ·　 默认{EXITS[self.p['default']]}　 ·　 移除组合 {len(plan['removed'])} 个",
+            "Muted",
+        )
+        risk = "、".join(EXITS[k] for k in diff["removed_protection"])
+        if risk:
+            text(win.body, "原有保护类别已全部停用或移除　" + risk + "。请核实防漏策略。", "Warning")
+        issues = editor.warnings(self.p)
+        if issues:
+            text(win.body, f"有 {len(issues)} 条规则需留意，可返回分流规则页查看。", "Warning")
+        text(
+            win.body,
+            "已勾选全部可更新的绑定。点一行可单独取消或恢复勾选。更新前自动备份，成功后请在 v2rayN 手动重载。",
+            "Muted",
+            wraplength=810,
+        )
+        selected = set(plan["eligible"])
+        table = grid(
+            win.body,
+            [
+                ("更新", 65),
+                ("智能节点", 160),
+                ("本工具文件", 130),
+                ("v2rayN 智能节点", 215),
+                ("绑定文件尾号", 145),
+            ],
+            "changes",
+        )
+
+        def render():
+            rows = []
+            for mid, m in self.p["modes"].items():
+                allowed = mid in plan["eligible"]
+                label = (
+                    "更新已绑定文件"
+                    if mid in selected
+                    else ("仅生成本地文件" if allowed or mid not in bound else "已一致，无需写入")
+                )
+                rows.append(
+                    (
+                        mid,
+                        (
+                            "✓" if mid in selected else "□" if allowed else "—",
+                            m["name"],
+                            "有变更" if mid in plan["changed"] else "配置不变",
+                            label,
+                            bound[mid]["file"][-13:] if mid in bound else "未绑定",
+                        ),
+                        "good" if mid in selected else "",
+                    )
+                )
+            sync(table, rows)
+            win.accept.configure(
+                text=f"确认更新 {len(selected)} 个智能节点" if selected else "确认保存本地版本"
+            )
+
+        def toggle(mid):
+            if mid in plan["eligible"]:
+                selected.symmetric_difference_update([mid])
+                render()
+
+        table.bind("<ButtonRelease-1>", lambda e: toggle(table.identify_row(e.y)))
+        table.bind("<space>", lambda e: toggle(table.focus()))
+
+        def approve():
+            self.draft._check()
+            p = deepcopy(self.p)
+            win.destroy()
+            self.later(
+                "备份并保存更新",
+                lambda: publish.update(p, self.folder, plan, list(selected), True),
+                self.published,
+            )
+
+        win.present("确认保存", approve)
+        render()
+
+    def published(self, result):
+        focus = self.mode_id()
+        self.draft.after_publish()
+        self.tests, self.report, self.loaded, self.scanned = {}, {}, {}, {}
+        self.reference = None
+        count = len(result.get("updated", []))
+        self.tracked = (
+            f"已更新 {count} 个已绑定的智能节点。请在 v2rayN 手动重载一次，再点「检查加载」。原普通节点不变。"
+            if count
+            else None
+        )
+        self.refresh()
+        self.guide()
+        self.rescan()
+        self.paint_home(focus)
+        self.notice(self.tracked or "已生成本地文件。可先选一个智能节点导入，其余按需使用。")
+
+    def settings_page(self):
+        parent = self.advanced
+        text(parent, "设置与恢复", "Heading")
+        self.path_info = tk.StringVar()
+        text(parent, self.path_info, "Muted", wraplength=835)
+        bar = line(parent)
+        button(bar, "重新查找", self.discover, key="discover")
+        button(bar, "选择安装目录", self.locate, key="locate")
+        button(bar, "分别定位", lambda: self.locate(True), key="split")
+        button(bar, "迁移旧设置", self.migrate, key="migrate")
+        self.revert = button(bar, "放弃草稿", self.discard, "Danger", "discard", True)
+        self.recover = button(bar, "恢复中断的更新", self.repair, key="repair", right=True)
+        text(parent, "智能节点管理 · 解除绑定不删除节点。恢复文件后请在 v2rayN 手动重载。", "Strong")
+        bar = line(parent)
+        self.pick = tk.StringVar()
+        self.which = combo(bar, self.pick, (), 20, "mode", self.settings_state)
+        self.release = button(bar, "解除绑定", self.unbind, key="unbind")
+        self.restore_btn = button(bar, "恢复上次文件", self.restore, key="restore")
+        self.rollback_btn = button(bar, "回退本地生成版", self.rollback, key="rollback")
+        self.recover_draft = button(bar, "找回草稿", self.recover_old, key="recover")
+        ttk.Separator(parent).pack(fill="x", pady=6)
+        bar = line(parent)
+        text(bar, "本机检查", "Strong", "left")
+        button(bar, "只读诊断", self.diagnose, key="diagnose")
+        button(bar, "复制脱敏结果", self.copy_report, key="redacted")
+        self.advanced_test = button(bar, "可选出口验证", self.network, key="test", right=True)
+        text(
+            parent,
+            "只读诊断不请求公网。加载匹配不代表真实出口、协议、端口跳跃或整机防漏均通过。",
+            "Muted",
+            wraplength=840,
+        )
+        wrap = ttk.Frame(parent)
+        wrap.pack(fill="both", expand=True)
+        self.log = tk.Text(
+            wrap,
+            wrap="word",
+            height=5,
+            padx=12,
+            pady=9,
+            relief="flat",
+            state="disabled",
+            foreground="#19374e",
+            background="#f4f7fa",
+        )
+        scroll = ttk.Scrollbar(wrap, command=self.log.yview)
+        self.log.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.log.pack(fill="both", expand=True)
+
+    def settings_state(self):
+        loc = self.p.get("location", {}).get("root", "尚未定位")
+        self.path_info.set(
+            "安装位置　" + loc + "　·　草稿自动保存在当前 Windows 用户的本地目录，含连接凭据，请勿分享。"
+        )
+        self.mode_choices = {m["name"]: k for k, m in self.p["modes"].items()}
+        self.which.configure(values=list(self.mode_choices))
+        if self.pick.get() not in self.mode_choices:
+            self.pick.set(next(iter(self.mode_choices), ""))
+        self.managed = publish.managed(self.folder)
+        item = self.managed.get(self.mode_choices.get(self.pick.get()))
+        clean = not self.draft.dirty and self.draft.base
+        enable(self.release, item)
+        enable(self.restore_btn, item and item.get("backup") and clean)
+        enable(self.which, self.mode_choices)
+        enable(self.rollback_btn, publish.state(self.folder)["previous"] and not self.draft.dirty)
+        enable(self.revert, self.draft.dirty or self.draft.warning)
+        enable(self.recover, (self.folder / "pending.json").exists())
+        enable(self.recover_draft, self.draft.warning)
+        enable(self.advanced_test, clean)
+        if self.draft.warning:
+            self.log_text(self.draft.warning)
+        elif not self.report:
+            if item:
+                self.log_text(
+                    "已绑定「"
+                    + self.pick.get()
+                    + "」。如需恢复上次文件，请先保存或放弃草稿。原配置在设置中可以解除绑定。"
+                )
+            else:
+                self.log_text("该组合尚未绑定。首次导入后请回首页确认绑定。未生成前也可以做只读诊断。")
+
+    def log_text(self, value):
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.insert("end", value)
+        self.log.configure(state="disabled")
+
+    def reload(self, msg, discard=False):
+        self.draft.reload(ignore_draft=discard)
+        self.tests, self.report, self.loaded, self.scanned = {}, {}, {}, {}
+        self.tracked = self.reference = None
+        self.refresh()
+        self.guide()
+        if self.draft.base and not self.draft.dirty:
+            self.rescan()
+        self.notice(msg)
+
+    def discard(self):
+        confirm(
+            self.root,
+            "放弃尚未生成的编辑",
+            "退回上次本地生成版。首次生成前会清空本工具的初始化草稿，原节点和原规则不变。",
+            "确认放弃",
+            lambda: self.reload("已放弃本地草稿。", True),
+            True,
+        )
+
+    def repair(self):
+        def done():
+            publish.recover(self.folder, True)
+            self.reload("已恢复批量更新前的文件。请核对加载状态。")
+
+        confirm(
+            self.root,
+            "恢复中断的更新",
+            "将核对备份和文件关系，针对上次未完成的更新恢复写入前版本。外部改动不会被覆盖。",
+            "确认恢复",
+            done,
+            True,
+        )
+
+    def recover_old(self):
+        def done():
+            self.draft.recover()
+            self.reload("已恢复草稿，请核对原节点和防护设置。")
+
+        confirm(
+            self.root,
+            "恢复不同步的草稿",
+            "把旧草稿作为新的本地编辑继续，已有生成版与绑定文件不变。",
+            "恢复草稿",
+            done,
+        )
 
     def rollback(self):
-        if ask("回退本地版本", "放弃当前草稿并恢复前一份已检查的本地版本？不会更新已导入的自定义副本。"):
-            self.later("检查并切换本地版本", lambda: publish.rollback(self.folder), self.saved)
+        def go():
+            self.later(
+                "验证上次生成版",
+                lambda: publish.rollback(self.folder),
+                lambda _: self.reload("已回退本地版本。绑定文件未修改，需另行保存并更新。", True),
+            )
+
+        confirm(
+            self.root,
+            "回退本地生成版",
+            "验证完整性、节点和防护后切换到前一本地版本。已导入的智能节点保持原样。",
+            "回退本地版本",
+            go,
+            True,
+        )
+
+    def restore(self):
+        mid = self.mode_choices[self.pick.get()]
+
+        def go():
+            self.later(
+                "恢复上次绑定文件",
+                lambda: publish.apply(self.folder, mid, True, True),
+                lambda _: self.reload("已恢复单个绑定文件，请在 v2rayN 重载并检查。"),
+            )
+
+        confirm(
+            self.root,
+            "恢复上一次的文件",
+            "只恢复「" + self.pick.get() + "」的绑定文件。当前文件会先备份。原节点不变。",
+            "确认恢复",
+            go,
+            True,
+        )
+
+    def unbind(self):
+        mid = self.mode_choices[self.pick.get()]
+
+        def done():
+            publish.unbind(self.folder, [mid], True)
+            self.scanned = {}
+            self.loaded = {}
+            self.settings_state()
+            if not self.draft.dirty:
+                self.rescan()
+            self.notice("已解除绑定，保留 v2rayN 已导入文件和普通节点。")
+
+        confirm(
+            self.root,
+            "解除绑定",
+            "以后不再更新「"
+            + self.pick.get()
+            + "」的已导入文件。保留 v2rayN 节点和备份，解除后不能再用旧绑定恢复。",
+            "解除绑定",
+            done,
+            True,
+        )
+
+    def migrate(self):
+        saved = sources.legacy(self.folder)
+        require(
+            saved and not self.p["nodes"],
+            "仅空节点库可迁移旧版 2.0 设置。P3D.2 已保存数据会自动读取，无需迁移",
+        )
+        loc = self.p.get("location") or sources.location(saved["root"])
+        root = Path(loc["data"])
+        raw = sources.profiles(root, list(saved["ids"].values()))
+        draft = deepcopy(self.p)
+        draft["location"] = loc
+        lines = []
+        for key, source in saved["ids"].items():
+            if key not in {"lc-hy", "lc-vl", "lc-hop", "home-hy", "home-vl", "home-hop"}:
+                continue
+            row = raw[source]
+            g = "LC" if key.startswith("lc-") else "HOME"
+            item = nodes.candidate(
+                nodes.from_profile(row, sources.app_settings(root)), g, row["Remarks"], source
+            )
+            nodes.put(draft, item, confirmed=True)
+            lines.append(item["alias"] + " → " + EXITS[g])
+        require(lines, "旧版没有可迁移节点，请从本地节点库选择")
+
+        def done():
+            self.commit(draft, "已保存旧版节点的本地引用。旧文件未修改。")
+            self.guide()
+            if self.stage == 3:
+                for name, item in self.importer.options.items():
+                    if item["Id"] == saved["rule_id"]:
+                        self.importer.source.set(name)
+                        self.importer.load()
+                        break
+
+        confirm(
+            self.root,
+            "核对旧节点及归属",
+            "\n".join(lines) + "\n请核实身份和归属，旧设置会保留。",
+            "确认迁移",
+            done,
+        )
 
     def diagnose_here(self):
         self.diagnose(False)
 
     def diagnose(self, show=True):
         loc = self.p.get("location")
-        focus = self.modes.selection()
 
         def done(report):
-            if self.dirty:
+            if self.draft.dirty:
                 report["modes"] = []
-                report["draft"] = "未发布的草稿不参与加载检查"
-            if self.report.get("lastError"):
-                report["lastError"] = self.report["lastError"]
+                report["draft"] = "当前草稿尚未生成，不参与加载检查"
+            if self.error:
+                report["lastError"] = self.error
             self.report = report
-            self.draw(False, focus[0] if focus else None)
-            self.log.configure(state="normal")
-            self.log.delete("1.0", "end")
-            self.log.insert("end", self.redacted())
-            self.log.configure(state="disabled")
-            self.status.set("只读检查完成。详情见「诊断与恢复」。加载匹配不代表出口已验证。")
+            self.loaded = {
+                k: "已匹配" if row["loaded"] else "未匹配"
+                for k, row in zip(self.p["modes"], report["modes"])
+            }
+            if not self.draft.dirty and self.draft.base:
+                self.rescan()
+            info = [f"{k}　{v}" for k, v in report["steps"].items()]
+            for i, (k, row) in enumerate(zip(self.p["modes"], report["modes"]), 1):
+                info.append(
+                    f"组合 {i}　{self.loaded[k]}　·　绑定 {row['managed']}　·　出口 {self.tests.get(k, '待验证')}"
+                )
+            self.log_text("\n".join(info))
             if show:
                 self.tabs.select(3)
+            found = [self.p["modes"][k]["name"] for k, v in self.loaded.items() if v == "已匹配"]
+            self.tracked = (
+                "加载核对匹配「"
+                + "、".join(found)
+                + "」。已比对所选文件、运行配置和主监听进程。公网出口仍需单独验证。"
+                if found
+                else "未核对到已加载的智能节点。请在 v2rayN 选择已导入的对应节点并重载，再检查。"
+            )
+            self.paint_home()
+            bad = [k + " · " + v for k, v in report["steps"].items() if v != "通过"]
+            self.notice(bad[0] if bad else self.tracked)
 
-        self.later("读取已发布状态", lambda: verify.diagnose(self.folder, loc), done)
-
-    def redacted(self):
-        data = deepcopy(self.report)
-        for i, row in zip(self.p["modes"], data.get("modes", [])):
-            row["egress"] = self.tests.get(i, "未验证")
-        return json.dumps(data, ensure_ascii=False, indent=2)
-
-    def copy(self, value):
-        self.root.clipboard_clear()
-        self.root.clipboard_append(value)
+        self.later("只读检查加载状态", lambda: verify.diagnose(self.folder, loc), done)
 
     def copy_report(self):
-        require(self.report, "请先执行只读诊断")
-        self.copy(self.redacted())
-        self.status.set("已复制脱敏诊断。不含原始 IP、识别码、路径、名称和配置。")
+        require(self.report or self.error, "请先运行只读诊断")
+        redacted = deepcopy(self.report)
+        if self.error:
+            redacted["lastError"] = self.error
+        for mid, row in zip(self.p["modes"], redacted.get("modes", [])):
+            row["egress"] = self.tests.get(mid, "未验证")
+        self.copy(json.dumps(redacted, indent=2, ensure_ascii=False))
+        self.notice("已复制脱敏诊断。不会包含原地址、节点名称、安装路径、规则内容或凭据。")
 
-    def establish(self):
-        mid = self.saved_id()
-        if ask(
-            "建立 30 分钟出口对照",
-            "通过所选组合的两个节点分别访问公网 IP 回显站，临时运行独立 Xray。请先独立核实原节点归属。继续？",
-        ):
+    def network(self):
+        mid = self.mode_choices[self.pick.get()]
+        win = Dialog(self.root, "可选出口验证 · " + self.pick.get(), "network", 720)
+        text(
+            win.body,
+            "仅在你明确选择后访问两站并比较公网 IPv4。生成和使用智能节点不要求做此验证。切换期间请勿测试。",
+            "Body",
+            wraplength=650,
+        )
+        for tag, domain in policy.TARGETS.items():
+            text(win.body, domain + " → " + EXITS[tag], "Strong")
+        text(
+            win.body,
+            "建立对照时通过已选两条原线路分别访问回显站。请独立核实节点身份。对照仅在本次会话保留 30 分钟。",
+            "Muted",
+            wraplength=640,
+        )
+
+        def targets():
+            def add():
+                draft = deepcopy(self.p)
+                for tag, domain in reversed(list(policy.TARGETS.items())):
+                    r = dict(
+                        enabled=True,
+                        ruleType=1,
+                        remarks="出口检测 " + EXITS[tag],
+                        outboundTag=tag,
+                        domain=["full:" + domain],
+                    )
+                    if r not in draft["rules"]:
+                        editor.edit_rule(draft, r, kind="手动添加的出口检测", index=0)
+                self.commit(draft, "已手动添加检测规则。请检查优先级后保存更新，并在 v2rayN 重载。")
+                win.destroy()
+                self.tabs.select(2)
+
+            confirm(
+                win,
+                "置顶两条可选的检测规则",
+                "仅为上述两个域名新增缺少的本地规则，优先于现有阻断和直连。不会写回原规则集。确认继续？",
+                "确认添加",
+                add,
+                True,
+            )
+
+        button(line(win.body), "手动添加两条出口检测规则", targets, key="targets")
+
+        def establish():
             self.reference = None
+            win.destroy()
 
-            def done(result):
-                self.reference = result
-                self.status.set(
-                    "已获得两个不同的出口对照，有效 30 分钟，仅本次会话。请在 v2rayN 切换组合后验证。"
-                )
+            def done(value):
+                self.reference = value
+                self.notice("已得到两个不同的出口对照。选中对应组合后，可执行出口比较。")
 
-            self.later("建立对照", lambda: verify.establish(self.folder, mid), done)
+            self.later("建立出口对照", lambda: verify.establish(self.folder, mid), done)
 
-    def verify(self):
-        mid = self.saved_id()
-        if ask("主动检测", "经 v2rayN 主 mixed 端口访问两站并与对照比较。检测期间请勿切换节点。继续？"):
+        def compare():
+            win.destroy()
             self.tests[mid] = "待验证"
-            self.draw(False, mid)
+            self.paint_home()
 
-            def done(result):
-                self.tests[mid] = "两站一致" if set(result.values()) == {"与对照一致"} else "不一致"
-                self.draw(False, mid)
-                self.status.set(
-                    "　".join(k + " " + v for k, v in result.items()) + "。仅代表本次两站 IPv4 结果。"
-                )
+            def done(res):
+                self.tests[mid] = "两站一致" if set(res.values()) == {"与对照一致"} else "不一致"
+                self.notice("　".join(EXITS[k] + " " + v for k, v in res.items()) + "。仅限本次两站 IPv4。")
+                self.paint_home()
 
-            self.later("检查加载并比较出口", lambda: verify.compare(self.folder, mid, self.reference), done)
+            self.later(
+                "核对加载并比较公网出口", lambda: verify.compare(self.folder, mid, self.reference), done
+            )
+
+        button(win.actions, "联网建立对照", establish, key="baseline")
+        win.present("联网比较当前组合", compare)
 
 
 if __name__ == "__main__":
@@ -894,11 +1420,20 @@ if __name__ == "__main__":
     root = tk.Tk()
     if "--smoke" in sys.argv:
         with tempfile.TemporaryDirectory() as d:
-            app = App(root, Path(d))
-            for tab in range(4):
-                app.tabs.select(tab)
+            app = App(root, Path(d), auto=False)
+            for n in range(4):
+                app.tabs.select(n)
                 root.update()
-            root.destroy()
+            app.close()
     else:
-        App(root)
+        try:
+            app = App(root)
+        except Exception as exc:
+            from tkinter import messagebox
+
+            messagebox.showerror(
+                "本地数据读取失败", reason(exc) + "。已保留本地文件，请核对用户目录和上次备份。"
+            )
+            root.destroy()
+            raise SystemExit(1)
         root.mainloop()

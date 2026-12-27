@@ -36,12 +36,12 @@ jobs:
           if (!(Test-Path -LiteralPath $core)) { throw 'Missing Xray executable' }
           "P3_CORE=$core" >> $env:GITHUB_ENV
           "P3_BUNDLE=1" >> $env:GITHUB_ENV
-      - name: Launch ZIP and test synthetic profiles in a Unicode path
+      - name: Launch client and test synthetic profiles in a Unicode path
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $target = Join-Path $env:RUNNER_TEMP '中文 双出口 P3D'
-          Expand-Archive -LiteralPath 'deployments/nat-home-egress/P3D2-Windows.zip' -DestinationPath $target
+          Copy-Item -LiteralPath 'deployments/nat-home-egress/client' -Recurse -Destination $target
           Set-Location -LiteralPath $target
           & '.\start.cmd' --smoke
           if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
@@ -50,6 +50,14 @@ jobs:
       - name: Test the official GUI clipboard with synthetic local nodes
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/interaction.py
+      - name: Collect synthetic client windows only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: p3d3-screens
+          path: ${{ runner.temp }}/evidence/*.png
+          retention-days: 7
+          if-no-files-found: warn
       - name: Verify native and custom routing with the official Windows client
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/official.py
