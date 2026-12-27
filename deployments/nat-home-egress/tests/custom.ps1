@@ -91,7 +91,13 @@ if (!$edit -or !$open) {
         $ids=@()
         foreach ($c in $w.FindAll($tree,[System.Windows.Automation.Condition]::TrueCondition)) {
             if ($c.Current.ControlType -in @($types::Edit,$types::ComboBox,$types::Window) -and
-                $c.Current.AutomationId -match '^[a-zA-Z0-9_]{1,32}
+                $c.Current.AutomationId -match '^[a-zA-Z0-9_]{1,32}$') { $ids+=$c.Current.AutomationId }
+        }
+        Write-Host "probe import: fixture controls $($ids -join ',')"
+    }
+    throw 'Open dialog file controls not resolved'
+}
+Write-Host 'probe import: verified native file name control'
 $edit.GetCurrentPattern($value).SetValue($source.FullName)
 if ($edit.GetCurrentPattern($value).Current.Value -ne $source.FullName) { throw 'File selection mismatch' }
 $openJob=[ModalAction]::Open($open.GetCurrentPattern($invoke))
@@ -102,48 +108,6 @@ for ($n=0;$n -lt 15;$n++) {
     Start-Sleep -Milliseconds 100
 }
 if ($n -ge 15) { throw 'Copy not confirmed' }
-$core=Get-RequiredControl 'cmbCoreType' '' $types::ComboBox
-$select=[System.Windows.Automation.SelectionPattern]::Pattern
-$selected=$core.GetCurrentPattern($select).Current.GetSelection()
-if ($selected.Count -ne 1 -or $selected[0].Current.Name -ne 'Xray') {
-    $core.GetCurrentPattern($expand).Expand()
-    $xray=Get-RequiredControl '' 'Xray' $types::ListItem
-    $xray.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $core.GetCurrentPattern($expand).Collapse()
-}
-$socks=Get-RequiredControl 'txtPreSocksPort' '' $types::Edit
-if ($socks.GetCurrentPattern($value).Current.Value -notin @('','0')) { throw 'Unexpected front proxy' }
-$alias=Get-RequiredControl 'txtRemarks' '' $types::Edit
-$alias.GetCurrentPattern($value).SetValue($Label)
-if ($alias.GetCurrentPattern($value).Current.Value -ne $Label) { throw 'Remark mismatch' }
-$save=Get-RequiredControl 'btnSave' '' $types::Button
-$saveJob=[ModalAction]::Open($save.GetCurrentPattern($invoke))
-for ($n=0;$n -lt 45;$n++) {
-    Start-Sleep -Milliseconds 120
-    if (!(Get-FixtureControl 'btnSave' '' $types::Button 1)) {
-        Write-Host 'probe import: saved with v2rayN 7.25.6'
-        exit 0
-    }
-}
-throw 'Save not confirmed'
-) { $ids+=$c.Current.AutomationId }
-        }
-        Write-Host "probe import: fixture controls $($ids -join ',')"
-    }
-    throw 'Open dialog file controls not resolved'
-}
-Write-Host 'probe import: verified native file name control'
-$edit.GetCurrentPattern($value).SetValue($source.FullName)
-if ($edit.GetCurrentPattern($value).Current.Value -ne $source.FullName) { throw 'File selection mismatch' }
-$open=Get-RequiredControl '1' '' $types::Button
-$openJob=[ModalAction]::Open($open.GetCurrentPattern($invoke))
-Write-Host 'probe import: verify copied GUID and Xray selection'
-for ($n=0;$n -lt 55;$n++) {
-    $addr=Get-FixtureControl 'txtAddress' '' $types::Edit 3
-    if ($addr -and $addr.GetCurrentPattern($value).Current.Value -match '^[a-f0-9-]{36}\.json$') { break }
-    Start-Sleep -Milliseconds 100
-}
-if ($n -ge 55) { throw 'Copy not confirmed' }
 $core=Get-RequiredControl 'cmbCoreType' '' $types::ComboBox
 $select=[System.Windows.Automation.SelectionPattern]::Pattern
 $selected=$core.GetCurrentPattern($select).Current.GetSelection()
