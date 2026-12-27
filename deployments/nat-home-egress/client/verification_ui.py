@@ -8,6 +8,7 @@ from tkinter import ttk
 
 import editor
 import policy
+import publish
 import verify_windows as verify
 from common import Refused, reason, require
 from widgets import Dialog, button, combo, enable, line, text
@@ -59,36 +60,83 @@ def expire(app):
     return False
 
 
+def observe_activity(app, code, runtime, checked, rules_ok=True):
+    """Keep a comparison only while its mode, version and actual listener still match."""
+    state = app.validation
+    changed = code != "ready" or not rules_ok or not runtime or state.get("runtime") != runtime
+    state.update(code=code, runtime=runtime, checkedUTC=checked)
+    if changed:
+        if state["outcome"] in ("通过", "不一致") or state["measured"]:
+            state.update(
+                comparison=statuses("待重新比较"),
+                measured={},
+                outcome="未比较",
+                summary="加载、进程或规则已变化，请核对后重新比较。",
+                detail="",
+            )
+        state.pop("comparedUTC", None)
+        app.tests.pop(state["mid"], None)
+
+
+def _stamp(value):
+    return isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?\+00:00", value
+    )
+
+
 def redacted(app):
-    # Only explicitly classified fields cross the clipboard boundary. In particular, no raw
-    # exception messages, selected names, node IDs, mode IDs, paths, or baseline values.
-    source = app.report
+    # Never copy labels, paths, observations, exceptions or addresses. No I/O on export.
+    data, source = app.validation, app.report
+    if data and data.get("checkedUTC") != source.get("checkedUTC"):
+        source = {}
     result = {key: source[key] for key in ("schema", "tun", "strictRequested", "draft") if key in source}
-    stamp = source.get("generatedUTC")
-    if isinstance(stamp, str) and re.fullmatch(
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?\+00:00", stamp
+    for key, value in (
+        ("generatedUTC", source.get("generatedUTC")),
+        ("checkedUTC", (data or source).get("checkedUTC")),
     ):
-        result["generatedUTC"] = stamp
+        if _stamp(value):
+            result[key] = value
     result["steps"] = {k: ("通过" if v == "通过" else "未通过") for k, v in source.get("steps", {}).items()}
     result["modes"] = []
-    for mid, row in zip(sorted(app.p["modes"]), source.get("modes", [])):
+    for row in source.get("modes", []):
         safe = {key: row[key] for key in ("number", "copies", "managed", "loaded", "code") if key in row}
-        safe["egress"] = app.tests.get(mid, "未验证")
-        result["modes"].append(safe)
+        result["modes"].append(dict(safe, egress="未验证"))
     if app.error:
         result["lastError"] = "上一步未完成，请在本机查看原因"
-    data = app.validation
     result["network"] = "未执行"
     if data:
+        target = sorted(app.p["modes"]).index(data["mid"]) + 1
+        code = data["code"]
         ref = app.reference
-        result["network"] = dict(
-            target=sorted(app.p["modes"]).index(data["mid"]) + 1,
-            activity=data["code"],
-            baseline="有效" if ref and ref.remaining() > 0 else "未建立或无效",
-            reference=data["sample"],
-            comparison=data["comparison"],
-            result=data["outcome"],
+        valid = bool(
+            ref
+            and ref.remaining() > 0
+            and ref.mid == data["mid"]
+            and ref.version == data["version"] == app.draft.base
         )
+        row = next((r for r in result["modes"] if r["number"] == target), None)
+        if row is None:
+            row = dict(number=target)
+            result["modes"].append(row)
+        outcome = data["outcome"]
+        comparison = data["comparison"]
+        if outcome in ("通过", "不一致") and not (valid and code == "ready" and data.get("runtime")):
+            outcome, comparison = "未比较", statuses("待重新比较")
+        row.update(
+            code=code,
+            loaded=code == "ready",
+            egress={"通过": "符合预期", "不一致": "不一致", "未完成": "未完成"}.get(outcome, "未验证"),
+        )
+        result["network"] = dict(
+            target=target,
+            activity=code,
+            baseline="有效" if valid else "未建立或无效",
+            reference=data["sample"],
+            comparison=comparison,
+            result=outcome,
+        )
+        if outcome in ("通过", "不一致") and _stamp(data.get("comparedUTC")):
+            result["network"]["comparedUTC"] = data["comparedUTC"]
     return result
 
 
@@ -230,7 +278,7 @@ class Panel(Dialog):
     def display_local(self, info):
         self.state_info = info
         state = self.model()
-        state["code"] = info["code"]
+        observe_activity(self.app, info["code"], info["runtime"], publish.now(), info["rules_ok"])
         self.activity.set(
             f"v2rayN 活动项　{info['kind']} · {info['active']}　　目标自定义配置 · {info['target']}"
         )
@@ -248,8 +296,6 @@ class Panel(Dialog):
                 labels.append(TAGS[tag] + row + check["reason"].split("、")[0])
             self.rules.set("暂不能比较　" + "  ·  ".join(labels))
             self.rule_btn.configure(text="预览修复")
-        if info["code"] != "ready" or not info["rules_ok"]:
-            state["measured"].clear()
         if info["code"] == "config" and self.app.reference:
             self.app.reference = None
             self.app.tests = {}
@@ -260,15 +306,6 @@ class Panel(Dialog):
                 summary="本机配置无法核实，旧对照已失效。请按上方提示处理后重新建立对照。",
                 detail="",
             )
-        elif info["code"] != "ready" or not info["rules_ok"]:
-            if state["outcome"] in ("通过", "不一致"):
-                state.update(
-                    comparison=statuses("待重新比较"),
-                    outcome="未比较",
-                    summary="当前加载或规则已变化，请核对后重新比较。",
-                    detail="",
-                )
-                self.app.tests = {}
         self.app.loaded = {info["mid"]: "已匹配" if info["code"] == "ready" else "未匹配"}
 
     def next_step(self):
@@ -410,8 +447,11 @@ class Panel(Dialog):
             return
         state = self.model()
         mid = state["mid"]
+        # A panel observation supersedes the last all-mode report, even if this check fails.
+        app.report = {}
         ref = app.reference
         if stage != "inspect":
+            state.pop("comparedUTC", None)
             state.update(comparison=statuses("未请求"), measured={}, outcome="未比较", detail="")
             app.log_text("正在重新验证出口…")
             app.tests = {}
@@ -448,7 +488,9 @@ class Panel(Dialog):
             if stage == "compare":
                 require(local["code"] == "ready", local["detail"])
                 require(local["rules_ok"], "请先核对检测规则，未发送比较请求")
-                return verify.compare(app.folder, mid, ref, progress, on_ip=on_ip)
+                return verify.compare(
+                    app.folder, mid, ref, progress, on_ip=on_ip, expected_runtime=local["runtime"]
+                )
 
         job = app.pool.submit(work)
 
@@ -483,6 +525,7 @@ class Panel(Dialog):
                         else "不要据此切换线路。请核对分流规则和节点归属，再重新取样。"
                     )
                     state["outcome"] = "通过" if ok else "不一致"
+                    state["comparedUTC"] = publish.now()
                     app.tests[mid] = "符合预期" if ok else "不一致"
                 elif state["outcome"] == "未完成":
                     state.update(summary="已重新核对本机状态。", detail="", outcome="未比较")
@@ -503,7 +546,9 @@ class Panel(Dialog):
                 if stage == "compare":
                     app.tests[mid] = "未完成"
                 if isinstance(exc, verify.Gate) or stage == "inspect" or not self.state_info:
-                    state["code"] = getattr(exc, "code", "unknown")
+                    state.update(
+                        code=getattr(exc, "code", "unknown"), runtime=None, checkedUTC=publish.now()
+                    )
                     self.state_info = None
                     self.loading.set("请检查当前节点和本机配置，再点「重新核对加载」。")
                     app.loaded = {}

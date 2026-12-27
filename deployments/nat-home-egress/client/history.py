@@ -1,5 +1,6 @@
 """Opt-in local archive retention. No traversal of a v2rayN installation or linked paths."""
 
+import hashlib
 import os
 import re
 import stat
@@ -17,6 +18,9 @@ _ID = re.compile(r"[0-9a-f]{32}")
 _OWNED = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 PREF = "retention.json"
+STAGE = "cleanup"
+TICKET = "cleanup.json"
+UNCLAIMED = "待清理区或清理记录不匹配。已停止，请保留原件，按 F1 查看「清理中断」"
 UNSAFE = "存档路径包含链接、共享文件或外部目录。请保留原件并检查本工具的存储位置"
 BROKEN = "存档记录缺失、损坏或引用不明确。请保留已有文件，核对版本、草稿和绑定记录"
 CHANGED = "预览后存档发生变化。请重新预览"
@@ -62,7 +66,7 @@ def _root(folder):
 def _lock(folder, allow_pending=False):
     try:
         folder = _root(folder)
-        with transaction(folder):
+        with transaction(folder, archive=True):
             if not allow_pending:
                 require(
                     not _exists(folder / "pending.json"),
@@ -119,7 +123,7 @@ def _separate(folder, location):
         actual = path.resolve()
         # Both lexical and resolved paths matter if a portable installation was relocated.
         for candidate in (path, actual):
-            for child in ("versions", "backups"):
+            for child in ("versions", "backups", STAGE, TICKET):
                 store = folder / child
                 require(not (candidate.is_relative_to(store) or store.is_relative_to(candidate)), UNSAFE)
 
@@ -134,6 +138,92 @@ def _document(folder, project):
     )
     if project.get("location"):
         _separate(folder, project["location"])
+
+
+def _fingerprint(path, attrs):
+    # Keep only the file identity and a byte digest. Never copy credentials or absolute paths into a ticket.
+    return [attrs[1], hashlib.sha256(path.read_bytes()).hexdigest()]
+
+
+def _ticket(base, paths, files, parents, dev):
+    record = dict(
+        schema=1,
+        version=base.name,
+        device=dev,
+        directory=parents[base][1],
+        imports=parents[base / "import"][1],
+        files={p.name: _fingerprint(p, files[p]) for p in paths},
+    )
+    return dict(record, check=digest(record))
+
+
+def _remaining(folder, record, dev, files, parents):
+    """Validate one outstanding rename. Only a suffix of the fixed deletion order may remain."""
+    stage = folder / STAGE
+    if record is None:
+        require(not _exists(stage) and not _exists(folder / TICKET), UNCLAIMED)
+        return None
+    require(
+        isinstance(record, dict)
+        and set(record) == {"schema", "version", "device", "directory", "imports", "files", "check"}
+        and record["schema"] == 1
+        and record["device"] == dev
+        and record["check"] == digest({k: v for k, v in record.items() if k != "check"})
+        and _OWNED.fullmatch(record["version"]),
+        UNCLAIMED,
+    )
+    names = record["files"]
+    require(isinstance(names, dict) and {"manifest.json", "project.json"} < names.keys(), UNCLAIMED)
+    configs = sorted(names.keys() - {"project.json", "manifest.json"})
+    require(
+        all(re.fullmatch(r"[0-9a-f]{32}\.json", name) for name in configs)
+        and all(
+            isinstance(value, list)
+            and len(value) == 2
+            and type(value[0]) is int
+            and _SHA.fullmatch(value[1])
+            for value in names.values()
+        ),
+        UNCLAIMED,
+    )
+    source = folder / "versions" / record["version"]
+    moved = _exists(stage)
+    require(not (moved and _exists(source)), UNCLAIMED)
+    if not moved and not _exists(source):
+        # Removal finished, but the process did not get to remove the receipt.
+        return []
+    base = stage if moved else source
+    imports = base / "import"
+    order = [imports / name for name in configs] + [
+        imports,
+        base / "project.json",
+        base / "manifest.json",
+        base,
+    ]
+    found = {base}
+    for directory, key in ((base, "directory"), (imports, "imports")):
+        if directory in found:
+            attrs = _identity(directory, dev, True)
+            require(attrs[1] == record[key], UNCLAIMED)
+            parents[directory] = attrs
+            found.update(directory.iterdir())
+    remaining = order[-len(found) :]
+    require(found == set(remaining) and (moved or remaining == order), UNCLAIMED)
+    for path in remaining:
+        if path not in (base, imports):
+            attrs = _identity(path, dev)
+            require(_fingerprint(path, attrs) == names[path.name], UNCLAIMED)
+            files[path] = attrs
+    # A crash before the rename left a complete, normal version. The current retention
+    # plan, including any new references, decides its fate. Only the receipt is obsolete.
+    return remaining if moved else []
+
+
+def _incomplete(version):
+    raise Refused(
+        f"本地版本 {version} 缺少文件，可能是旧版清理中断或存档损坏。已暂停清理。"
+        "请保留整个目录，按 F1 查看「残缺版本」恢复步骤，勿自行删除"
+    )
 
 
 def _inventory(folder, keep):
@@ -193,10 +283,11 @@ def _inventory(folder, keep):
             continue
         require(directory, UNSAFE)
         version = base.name
-        require(
-            {f.name for f in entries(base)} == {"project.json", "manifest.json", "import"},
-            "生成版内有未识别文件或缺少文件。请保留原件，核实后重新预览",
-        )
+        names = {f.name for f in entries(base)}
+        expected = {"project.json", "manifest.json", "import"}
+        require(names <= expected, "生成版内有未识别文件。请保留原件，核实后重新预览")
+        if names != expected:
+            _incomplete(version)
         paths = [base / "project.json", base / "manifest.json"]
         configs = entries(base / "import")
         for f in paths + configs:
@@ -209,7 +300,11 @@ def _inventory(folder, keep):
             and all(_ID.fullmatch(k) and _SHA.fullmatch(v) for k, v in manifest["files"].items()),
             BROKEN,
         )
-        require({p.name for p in configs} == {mid + ".json" for mid in manifest["files"]}, BROKEN)
+        config_names = {p.name for p in configs}
+        expected = {mid + ".json" for mid in manifest["files"]}
+        require(config_names <= expected, BROKEN)
+        if config_names != expected:
+            _incomplete(version)
         _, project, info = publish.revision(folder, version)
         _document(folder, project)
         require(info == manifest and info["rules"] == digest(policy.export_rules(project))[:12], BROKEN)
@@ -241,6 +336,7 @@ def _inventory(folder, keep):
         linked_files.add(item["file"].casefold())
         for prefix in ("", "old_") if item["backup"] is not None else ("",):
             key = publish.identifier(item[prefix + "version"])
+            require(key in versions_meta and mid in versions_meta[key][0], BROKEN)
             hashes, data = versions_meta[key]
             require(data == item["data"] and hashes[mid] == item[prefix + "hash"], BROKEN)
             protected.add(key)
@@ -269,6 +365,10 @@ def _inventory(folder, keep):
             continue
         files[path.stem] = path
     require(required.keys() <= files.keys() and (not files or _exists(folder / "managed.json")), BROKEN)
+    # A protected ID must still have its full, verified source in versions. A ticket is never a substitute.
+    pending = _remaining(folder, state_file(TICKET), dev, identities, parents)
+    require(pending is None or cur["active"], BROKEN)
+    waiting = sum(identities[p][3] for p in pending or () if p in identities)
     # Earlier versions used second precision. Keep every tie at the cutoff.
     ordered = sorted(dates.values(), reverse=True)
     cutoff = ordered[min(keep, len(ordered)) - 1] if ordered else None
@@ -295,24 +395,27 @@ def _inventory(folder, keep):
         enabled=pref["enabled"],
         versions=len(dates),
         backups=len(files),
-        bytes=size(owned) + amount(files.values()),
+        pending_cleanup=pending is not None,
+        bytes=size(owned) + amount(files.values()) + waiting,
         drop_versions=len(doomed),
         drop_backups=len(extras),
-        free=size(doomed) + amount(extras),
+        free=size(doomed) + amount(extras) + waiting,
         protected=len(protected),
         ignored=ignored,
         token=token,
     )
-    return plan, doomed, extras, identities, parents, dev
+    return plan, doomed, extras, identities, parents, dev, pending
 
 
 def summary(folder):
     """Display-only read. Never acquire a writer lock in the background or return an approval token."""
     folder = _root(folder)
     if not _exists(folder):
-        return dict(enabled=False, keep=DEFAULT_KEEP, versions=0, backups=0, bytes=0, free=0)
+        return dict(
+            enabled=False, keep=DEFAULT_KEEP, versions=0, backups=0, bytes=0, free=0, pending_cleanup=False
+        )
     require(not _exists(folder / "pending.json"), "更新中断，请先恢复，未清理存档")
-    require(not _exists(folder / "publishing.lock"), "正在保存，请稍后预览")
+    require(not _exists(folder / "publishing.lock"), "可能正在保存，请稍后点「预览与清理」核对")
     plan = _inventory(folder, None)[0]
     plan.pop("token")
     return plan
@@ -337,28 +440,50 @@ def disable(folder):
 
 
 def _clear(folder, inventory):
-    plan, versions, spare, files, parents, dev = inventory
+    _, versions, spare, files, parents, dev, pending = inventory
     removed = dict(versions=0, backups=0, freed=0)
+    ticket, stage = folder / TICKET, folder / STAGE
+    root_identity = _identity(folder, dev, True)[:2]
 
     def guard():
         _root(folder)
-        require(not _exists(folder / "pending.json"), CHANGED)
+        require(
+            _identity(folder, dev, True)[:2] == root_identity and not _exists(folder / "pending.json"),
+            CHANGED,
+        )
         for name in ("current.json", "managed.json", "draft.json", PREF):
             path = folder / name
             require((_identity(path, dev) if _exists(path) else None) == files.get(path), CHANGED)
 
-    def check(path):
+    def check(path, directory=False):
         # Parent times change as siblings are removed. Directory identity must remain stable.
-        parent = path.parent
+        parent = path if directory else path.parent
         while parent != folder:
             require(_identity(parent, dev, True)[:2] == parents[parent][:2], CHANGED)
             parent = parent.parent
-        require(_identity(path, dev) == files[path], CHANGED)
+        if not directory:
+            require(_identity(path, dev) == files[path], CHANGED)
 
     def remove(path):
         check(path)
         path.unlink()
         removed["freed"] += files[path][3]
+
+    def finish(paths):
+        for path in paths:
+            guard()
+            check(ticket)
+            if path in parents:
+                check(path, True)
+                path.rmdir()
+            else:
+                remove(path)
+        guard()
+        check(ticket)
+        require(not _exists(stage), CHANGED)
+        ticket.unlink()
+        if paths:
+            removed["versions"] += 1
 
     try:
         guard()
@@ -366,6 +491,8 @@ def _clear(folder, inventory):
             require(_identity(path, dev, True) == attrs, CHANGED)
         for path in files:
             check(path)
+        if pending is not None:
+            finish(pending)
         # Orphan copies first, while every matching source manifest is still available.
         for path in spare:
             guard()
@@ -378,17 +505,26 @@ def _clear(folder, inventory):
                 require(_identity(directory, dev, True) == parents[directory], CHANGED)
             for path in paths:
                 check(path)
+            record = _ticket(base, paths, files, parents, dev)
+            require(not _exists(ticket) and not _exists(stage), UNCLAIMED)
+            atomic(ticket, record)
+            files[ticket] = _identity(ticket, dev)
+            require(file_json(ticket) == record, CHANGED)
+            guard()
+            check(base, True)
             for path in paths:
-                remove(path)
-            for directory in (base / "import", base):
-                require(_identity(directory, dev, True)[:2] == parents[directory][:2], CHANGED)
-                directory.rmdir()
-            removed["versions"] += 1
+                check(path)
+            require(not _exists(stage), CHANGED)
+            base.rename(stage)
+            finish(_remaining(folder, record, dev, files, parents))
     except (OSError, Refused) as exc:
+        message = (
+            "文件可能被占用或没有删除权限。请解除占用或核对权限，再重新预览并确认。"
+            if isinstance(exc, PermissionError)
+            else reason(exc)
+        )
         raise Refused(
-            f"清理已停止，已移除 {removed['versions']} 版和 {removed['backups']} 份备份。"
-            + reason(exc)
-            + "。请保留其余文件，重新预览"
+            f"清理已停止，已移除 {removed['versions']} 版和 {removed['backups']} 份备份。" + message
         ) from None
     return removed
 

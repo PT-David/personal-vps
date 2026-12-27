@@ -114,6 +114,12 @@ def observe(loc):
 
 
 def diagnose(folder=DEFAULT, loc=None):
+    return inspect_all(folder, loc)[0]
+
+
+def inspect_all(folder, loc):
+    """Return the diagnostic and a separate, memory-only identity for the observed runtime."""
+    runtime = None
     report = dict(schema=3, steps={}, modes=[], network="未请求网络")
 
     def check(stage, fn):
@@ -129,7 +135,7 @@ def diagnose(folder=DEFAULT, loc=None):
     if not loc and snapshot:
         loc = snapshot[1]["location"]
     if not loc:
-        return report
+        return report, None
     root = Path(loc["data"])
     check("程序与核心版本", lambda: sources.check_version(loc))
     app = check("全局设置", lambda: sources.app_settings(root))
@@ -146,6 +152,8 @@ def diagnose(folder=DEFAULT, loc=None):
     seen = check("主 mixed 与进程归属", lambda: observe(loc))
     if snapshot and loc == snapshot[1]["location"]:
         directory, p, manifest = snapshot
+        if seen:
+            runtime = digest((directory.name, seen))
         report["generatedUTC"] = manifest["utc"]
         check("节点及基线与生成版一致", lambda: identical(p, manifest))
         records = check("绑定记录", lambda: publish.managed(folder))
@@ -193,7 +201,7 @@ def diagnose(folder=DEFAULT, loc=None):
                     egress="未验证",
                 )
             )
-    return report
+    return report, runtime
 
 
 def identical(project, manifest):
@@ -338,12 +346,13 @@ def inspect_mode(folder, mid):
     target, code, detail = _selection(folder, p, info, mid, index, kind)
     cfg = file_json(root / "import" / (mid + ".json"))
     rules = _rule_state(p, cfg)
+    runtime = None
     try:
         sources.check_version(loc)
         identical(p, info)
         if code == "selected":
             publish.syntax(loc, root / "import" / (mid + ".json"))
-            _checked_observation(folder, p, info, mid, index)
+            runtime = digest((root.name, _checked_observation(folder, p, info, mid, index)))
             code, detail = "ready", "活动自定义配置、运行文件和监听进程均匹配"
     except Gate as exc:
         code, detail = exc.code, reason(exc)
@@ -356,6 +365,7 @@ def inspect_mode(folder, mid):
         code=code,
         detail=detail,
         **rules,
+        runtime=runtime,
         version=root.name,
         mid=mid,
         tun=bool(sources.app_settings(data).get("TunModeItem", {}).get("EnableTun")),
@@ -493,7 +503,7 @@ def establish(folder, mid, progress=None):
     return Baseline(time.monotonic(), values, mid, root.name, info["project"], info["files"][mid])
 
 
-def compare(folder, mid, baseline, progress=None, *, on_ip=None):
+def compare(folder, mid, baseline, progress=None, *, on_ip=None, expected_runtime=None):
     publish.available(folder)
     root, p, info = publish.current(folder)
     check_baseline(baseline, mid, root, info)
@@ -503,6 +513,8 @@ def compare(folder, mid, baseline, progress=None, *, on_ip=None):
         "请将两条正确的无附加条件回显域名规则置顶，保存更新并重载，避免检测流量意外直连",
     )
     first = running(folder, mid)
+    if expected_runtime is not None and expected_runtime != digest((root.name, first)):
+        raise Gate("reload", "核对后监听进程发生变化，请重新核对加载。未发送比较请求")
     result = {}
 
     def unchanged():

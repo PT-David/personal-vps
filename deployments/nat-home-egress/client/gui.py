@@ -1,4 +1,4 @@
-"""P3D.4.2 Windows shell. Read-only setup, private drafts and explicit publication."""
+"""P3D.4.3 Windows shell. Read-only setup, private drafts and explicit publication."""
 
 import gc
 import json
@@ -68,7 +68,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("双出口分流  ·  P3D.4.2")
+        root.title("双出口分流  ·  P3D.4.3")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -79,7 +79,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 9))
         text(header, "双出口分流", "Title", "left")
-        text(header, "P3D.4.2", "Hint", "left")
+        text(header, "P3D.4.3", "Hint", "left")
         self.meta = tk.StringVar()
         self.status = tk.StringVar()
         text(header, self.meta, "Status", "right")
@@ -145,9 +145,21 @@ class App:
                 return
             win = Dialog(parent, "请检查这一步", "error")
             text(win.body, self.error, "Warning", wraplength=585)
-            text(
-                win.body, "已保存的草稿仍在。可以返回修改，或在设置中运行只读诊断。", "Body", wraplength=580
-            )
+            if step == "复核并清理本地存档":
+                self.archive.refresh()
+                text(
+                    win.body,
+                    "请保留待清理区和清理记录。按 F1 查看「清理中断」的处理步骤。",
+                    "Body",
+                    wraplength=580,
+                )
+            else:
+                text(
+                    win.body,
+                    "已保存的草稿仍在。可以返回修改，或在设置中运行只读诊断。",
+                    "Body",
+                    wraplength=580,
+                )
             win.actions.children["cancel"].pack_forget()
             win.present("返回", win.destroy)
 
@@ -941,6 +953,7 @@ class App:
                 "每个智能节点只能绑定一份独立配置",
             )
             publish.enroll_many(self.folder, mapping, confirm=True)
+            self.report = {}
             verification_ui.clear(self, "绑定状态已变化，请为所选组合建立对照。")
             win.destroy()
             self.rescan()
@@ -1267,6 +1280,7 @@ class App:
 
         def done():
             publish.unbind(self.folder, [mid], True)
+            self.report = {}
             verification_ui.clear(self, "绑定状态已变化，请重新建立对照。")
             self.scanned = {}
             self.loaded = {}
@@ -1334,7 +1348,12 @@ class App:
     def diagnose(self, show=True):
         loc = self.p.get("location")
 
-        def done(report):
+        def done(observation):
+            report, runtime = observation
+            report["checkedUTC"] = publish.now()
+            verification_ui.expire(self)
+            if not report["modes"] and self.validation:
+                verification_ui.invalidate(self, "未能确认当前加载，请重新核对出口。")
             if self.draft.dirty:
                 report["modes"] = []
                 report["draft"] = "当前草稿尚未生成，不参与加载检查"
@@ -1349,16 +1368,10 @@ class App:
                 self.rescan()
             info = []
             for k, row in zip(sorted(self.p["modes"]), report["modes"]):
-                if not row["loaded"] and self.validation.get("mid") == k:
-                    self.validation["code"] = row.get("code", "unknown")
-                    if self.tests.pop(k, None):
-                        self.validation.update(
-                            outcome="未比较",
-                            summary="加载状态已变，请重新核对后再比较。",
-                            detail="",
-                            comparison=verification_ui.statuses("待重新比较"),
-                            measured={},
-                        )
+                if self.validation.get("mid") == k:
+                    verification_ui.observe_activity(
+                        self, row.get("code", "unknown"), runtime, report["checkedUTC"]
+                    )
                 label = self.p["modes"][k]["name"]
                 code = verification_ui.REASONS.get(row.get("code"), self.loaded[k])
                 info.append(
@@ -1382,7 +1395,7 @@ class App:
             bad = [k + " · " + v for k, v in report["steps"].items() if v != "通过"]
             self.notice(bad[0] if bad else self.tracked)
 
-        self.later("只读检查加载状态", lambda: verify.diagnose(self.folder, loc), done)
+        self.later("只读检查加载状态", lambda: verify.inspect_all(self.folder, loc), done)
 
     def copy_report(self):
         verification_ui.expire(self)

@@ -18,7 +18,7 @@ def amount(n):
 def totals(p):
     return (
         f"{p['versions']} 个版本　{p['backups']} 份备份　占用 {amount(p['bytes'])}　"
-        f"可释放 {amount(p['free'])}"
+        f"可释放 {amount(p['free'])}" + ("　·　有待续清理" if p.get("pending_cleanup") else "")
     )
 
 
@@ -81,6 +81,7 @@ class HistoryBar:
         )
 
     def completed(self, message):
+        self.app.error = ""
         self.refresh()
         self.app.notice(message)
         self.app.log_text(message)
@@ -170,12 +171,14 @@ class HistoryDialog(Dialog):
     def render(self, plan):
         self.plan = plan
         self.summary.set(totals(plan))
+        resume = "上次清理中断，确认后先处理已核验的剩余项目。" if plan["pending_cleanup"] else ""
         self.detail.set(
-            f"本次可移除 {plan['drop_versions']} 个完整版本、{plan['drop_backups']} 份备份。"
+            resume
+            + f"本次可移除 {plan['drop_versions']} 个完整版本、{plan['drop_backups']} 份备份。"
             + f"恢复引用保护 {plan['protected']} 个版本。跳过 {plan['ignored']} 个未识别项。"
         )
         enable(self.auto_btn, True)
-        enable(self.accept, plan["free"] > 0)
+        enable(self.accept, plan["free"] > 0 or plan["pending_cleanup"])
         self.fit()
 
     def configure_auto(self):
@@ -205,7 +208,8 @@ class HistoryDialog(Dialog):
         confirm(
             self,
             "确认一次性清理",
-            f"将删除 {plan['drop_versions']} 个旧版本和 {plan['drop_backups']} 份旧备份，"
+            ("将先完成上次已确认的清理，即使只剩空目录或清理记录。" if plan["pending_cleanup"] else "")
+            + f"本次选中 {plan['drop_versions']} 个完整旧版本和 {plan['drop_backups']} 份旧备份，"
             + f"预计释放 {amount(plan['free'])}。此操作不可撤销，自动清理设置不变。",
             "确认清理",
             go,

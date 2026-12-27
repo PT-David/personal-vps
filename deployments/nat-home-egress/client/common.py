@@ -75,9 +75,52 @@ def atomic_bytes(path, data):
 
 
 @contextmanager
-def transaction(folder):
+def _archive_lock(lock):
+    """POSIX has no O_TEMPORARY. Recover only our own unlocked cleanup marker."""
+    import fcntl
+    import stat
+
+    busy = "另一个窗口正在保存。请等它完成，再重新打开本工具"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        created = True
+    except FileExistsError:
+        attrs = lock.lstat()
+        require(stat.S_ISREG(attrs.st_mode) and attrs.st_nlink == 1 and 0 < attrs.st_size < 128, busy)
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        created = False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused(busy) from None
+        attrs = os.fstat(fd)
+        require(
+            stat.S_ISREG(attrs.st_mode) and attrs.st_nlink == 1 and os.path.samestat(attrs, lock.lstat()),
+            busy,
+        )
+        mark = f"archive-cleanup-v1 {attrs.st_dev} {attrs.st_ino}\n".encode("ascii")
+        if created:
+            require(os.write(fd, mark) == len(mark), busy)
+        else:
+            require(os.read(fd, 128) == mark, busy)
+        try:
+            yield
+        finally:
+            if os.path.samestat(attrs, lock.lstat()) and os.fstat(fd).st_nlink == 1:
+                lock.unlink()
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def transaction(folder, *, archive=False):
     folder.mkdir(exist_ok=True, parents=True, mode=0o700)
     lock = folder / "publishing.lock"
+    if archive and os.name == "posix":
+        with _archive_lock(lock):
+            yield
+        return
     try:
         # On Windows the kernel removes our exclusive marker even if the process is killed.
         # Never delete a marker owned by a concurrent or legacy client.

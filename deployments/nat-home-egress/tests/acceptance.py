@@ -5,13 +5,14 @@ listener ownership, temporary reference Xray processes, and Tk interactions are 
 """
 
 import gc
+import json
 import os
 import shutil
 import sqlite3
 import sys
 import tempfile
 import uuid
-from contextlib import closing
+from contextlib import ExitStack, closing
 from copy import deepcopy
 from dataclasses import replace
 from ipaddress import IPv4Address
@@ -133,6 +134,54 @@ def repair(driver, calls, paths, copies, mid):
     print("P3D4.2 misplaced rules blocked; cancel, reuse, draft, publish and reload gate OK", flush=True)
 
 
+def retry_cleanup(driver, folder):
+    """Hold the actual project open on Windows after the atomic rename, not a mocked unlink."""
+    import history
+
+    stage = folder / history.STAGE
+    move = Path.rename
+    with ExitStack() as handles:
+
+        def opened(path, dest):
+            result = move(path, dest)
+            if dest == stage:
+                handles.enter_context((stage / "project.json").open("rb"))
+            return result
+
+        with patch.object(Path, "rename", opened):
+            driver.confirm(fail=True)
+        assert (folder / history.TICKET).is_file() and driver.modal("error")
+        assert {p.name for p in stage.iterdir()} == {"project.json", "manifest.json"}
+        driver.snap("20-cleanup-stop")
+    driver.click("ok")
+    driver.click("history")
+    driver.fill("keep", "2")
+    driver.click("preview")
+    plan = driver.scope().plan
+    assert plan["pending_cleanup"] and plan["drop_versions"] == 1 and plan["drop_backups"] == 0
+    driver.snap("21-cleanup-retry")
+    driver.click("ok")
+    driver.confirm()
+    assert not stage.exists() and not (folder / history.TICKET).exists()
+    assert not history.preview(folder, 2)["pending_cleanup"]
+    print(
+        "P3D4.3 real Windows file held open after rename: 2/5 JSON files left in cleanup, 3 complete live versions. Release + preview + retry succeeded.",
+        flush=True,
+    )
+
+
+def check_export(driver, expected, passed):
+    driver.click("redacted")
+    data = json.loads(driver.root.clipboard_get())
+    network = data["network"]
+    row = next(r for r in data["modes"] if r["number"] == network["target"])
+    assert row["code"] == network["activity"] == expected
+    assert row["loaded"] == (expected == "ready")
+    assert (row["egress"] == "符合预期") == passed and (network["result"] == "通过") == passed
+    assert "checkedUTC" in data and ("comparedUTC" in network) == passed
+    return data
+
+
 def exercise(root, folder, mids, paths, port, active, evidence, misplaced=False):
     import history
     import policy
@@ -180,7 +229,7 @@ def exercise(root, folder, mids, paths, port, active, evidence, misplaced=False)
                 assert win.plan["drop_versions"] == 2 and win.plan["drop_backups"] == 6
                 driver.snap("12-history")
                 driver.click("ok")
-                driver.confirm()
+                retry_cleanup(driver, folder)
                 assert not app.busy and len(list((folder / "versions").iterdir())) == 2
                 assert history.preview(folder, 2)["free"] == 0
                 assert not history.preferences(folder)["enabled"]
@@ -188,6 +237,8 @@ def exercise(root, folder, mids, paths, port, active, evidence, misplaced=False)
                     "P3D4 storage: manual preview and confirmation; 2 versions + 6 backups removed; repeat 0",
                     flush=True,
                 )
+            driver.click("diagnose")
+            assert len(app.report["modes"]) == 3 and not calls
             driver.click("test")
             win = driver.scope()
             assert driver.modal("network") and win.state_info["mid"] == mids[0]
@@ -229,7 +280,14 @@ def exercise(root, folder, mids, paths, port, active, evidence, misplaced=False)
                 assert "两个出口均符合各自预期" in app.log.get("1.0", "end")
                 assert all(app.log.get("1.0", "end").count(str(ip)) == 2 for ip in echoes.values())
                 driver.snap("16-result")
-                driver.click("redacted")
+                assert not check_export(driver, expected, True)["steps"]
+                driver.click("diagnose")
+                assert check_export(driver, expected, True)["steps"]
+                assert calls == ["temporary", "temporary", "current", "current"]
+                print(
+                    "P3D4.3 matching local and comparison status; copying both snapshots issued no additional requests",
+                    flush=True,
+                )
                 exported = driver.root.clipboard_get()
                 forbidden = [
                     "智能 VLESS",
@@ -273,6 +331,9 @@ def exercise(root, folder, mids, paths, port, active, evidence, misplaced=False)
                     flush=True,
                 )
             driver.click("cancel")
+            if active != "7":
+                assert not check_export(driver, expected, False)["steps"]
+                assert calls == ["temporary", "temporary"]
         finally:
             app.close()
     assert desktop.snapshot(root) == before and all(p.read_bytes() == copies[k] for k, p in paths.items())

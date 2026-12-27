@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>双出口分流 · P3D.4.2 操作图解</title>
+<title>双出口分流 · P3D.4.3 操作图解</title>
 <style>
 *{box-sizing:border-box}
 html{scroll-padding-top:1rem}
@@ -42,7 +42,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <body>
 <main>
 <header id="start">
-<nav><strong>双出口分流　·　P3D.4.2</strong><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
+<nav><strong>双出口分流　·　P3D.4.3</strong><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
 <h1>第一次用，先试智能 VLESS</h1>
 <small>Windows　·　v2rayN 7.25.6　·　Xray 26.10.10　·　图中为隔离环境中的虚构示例</small>
 <p>让 v2rayN 保持正常运行。完整解压工具包后双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。无需管理员权限。按 <kbd>F1</kbd> 可再打开这份图解。</p>
@@ -149,6 +149,9 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <p><b>逐行核对 IP。</b>左侧「独立对照 IP」来自各线路的独立取样，右侧「当前组合实测 IP」来自本次比较。点选地址后按 Ctrl+C 可以单独复制，自行核实归属。不会自动查询第三方归属网站。重新比较会先清空旧实测值，失败的出口不会显示上次地址。</p>
 <figure><img src="images/15-compared.png" alt="两个出口逐项比较，每个出口分别与自己的独立对照一致"><figcaption>每个出口分别与自己的对照相符才通过。两个独立对照必须不同。单项失败时看对应行和下方原因。</figcaption></figure>
 <figure><img src="images/16-result.png" alt="关掉验证面板后，设置页还显示本次各出口的结果"><figcaption>关闭面板后，设置页保留本次结果和两列 IP。切换活动节点后请再核对。反馈时请用「复制脱敏结果」，其中不含 IP。请遮挡截图中的地址。</figcaption></figure>
+<h3>③ 复制脱敏结果</h3>
+<p>点「复制脱敏结果」只会复制上次核对记录，不会重新联网。出口面板重新核对后，先前的全组合诊断会清空，导出只列这次的目标。需要完整列表时，再运行「只读诊断」。工具会核实加载状态。切换节点、配置或重启进程后，重新核对会清除旧比较结果。对照过期后需要重新建立。</p>
+<p><code>checkedUTC</code> 表示核对时间，<code>comparedUTC</code> 表示有效比较的完成时间。复制内容不含别名、路径、地址或登录凭据。</p>
 <details><summary>对照为什么会失效？</summary>
 <p>对照仅在本次运行中保留 30 分钟。改选目标组合、生成新版本、编辑项目或关闭程序后，请为当前组合重新建立。出口比较只证明本次两站 IPv4 结果，无法证明协议实跑、端口跳跃、DNS、IPv6 或全机防漏。</p>
 <figure><img src="images/17-expired.png" alt="过期后提示重新建立对照，比较按钮已禁用"><figcaption>图中通过调整合成对照的起始时间模拟过期，没有向公网发出请求。</figcaption></figure></details>
@@ -160,6 +163,21 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <ul><li><b>只清理一次</b>　选「仅清理本次」，核对要删除的数量后确认。不改变以后自动清理的设置。</li>
 <li><b>自动清理</b>　初始关闭。点「确认开启自动清理」时只保存授权和保留数量。下一次有变化的发布成功且草稿处理完成后才执行。可在设置页随时关闭。</li></ul>
 <p>完整版本包括整套导入文件、项目和校验清单。备份用于恢复上次绑定文件。除了最近的版本，还保留当前和上个版本、草稿来源、每份绑定及恢复所需的整套旧版和在用备份。旧版本生成时间相同时会保留边界上的同批版本。剩余数量可能超过设定值。</p>
+<h3 id="cleanup-retry">清理中断</h3>
+<p>如果文件占用或权限不足，已发布的配置仍可使用。待清理区保留尚未处理的文件，不会让正式版本缺件。</p>
+<ol>
+<li>关闭正在使用该文件的程序，检查当前账户权限，保持防护开启。在「设置与诊断」点<b>预览与清理</b>。若还提示更新中断，先按「恢复中断的更新」处理。</li>
+<li>确认提示包含上次未完成的清理。重新核对保留数量和本次还要删除的完整版本及备份。只剩空目录或清理记录时，可释放空间可能为 0 B。</li>
+<li>点<b>仅清理本次</b>并确认。已移到待清理区的版本会继续清理。还没移走的完整版本按新预览处理。已经开启自动清理时，下一次成功发布变更并处理完草稿后也会重试。</li>
+</ol>
+<p>若提示「待清理区或清理记录不匹配」，请保留 <code>cleanup</code> 和 <code>cleanup.json</code>，不要手动补写记录。链接、未知文件或引用不明确时，工具会暂停清理。</p>
+<h3 id="partial-history">残缺版本</h3>
+<p>旧版清理中断、文件缺失或外部修改都可能导致此提示。版本编号只能定位问题，不能证明可以删除。旧版留下的残缺目录不会被自动接管。</p>
+<ol>
+<li>在本机记下提示中的版本编号。关闭工具，先将整个 <code>%LOCALAPPDATA%\VPS-P3D2</code> 私密备份到当前工具目录之外的本机安全位置。里面有明文凭据，勿上传。</li>
+<li>核实 <code>versions</code> 下同编号的目录。只有可信备份中有该编号完整原版时，才可在保留现状备份的前提下恢复这一整版，包括 <code>project.json</code>、<code>manifest.json</code> 和整套 <code>import</code>。不要挪用其他版本、改清单、删除原件或拼凑文件。</li>
+<li>重新打开工具并预览，让它重新检查引用及文件摘要。没有同编号完整备份、来源不明或仍有告警时，保持清理暂停，保留现有文件，不要反复尝试删除。</li>
+</ol>
 <aside class="warn">清理不可撤销。遇到未完成更新、损坏记录或链接路径会停止。先处理「恢复中断的更新」等提示，再重新预览。清理失败不撤回已经发布的配置。请勿手动删除版本或备份目录。</aside>
 </section>
 <section id="help">

@@ -265,6 +265,159 @@ class Validation(unittest.TestCase):
         self.assertEqual(self.calls, list(policy.TARGETS.values()))
         self.assertEqual(win.summary.get(), "两个出口均符合各自预期")
 
+    def test_export_tracks_latest_observation(self):
+        self.activate(None)
+        root, app, idle, win = self.open_gui()
+        win.destroy()
+        target = sorted(app.p["modes"]).index(self.vl) + 1
+
+        def local():
+            app.diagnose()
+            idle()
+            self.assertFalse(app.error)
+
+        def exported(code, ok=False):
+            before = len(self.calls)
+            with (
+                patch.object(verify, "reference", side_effect=AssertionError("No sampling on export")),
+                patch.object(verify, "query", side_effect=AssertionError("No queries on export")),
+            ):
+                app.copy_report()
+            raw = root.clipboard_get()
+            if app.reference:
+                for secret in (app.reference.project, app.reference.config, app.reference.version):
+                    self.assertNotIn(secret, raw)
+            if app.validation.get("runtime"):
+                self.assertNotIn(app.validation["runtime"], raw)
+            for secret in [
+                "private",
+                self.vl,
+                self.other,
+                str(self.folder),
+                str(self.root),
+                "智能 VLESS",
+                "127.0.0.1",
+                *map(str, self.addresses.values()),
+            ]:
+                self.assertNotIn(secret, raw)
+            data = json.loads(raw)
+            self.assertEqual(len(self.calls), before)
+            row = next(r for r in data["modes"] if r["number"] == target)
+            self.assertEqual((row["code"], row["loaded"]), (code, code == "ready"))
+            self.assertEqual(row["egress"], "符合预期" if ok else "未验证")
+            if data["network"] != "未执行":
+                network = data["network"]
+                self.assertEqual(network["target"], target)
+                self.assertEqual(network["activity"], code)
+                self.assertEqual(network["result"] == "通过", ok)
+                if not ok:
+                    self.assertNotIn("与对照一致", network["comparison"].values())
+            else:
+                self.assertFalse(ok)
+            self.assertIn("checkedUTC", data)
+            return data
+
+        local()
+        self.assertTrue(any(r["code"] == "ordinary" for r in app.report["modes"]))
+        self.activate(self.vl)
+        app.network()
+        idle()
+        win = root.grab_current()
+        win.local_btn.invoke()
+        idle()
+        win.start_btn.invoke()
+        idle()
+        win.accept.invoke()
+        idle()
+        win.destroy()
+        self.assertEqual(self.calls, list(policy.TARGETS.values()))
+        self.assertFalse(
+            exported("ready", True)["steps"],
+            "A prior read-only report must not survive a new panel observation",
+        )
+        local()
+        self.assertTrue(exported("ready", True)["steps"])
+        self.activate(None)
+        local()
+        exported("ordinary")
+        self.activate(self.vl, live=False)
+        local()
+        exported("reload")
+        self.activate(self.vl)
+        local()
+        exported("ready")
+        app.network()
+        idle()
+        win = root.grab_current()
+        win.accept.invoke()
+        idle()
+        win.destroy()
+        exported("ready", True)
+        with patch.object(
+            verify, "listener", return_value=("127.0.0.1", 78, int((time.time() + 11644473612) * 1e7))
+        ):
+            local()
+            exported("ready")
+        app.network()
+        idle()
+        win = root.grab_current()
+        win.accept.invoke()
+        idle()
+        win.destroy()
+        local()
+        exported("ready", True)
+        app.reference = replace(app.reference, created=app.reference.created - 1801)
+        expired = exported("ready")
+        self.assertEqual(expired["network"], "未执行")
+        self.assertFalse(app.tests)
+        self.assertEqual(self.calls, list(policy.TARGETS.values()) * 3)
+
+    def test_reload_before_first_query(self):
+        root, app, idle, win = self.open_gui()
+        win.start_btn.invoke()
+        idle()
+        running = verify.running
+
+        def shifted(folder, mid):
+            seen = running(folder, mid)
+            return dict(seen, pid=seen["pid"] + 1)
+
+        with patch.object(verify, "running", side_effect=shifted):
+            win.accept.invoke()
+            idle()
+        self.assertFalse(self.calls)
+        self.assertEqual(app.validation["code"], "reload")
+        self.assertFalse(app.validation["measured"])
+        self.assertTrue(win.accept.instate(["disabled"]))
+        win.destroy()
+        app.copy_report()
+        data = json.loads(root.clipboard_get())
+        self.assertEqual(data["network"]["activity"], "reload")
+        self.assertEqual(data["modes"][0]["loaded"], False)
+        self.assertNotIn("符合预期", root.clipboard_get())
+
+    def test_panel_recheck_clears_pass_after_reload(self):
+        root, app, idle, win = self.open_gui()
+        win.start_btn.invoke()
+        idle()
+        win.accept.invoke()
+        idle()
+        self.assertTrue(app.tests)
+        with patch.object(
+            verify, "listener", return_value=("127.0.0.1", 89, int((time.time() + 11644473613) * 1e7))
+        ):
+            win.local_btn.invoke()
+            idle()
+        self.assertEqual(win.state_info["code"], "ready")
+        self.assertFalse(app.tests)
+        self.assertEqual(app.validation["outcome"], "未比较")
+        self.assertFalse(app.validation["measured"])
+        self.assertTrue(all(not v.get() for v in win.ips["comparison"].values()))
+        self.assertEqual(self.calls, list(policy.TARGETS.values()))
+        win.destroy()
+        app.copy_report()
+        self.assertNotIn("符合预期", root.clipboard_get())
+
     def test_gui_keeps_results_visible_and_export_private(self):
         root, app, idle, win = self.open_gui()
         win.actions.children["baseline"].invoke()
