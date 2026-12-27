@@ -140,9 +140,11 @@ class Validation(unittest.TestCase):
             self.activate(self.other)
             return "a"
 
+        shown = {}
         with patch.object(verify, "query", side_effect=switch):
-            self.assertRaises(Refused, verify.compare, self.folder, self.vl, ref)
+            self.assertRaises(Refused, verify.compare, self.folder, self.vl, ref, on_ip=shown.__setitem__)
         self.assertEqual(self.calls, [policy.TARGETS["LC"]])
+        self.assertEqual(shown, {}, "results lost during a reload must not be shown")
 
     def test_no_tun_matches_or_mismatch_per_exit(self):
         self.assertFalse(self.app["TunModeItem"]["EnableTun"])
@@ -321,4 +323,4 @@ class Validation(unittest.TestCase):
         self.assertNotIn("private failure", win.detail.get())
         self.assertIn("比较未完成", win.summary.get())
         self.assertTrue(win.winfo_exists())
-        win.destroy()
+        # Let app.close() run with the countdown still open, as when exiting the main window.

@@ -172,7 +172,7 @@ class Panel(Dialog):
         if self.app.busy:
             return
         if self.timer:
-            self.after_cancel(self.timer)
+            self.app.root.after_cancel(self.timer)
             self.timer = None
         super().destroy()
         # Results live on app.validation. Closed widgets must not leave Tk finalizers to a worker.
@@ -216,7 +216,8 @@ class Panel(Dialog):
             self.render()
         else:
             self.clock()
-        self.timer = self.after(1000, self.tick)
+        # App.close cancels remaining timers through the root, so it must own the Tcl command.
+        self.timer = self.app.root.after(1000, self.tick)
 
     def clock(self):
         ref = self.app.reference
