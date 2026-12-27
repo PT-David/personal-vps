@@ -13,6 +13,8 @@ using System.Runtime.InteropServices;
 public class WindowTest {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int action);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x,uint y,uint data,UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,uint msg,IntPtr wp,IntPtr lp);
 }
 '@
@@ -84,10 +86,34 @@ foreach ($i in 1,3,5) {
         Start-Sleep -Milliseconds 180
         if (!$pattern.Current.IsSelected) { throw 'Selection not confirmed' }
         [System.Windows.Clipboard]::Clear()
-        [void][WindowTest]::PostMessage($hwnd,0x007b,$hwnd,[IntPtr](-1))
+        # Use the WPF keyboard context command only on the selected grid.
+        [void][WindowTest]::PostMessage($hwnd,0x100,[IntPtr]0x5d,[IntPtr]1)
+        [void][WindowTest]::PostMessage($hwnd,0x101,[IntPtr]0x5d,[IntPtr](-1073741823))
         $menu = Find-MenuEntry 'Export' ''
         if (!$menu) {
+            $rect=$row.Current.BoundingRectangle
+            $x=[int]($rect.X+80)
+            $y=[int]($rect.Y+$rect.Height/2)
+            [void][WindowTest]::SetCursorPos($x,$y)
+            Start-Sleep -Milliseconds 150
+            $at=$element::FromPoint([System.Windows.Point]::new($x,$y))
+            $match=$false
+            while ($at -and $at.Current.ProcessId -eq $AppId) {
+                if ($element::Compare($at,$row)) { $match=$true; break }
+                $at=[System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($at)
+            }
+            if (!$match) { throw 'The selected fixture row is not under the cursor' }
+            [WindowTest]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
+            [WindowTest]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
+            $menu = Find-MenuEntry 'Export' ''
+        }
+        if (!$menu) {
             Write-Host "probe menu window count $(@(Get-AppWindows).Count)"
+            foreach ($w in @(Get-AppWindows)) {
+                $entries = $w.FindAll($tree,[System.Windows.Automation.PropertyCondition]::new(
+                    $element::ControlTypeProperty,[System.Windows.Automation.ControlType]::MenuItem))
+                Write-Host "probe menu entries $($entries.Count)"
+            }
             throw 'Export submenu not found'
         }
         $menu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
