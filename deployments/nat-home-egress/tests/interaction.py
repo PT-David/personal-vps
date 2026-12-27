@@ -107,12 +107,9 @@ def import_file(app_id, src, label):
             "-Label",
             label,
         ],
-        capture_output=True,
-        timeout=75,
+        stderr=subprocess.PIPE,
+        timeout=48,
     )
-    for line in result.stdout.decode(errors="replace").splitlines():
-        if line.startswith("probe import:"):
-            print(line, flush=True)
     if result.returncode:
         import re
 

@@ -11,6 +11,17 @@ if (-not ($client.Path.StartsWith($env:RUNNER_TEMP + '\') -and $client.Name -eq 
     throw 'Expected an isolated portable fixture and its own generated file'
 }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,PresentationCore,WindowsBase
+# UIA providers may block Invoke until their modal child closes. Keep the test driver
+# available to resolve and operate that child by its process, control ID and type.
+Add-Type -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase -TypeDefinition @'
+using System.Windows.Automation;
+using System.Threading.Tasks;
+public static class ModalAction {
+    public static Task Open(InvokePattern verified) {
+        return Task.Run(() => verified.Invoke());
+    }
+}
+'@
 $element=[System.Windows.Automation.AutomationElement]
 $types=[System.Windows.Automation.ControlType]
 $tree=[System.Windows.Automation.TreeScope]::Descendants
@@ -47,16 +58,16 @@ Write-Host 'probe import: configuration menu'
 $menu=Get-RequiredControl '' 'Configuration' $types::MenuItem
 $menu.GetCurrentPattern($expand).Expand()
 $add=Get-RequiredControl 'menuAddCustomServer' '' $types::MenuItem
-$add.GetCurrentPattern($invoke).Invoke()
+$menuJob=[ModalAction]::Open($add.GetCurrentPattern($invoke))
 Write-Host 'probe import: native browse'
 $browse=Get-RequiredControl 'btnBrowse' '' $types::Button
-$browse.GetCurrentPattern($invoke).Invoke()
+$browseJob=[ModalAction]::Open($browse.GetCurrentPattern($invoke))
 Write-Host 'probe import: choose generated file'
 $edit=Get-RequiredControl '1001' '' $types::Edit
 $edit.GetCurrentPattern($value).SetValue($source.FullName)
 if ($edit.GetCurrentPattern($value).Current.Value -ne $source.FullName) { throw 'File selection mismatch' }
 $open=Get-RequiredControl '1' '' $types::Button
-$open.GetCurrentPattern($invoke).Invoke()
+$openJob=[ModalAction]::Open($open.GetCurrentPattern($invoke))
 Write-Host 'probe import: verify copied GUID and Xray selection'
 for ($n=0;$n -lt 55;$n++) {
     $addr=Get-FixtureControl 'txtAddress' '' $types::Edit 3
@@ -79,7 +90,7 @@ $alias=Get-RequiredControl 'txtRemarks' '' $types::Edit
 $alias.GetCurrentPattern($value).SetValue($Label)
 if ($alias.GetCurrentPattern($value).Current.Value -ne $Label) { throw 'Remark mismatch' }
 $save=Get-RequiredControl 'btnSave' '' $types::Button
-$save.GetCurrentPattern($invoke).Invoke()
+$saveJob=[ModalAction]::Open($save.GetCurrentPattern($invoke))
 for ($n=0;$n -lt 45;$n++) {
     Start-Sleep -Milliseconds 120
     if (!(Get-FixtureControl 'btnSave' '' $types::Button 1)) {

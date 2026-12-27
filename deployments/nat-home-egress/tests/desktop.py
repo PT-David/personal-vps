@@ -341,7 +341,13 @@ class Driver:
             assert src.name == mid + ".json" and src.parent.name == "import"
             if importer:
                 label = app.p["modes"][mid]["name"]
-                importer(src, label)
+                # Keep Tk responsive while the external native modal is up.
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    job = pool.submit(importer, src, label)
+                    self.wait(job.done)
+                    job.result()
                 copies = publish.copies(self.folder, mid)
                 assert len(copies) == 1 and copies[0]["Remarks"] == label
                 path = app.data() / "guiConfigs" / copies[0]["Address"]

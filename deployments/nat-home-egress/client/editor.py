@@ -23,7 +23,7 @@ def prepare(p):
     """Keep original v2rayN IDs intact, even when missing or duplicated."""
     require(p["schema"] == 3, "不支持该草稿版本，请保留原目录并核对工具版本")
     if "rule_ids" not in p:
-        p["rule_ids"] = [row_id() for _ in p["rules"]]
+        p["rule_ids"] = [digest([position, row])[:32] for position, row in enumerate(p["rules"])]
         p["origins"] = {i: {"kind": "旧版本地规则"} for i in p["rule_ids"]}
     ids = p["rule_ids"]
     require(
@@ -72,6 +72,7 @@ class Draft:
         return digest(self.p) != self.clean
 
     def _check(self):
+        publish.available(self.folder)
         token = digest(file_json(self.path)) if self.path.exists() else None
         require(
             token == self.token and self.base == publish.state(self.folder)["active"],

@@ -79,14 +79,20 @@ def transaction(folder):
     folder.mkdir(exist_ok=True, parents=True, mode=0o700)
     lock = folder / "publishing.lock"
     try:
-        stream = lock.open("x")
-    except FileExistsError as exc:
-        raise Refused("正在发布，或上次异常退出留下了锁文件") from exc
+        # On Windows the kernel removes our exclusive marker even if the process is killed.
+        # Never delete a marker owned by a concurrent or legacy client.
+        temporary = getattr(os, "O_TEMPORARY", 0)
+        handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY | temporary, 0o600)
+    except (FileExistsError, PermissionError) as exc:
+        if isinstance(exc, PermissionError) and not lock.exists():
+            raise
+        raise Refused("另一个窗口正在保存。请等它完成，再重新打开本工具") from exc
     try:
-        with stream:
-            yield
+        yield
     finally:
-        lock.unlink(missing_ok=True)
+        os.close(handle)
+        if not temporary:
+            lock.unlink(missing_ok=True)
 
 
 def reason(exc):
