@@ -105,7 +105,7 @@ def snapshot(root):
     return (routing, regular, sources.live_path(root).read_bytes(), sources.app_settings(root)["IndexId"])
 
 
-def print_window(win, path):
+def print_window(win, path, flags):
     """Print just this synthetic Tk client area. Never read the desktop or other apps."""
     import ctypes as c
     from ctypes import wintypes as w
@@ -127,7 +127,8 @@ def print_window(win, path):
     assert mem and bitmap
     old = c.c_void_p(g.SelectObject(mem, bitmap))
     try:
-        assert u.PrintWindow(hwnd, mem, 3)
+        if not u.PrintWindow(hwnd, mem, flags):
+            return False
         g.GdiFlush()
         raw = c.string_at(bits, width * height * 4)
     finally:
@@ -138,7 +139,8 @@ def print_window(win, path):
     rgb = bytearray(width * height * 3)
     for i in range(3):
         rgb[i::3] = raw[2 - i :: 4]
-    assert len(set(rgb)) > 20
+    if len(set(rgb)) <= 20:
+        return False
 
     def chunk(label, content):
         return (
@@ -156,6 +158,8 @@ def print_window(win, path):
         + chunk(b"IDAT", zlib.compress(pixels, 9))
         + chunk(b"IEND", b"")
     )
+
+    return True
 
 
 def descendants(widget):
@@ -224,7 +228,14 @@ class Driver:
         win.update()
         path = self.evidence / (label + ".png")
         if os.name == "nt":
-            print_window(win, path)
+            for attempt in range(8):
+                win.lift()
+                ready = time.monotonic() + 0.13
+                self.wait(lambda: win.winfo_viewable() and time.monotonic() >= ready)
+                if print_window(win, path, 3 if attempt % 2 == 0 else 1):
+                    break
+            else:
+                raise AssertionError(("unable to capture nonempty test window", label))
         else:
             subprocess.run(["import", "-window", str(win.winfo_id()), str(path)], check=True, timeout=8)
         print("UI evidence", label, win.winfo_width(), win.winfo_height(), flush=True)
@@ -704,6 +715,14 @@ def drive(root, files, links, evidence, importer=None):
     try:
         driver.setup(root)
         paths = driver.bind(files, importer)
+        if importer:
+            driver.click("check")
+            assert len(driver.app.loaded) == 3 and set(driver.app.loaded.values()) == {"未匹配"}
+            assert driver.app.report["steps"]["主 mixed 与进程归属"] == "通过"
+            print(
+                "UI ordinary profile remains active, checked 3 imported profiles: none falsely marked loaded",
+                flush=True,
+            )
         driver.exercise_rules()
         driver.publish(paths)
         driver.links(root, links)
