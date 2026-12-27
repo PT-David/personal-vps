@@ -280,6 +280,85 @@ def batch(p, selected, visible, action, target=None):
     prepare(p)
 
 
+def _probe_issues(row, tag, domain):
+    issues = []
+    if not row["enabled"]:
+        issues.append("已停用")
+    if row.get("ruleType") == 2:
+        issues.append("仅 DNS")
+    if row["outboundTag"] != tag:
+        issues.append("指向" + EXITS[row["outboundTag"]])
+    if [d for d in row["domain"] if not d.startswith("#")] != [domain]:
+        issues.append("含其他域名或重复项")
+    for key, name in (("port", "端口"), ("protocol", "协议"), ("network", "网络"), ("inboundTag", "入站")):
+        if row.get(key):
+            issues.append(name + "限制")
+    return issues
+
+
+def probe_checks(p, positions):
+    """Explain verified branch positions using the original, unfiltered rule numbers."""
+    checks = {}
+    complete = positions.keys() == policy.TARGETS.keys()
+    for tag, domain in policy.TARGETS.items():
+        target = "full:" + domain
+        matches = [n for n, row in enumerate(p["rules"], 1) if target in row.get("domain", [])]
+        number = matches[0] if matches else None
+        reason = "缺少精确规则"
+        action = "add"
+        for n in matches:
+            row = p["rules"][n - 1]
+            issues = _probe_issues(row, tag, target)
+            # IP and process become separate branches. Never move those along with the domain.
+            extra = [name for key, name in (("ip", "IP"), ("process", "进程")) if row.get(key)]
+            if not issues and (complete or (extra and positions.get(tag) == 1)):
+                # An existing first domain can stay in a mixed row when only one rule goes ahead of it.
+                number, reason, action = n, "已就绪", "keep"
+                break
+            if not issues and not extra:
+                number, reason, action = n, "已在前两项" if tag in positions else "优先级靠后", "reuse"
+                break
+            if n == number:
+                reason = "、".join(issues + ["同条含" + item for item in extra])
+        checks[tag] = dict(matches=matches, number=number, reason=reason, action=action)
+    # Moving the last dedicated rows can expose a direct fallback for unrelated DNS queries.
+    moving = {c["number"]: c for c in checks.values() if c["action"] == "reuse"}
+    last = len(p["rules"])
+    if last in moving:
+        tail = next(n for n in range(last - 1, 0, -1) if n not in moving)
+        if policy.direct_dns_fallback(p["rules"][tail - 1]):
+            moving[last].update(action="add", reason="移走会改变默认 DNS，保留此条")
+    return checks
+
+
+def probe_draft(p, checks, inbounds):
+    """Prepare a reversible edit. Leave mixed, restricted and disabled rows untouched."""
+    draft = deepcopy(p)
+    move, selected = [], []
+    for tag, check in checks.items():
+        if check["action"] == "add":
+            row = dict(
+                enabled=True,
+                ruleType=1,
+                remarks="出口检测 " + EXITS[tag],
+                outboundTag=tag,
+                domain=["full:" + policy.TARGETS[tag]],
+            )
+            rid = edit_rule(draft, row, kind="手动添加的出口检测", index=len(draft["rules"]))
+        else:
+            rid = p["rule_ids"][check["number"] - 1]
+        if check["action"] != "keep":
+            move.append(rid)
+        selected.append(rid)
+    if move:
+        batch(draft, move, draft["rule_ids"], "top")
+    require(
+        policy.target_positions(draft, set(inbounds)).keys() == policy.TARGETS.keys(),
+        "修复预览未通过检测规则检查，未修改草稿。请手动核对两条检测规则",
+    )
+    return draft, selected
+
+
 def references(p, ids):
     ids = set(ids)
     return [m["name"] for m in p["modes"].values() if ids.intersection(m["selected"].values())]

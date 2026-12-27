@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>双出口分流 · P3D.4.1 操作图解</title>
+<title>双出口分流 · P3D.4.2 操作图解</title>
 <style>
 *{box-sizing:border-box}
 html{scroll-padding-top:1rem}
@@ -42,7 +42,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <body>
 <main>
 <header id="start">
-<nav><strong>双出口分流　·　P3D.4.1</strong><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
+<nav><strong>双出口分流　·　P3D.4.2</strong><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
 <h1>第一次用，先试智能 VLESS</h1>
 <small>Windows　·　v2rayN 7.25.6　·　Xray 26.10.10　·　图中为隔离环境中的虚构示例</small>
 <p>让 v2rayN 保持正常运行。完整解压工具包后双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。无需管理员权限。按 <kbd>F1</kbd> 可再打开这份图解。</p>
@@ -131,8 +131,16 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <tr><td>绑定文件待更新</td><td>先点「保存并更新」，勾选该组合，确认后手动重启服务并核对加载。</td></tr>
 <tr><td>已选中但运行文件未匹配</td><td>在 v2rayN 手动点一次「重启服务」，等服务稳定后点「重新核对加载」。现有连接可能会短暂中断。</td></tr>
 <tr><td>监听进程无法确认</td><td>检查所定位的安装、数据和核心目录，以及端口、当前会话和读取权限。保留原有防护。</td></tr>
-<tr><td>检测规则未就绪</td><td>只有比较这两站需要规则。先查看已有规则，确认只把两个检测域名放在最前面、各自指向正确出口。已有条目不要重复添加。缺少时可单独确认补充。改完保存更新、手动重载并重新建立对照。</td></tr>
+<tr><td>暂不能比较，检测规则未就绪</td><td>点「预览修复」查看规则行号、原因和拟调整项。建议先处理规则，再取样。</td></tr>
 </tbody></table>
+<h3 id="fix-rules">已匹配、两行取样成功，为什么比较按钮还是灰色？</h3>
+<p>独立对照分别走两条原线路。比较则要通过当前智能组合访问两站，必须先确认前两条有效分流分别把 <code>full:ipv4.icanhazip.com</code> 送往莱卡云、把 <code>full:api.ipify.org</code> 送往家宽。两条可交换顺序。停用和仅 DNS 的行不计入有效分流，一条混合规则可能会拆成多项。</p>
+<ol>
+<li>看「暂不能比较」后面的原因，点<b>预览修复</b>。想手动检查时，点「仅查看原规则」可清除筛选并定位已有条目。手动置顶前也要先清除筛选，否则只会在可见行里移动。</li>
+<li>如果只是顺序靠后，工具会复用已有规则。混有其他域名、IP 或进程的规则不会整条移动。没有可复用的专用规则时，工具会预览要新增的条目。原规则保留。若移动末条会改变默认 DNS，也会保留末条。</li>
+<li>确认范围后点<b>应用到草稿</b>，在分流规则页核对。可以点「撤销」。准备使用时点<b>保存并更新</b>，确认勾选了目标组合。到 v2rayN 手动点<b>重启服务</b>，等待加载后回来重新建立对照。</li>
+</ol>
+<aside class="warn">各智能组合共用规则。更新后，这两个回显域名会优先于已有的直连和阻断规则。若需要保留对其阻断，取消预览即可。无需开启 TUN 或重新导入节点。</aside>
 <h3>② 建立对照，再比较当前组合</h3>
 <p>点「联网建立对照」，独立核对莱卡云和家宽。等两行都显示「独立取样成功」，确认对照所属组合和剩余时间。面板会留在原处。如果两条线路无法区分，请先核实原节点。</p>
 <p>点「联网比较当前组合」。当前组合通过本机主监听访问相同的两站，各自与独立对照比较。若按钮不可用，按上方提示处理后点「重新核对加载」。工具不会代你切换线路。</p>

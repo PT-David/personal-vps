@@ -158,7 +158,7 @@ class Validation(unittest.TestCase):
         )
         self.assertEqual(self.calls, list(policy.TARGETS.values()) * 2)
 
-    def test_gui_keeps_results_visible_and_export_private(self):
+    def open_gui(self):
         root = gui.tk.Tk()
         app = gui.App(root, self.folder, auto=False)
         self.addCleanup(app.close)
@@ -179,6 +179,94 @@ class Validation(unittest.TestCase):
         app.network()
         idle()
         win = root.grab_current()
+        return root, app, idle, win
+
+    def test_gui_probe_preview_then_reload_before_compare(self):
+        rows = self.p["rules"]
+        rows[:4] = rows[2:4] + rows[:2]
+        self.update()
+        self.activate(self.vl)
+        copies = self.files()
+        root, app, idle, win = self.open_gui()
+        previous = deepcopy(app.p)
+        ids = previous["rule_ids"][2:4]
+        app.book.query.set("hidden-test")
+        self.assertFalse(app.book.tree.get_children())
+        win.start_btn.invoke()
+        idle()
+        ref = app.reference
+        self.assertEqual(win.state_info["code"], "ready")
+        self.assertIsNotNone(ref)
+        self.assertTrue(win.accept.instate(["disabled"]))
+        self.assertIn("第 3 条", win.rules.get())
+        self.assertIn("第 4 条", win.rules.get())
+        self.assertIn("预览修复", win.rule_btn.cget("text"))
+        win.accept.invoke()
+        win.rule_btn.invoke()
+        idle()
+        preview = root.grab_current()
+        self.assertIsNot(preview, win)
+        preview.actions.children["cancel"].invoke()
+        idle()
+        self.assertIs(root.grab_current(), win)
+        self.assertIs(app.reference, ref)
+        self.assertEqual(app.p, previous)
+        self.assertFalse(app.draft.dirty)
+        self.assertEqual(app.book.query.get(), "hidden-test")
+        win.rule_btn.invoke()
+        root.grab_current().actions.children["locate"].invoke()
+        idle()
+        self.assertEqual(app.tabs.index("current"), 2)
+        self.assertEqual(app.book.query.get(), "")
+        self.assertEqual(set(app.book.tree.selection()), set(ids))
+        self.assertFalse(app.draft.dirty)
+        self.assertIs(app.reference, ref)
+        for undo in (True, False):
+            app.book.query.set("hidden-test")
+            app.network()
+            idle()
+            root.grab_current().rule_btn.invoke()
+            root.grab_current().accept.invoke()
+            idle()
+            self.assertTrue(app.draft.dirty)
+            self.assertIsNone(app.reference)
+            self.assertFalse(app.validation)
+            self.assertEqual(app.p["rule_ids"][:2], ids)
+            self.assertEqual(set(app.book.tree.selection()), set(ids))
+            self.assertEqual(app.p["origins"], previous["origins"])
+            self.assertEqual(self.files(), copies)
+            self.assertFalse(self.calls)
+            if undo:
+                app.book.undo()
+                idle()
+                self.assertEqual(app.p, previous)
+        app.generate()
+        idle()
+        root.grab_current().accept.invoke()
+        idle()
+        self.assertFalse(app.draft.dirty)
+        self.assertNotEqual(self.files(), copies)
+        self.assertEqual(verify.inspect_mode(self.folder, self.vl)["code"], "reload")
+        self.assertRaises(Refused, verify.compare, self.folder, self.vl, ref)
+        self.assertFalse(self.calls)
+        self.activate(self.vl)
+        app.pick.set("智能 VLESS")
+        app.network()
+        idle()
+        win = root.grab_current()
+        self.assertTrue(win.state_info["rules_ok"])
+        self.assertTrue(win.rule_btn.instate(["disabled"]))
+        self.assertTrue(win.accept.instate(["disabled"]))
+        win.start_btn.invoke()
+        idle()
+        self.assertFalse(win.accept.instate(["disabled"]))
+        win.accept.invoke()
+        idle()
+        self.assertEqual(self.calls, list(policy.TARGETS.values()))
+        self.assertEqual(win.summary.get(), "两个出口均符合各自预期")
+
+    def test_gui_keeps_results_visible_and_export_private(self):
+        root, app, idle, win = self.open_gui()
         win.actions.children["baseline"].invoke()
         idle()
         self.assertTrue(win.winfo_exists(), "Result was lost when the dialog closed")
@@ -280,26 +368,7 @@ class Validation(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_failed_second_sample_and_comparison_show_separate_steps(self):
-        root = gui.tk.Tk()
-        app = gui.App(root, self.folder, auto=False)
-        self.addCleanup(app.close)
-
-        def idle():
-            end = time.monotonic() + 25
-            while time.monotonic() < end:
-                root.update()
-                if not app.busy:
-                    return
-                time.sleep(0.02)
-            self.fail("UI did not finish")
-
-        app.tabs.select(3)
-        app.pick.set("智能 VLESS")
-        app.settings_state()
-        idle()
-        app.network()
-        idle()
-        win = root.grab_current()
+        root, app, idle, win = self.open_gui()
         with patch.object(verify, "reference", side_effect=["a", PermissionError("private failure")]):
             win.actions.children["baseline"].invoke()
             idle()

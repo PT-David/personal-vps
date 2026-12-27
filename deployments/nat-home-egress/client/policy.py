@@ -175,6 +175,29 @@ def validate(p, inbounds):
     return compiled
 
 
+def direct_dns_fallback(last):
+    """The simple DNS profile uses the last source row to choose its fallback."""
+    return (
+        last["enabled"]
+        and last["outboundTag"] == "direct"
+        and not any(last.get(k) for k in ("domain", "process", "protocol", "inboundTag"))
+        and (not last.get("ip") or "0.0.0.0/0" in last["ip"])
+        and (last.get("network") or "tcp,udp") == "tcp,udp"
+        and (last.get("port") or "0-65535") == "0-65535"
+    )
+
+
+def target_positions(p, inbounds):
+    """One-based positions in the first two compiled branches, never raw row numbers."""
+    first = validate(p, inbounds)[:2]
+    positions = {}
+    for tag, domain in TARGETS.items():
+        exact = dict(type="field", domain=["full:" + domain], outboundTag=tag)
+        if exact in first:
+            positions[tag] = first.index(exact) + 1
+    return positions
+
+
 def put_mode(p, name, selected, mid=None):
     name = name.strip()
     require(0 < len(name) <= 64 and not any(c in name for c in "\r\n\t"), "请输入简短组合名称")

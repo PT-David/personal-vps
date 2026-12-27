@@ -260,16 +260,7 @@ def dns_for(p, app, hosts, servers, raw):
     for key in ("proxy", "local", "pgeo", "lgeo", "expected"):
         local = key in ("local", "lgeo", "expected")
         append(direct if local else remote, buckets[key], local, expected if key == "expected" else None)
-    last = p["rules"][-1]
-    use_direct = (
-        last["enabled"]
-        and last["outboundTag"] == "direct"
-        and not any(last.get(k) for k in ("domain", "process", "protocol", "inboundTag"))
-        and (not last.get("ip") or "0.0.0.0/0" in last["ip"])
-        and (last.get("network") or "tcp,udp") == "tcp,udp"
-        and (last.get("port") or "0-65535") == "0-65535"
-    )
-    if use_direct:
+    if policy.direct_dns_fallback(p["rules"][-1]):
         append(direct, [], True, fallback=True)
     else:
         result.extend(remote)

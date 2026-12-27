@@ -243,17 +243,19 @@ def check_baseline(baseline, mid, root, info):
 
 
 def _rule_state(p, config):
-    rules = policy.validate(p, {i["tag"] for i in config["inbounds"]} | {"dns-module"})
-    ok = all(
-        dict(type="field", domain=["full:" + domain], outboundTag=tag) in rules[:2]
-        for tag, domain in policy.TARGETS.items()
-    )
+    inbounds = {i["tag"] for i in config["inbounds"]} | {"dns-module"}
+    positions = policy.target_positions(p, inbounds)
     missing = [
         tag
         for tag, domain in policy.TARGETS.items()
         if not any("full:" + domain in r.get("domain", []) for r in p["rules"])
     ]
-    return ok, missing
+    return dict(
+        rules_ok=positions.keys() == policy.TARGETS.keys(),
+        rule_positions=positions,
+        rule_inbounds=sorted(inbounds),
+        missing=missing,
+    )
 
 
 def _label(value):
@@ -335,7 +337,7 @@ def inspect_mode(folder, mid):
     index, active, kind = _profile(data)
     target, code, detail = _selection(folder, p, info, mid, index, kind)
     cfg = file_json(root / "import" / (mid + ".json"))
-    ok, missing = _rule_state(p, cfg)
+    rules = _rule_state(p, cfg)
     try:
         sources.check_version(loc)
         identical(p, info)
@@ -353,8 +355,7 @@ def inspect_mode(folder, mid):
         kind=kind,
         code=code,
         detail=detail,
-        rules_ok=ok,
-        missing=missing,
+        **rules,
         version=root.name,
         mid=mid,
         tun=bool(sources.app_settings(data).get("TunModeItem", {}).get("EnableTun")),
@@ -498,7 +499,7 @@ def compare(folder, mid, baseline, progress=None, *, on_ip=None):
     check_baseline(baseline, mid, root, info)
     config = compose.generate(p)[mid]
     require(
-        _rule_state(p, config)[0],
+        _rule_state(p, config)["rules_ok"],
         "请将两条正确的无附加条件回显域名规则置顶，保存更新并重载，避免检测流量意外直连",
     )
     first = running(folder, mid)

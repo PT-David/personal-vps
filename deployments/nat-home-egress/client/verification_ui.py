@@ -4,14 +4,13 @@ import math
 import queue
 import re
 import tkinter as tk
-from copy import deepcopy
 from tkinter import ttk
 
 import editor
 import policy
 import verify_windows as verify
 from common import Refused, reason, require
-from widgets import Dialog, button, combo, confirm, enable, line, text
+from widgets import Dialog, button, combo, enable, line, text
 
 OK = "两个出口均符合各自预期"
 REASONS = {
@@ -124,7 +123,7 @@ class Panel(Dialog):
         text(self.body, self.loading, "Body", wraplength=804)
         control = line(self.body, space=3)
         self.rule_btn = button(control, "核对规则", self.target_rules, "Link", "targets", True)
-        text(control, self.rules, "Muted", "left", "x", wraplength=580)
+        self.rule_note = text(control, self.rules, "Muted", "left", "x", wraplength=640)
         ttk.Separator(self.body).pack(fill="x", pady=5)
         text(self.body, self.baseline, "Accent", wraplength=804)
         head = line(self.body, style="Bar", pad=(10, 6), space=1)
@@ -237,15 +236,18 @@ class Panel(Dialog):
         )
         self.tun.set("TUN 已启用" if info["tun"] else "TUN 未开启 · 无需开启")
         self.loading.set(info["detail"])
+        self.rule_note.configure(style="Muted.TLabel" if info["rules_ok"] else "Warning.TLabel")
         if info["rules_ok"]:
             self.rules.set("两条检测规则已就绪，无需再添加。")
             self.rule_btn.configure(text="规则已就绪")
-        elif info["missing"]:
-            self.rules.set("缺少检测规则。仅比较组合需要，独立建立对照不需要。")
-            self.rule_btn.configure(text=f"补充 {len(info['missing'])} 条规则")
         else:
-            self.rules.set("已有检测域名。请核对出口并将两条无限制的检测规则置顶。")
-            self.rule_btn.configure(text="查看已有规则")
+            checks = editor.probe_checks(self.app.p, info["rule_positions"])
+            labels = []
+            for tag, check in checks.items():
+                row = f"第 {check['number']} 条" if check["number"] else ""
+                labels.append(TAGS[tag] + row + check["reason"].split("、")[0])
+            self.rules.set("暂不能比较　" + "  ·  ".join(labels))
+            self.rule_btn.configure(text="预览修复")
         if info["code"] != "ready" or not info["rules_ok"]:
             state["measured"].clear()
         if info["code"] == "config" and self.app.reference:
@@ -271,10 +273,12 @@ class Panel(Dialog):
 
     def next_step(self):
         info = self.state_info
-        if not info or not self.app.reference:
+        if not info:
             return ""
+        if not self.app.reference:
+            return "" if info["rules_ok"] else "建议先点「预览修复」核对规则，避免更新后重复取样。"
         if not info["rules_ok"]:
-            return "请先核对上方检测规则。更改后保存并更新、手动重载，再为新版本建立对照。"
+            return "点「预览修复」核对规则。修改后保存并更新，在 v2rayN 重启服务，再重新建立对照。"
         if info["code"] != "ready":
             return "请按上方提示处理，完成后点「重新核对加载」。本次不会通过其他线路发出比较请求。"
         return "下一步点「联网比较当前组合」。"
@@ -336,40 +340,67 @@ class Panel(Dialog):
         app.paint_home()
 
     def target_rules(self):
-        if not self.state_info or self.state_info["rules_ok"]:
+        info, app = self.state_info, self.app
+        if app.busy or not info or info["rules_ok"]:
             return
-        missing = self.state_info["missing"]
-        if not missing:
-            self.destroy()
-            self.app.tabs.select(2)
-            return
-
-        def add():
-            draft = deepcopy(self.app.p)
-            for tag in reversed(missing):
-                row = dict(
-                    enabled=True,
-                    ruleType=1,
-                    remarks="出口检测 " + editor.EXITS[tag],
-                    outboundTag=tag,
-                    domain=["full:" + policy.TARGETS[tag]],
-                )
-                editor.edit_rule(draft, row, kind="手动添加的出口检测", index=0)
-            self.app.commit(
-                draft, "仅添加了缺少的本地检测规则。核对优先级，保存更新后手动重载，再建立对照。"
-            )
-            self.destroy()
-            self.app.tabs.select(2)
-
-        confirm(
-            self,
-            "确认补充检测规则",
-            "仅在本工具置顶缺少的域名。它们优先于阻断和直连，不改原规则集。\n"
-            + "\n".join(policy.TARGETS[k] + " → " + TAGS[k] for k in missing),
-            "确认添加",
-            add,
-            True,
+        app.draft._check()
+        require(info["version"] == app.draft.base and not app.draft.dirty, "配置已变化，请重新核对加载")
+        checks = editor.probe_checks(app.p, info["rule_positions"])
+        draft, selected = editor.probe_draft(app.p, checks, info["rule_inbounds"])
+        numbers = sorted({n for check in checks.values() for n in check["matches"]})
+        original = [app.p["rule_ids"][n - 1] for n in numbers]
+        preview = Dialog(self, "修复检测规则", "repair_rules", 690)
+        text(
+            preview.body,
+            "当前组合需要两条独立的检测规则，排在有效分流规则的最前面。",
+            "Body",
+            wraplength=640,
         )
+        actions = {"reuse": "复用并置顶", "keep": "沿用原规则", "add": "新增一条专用规则并置顶"}
+        for tag, check in checks.items():
+            title = line(preview.body, style="Bar", pad=(10, 6))
+            text(title, TAGS[tag] + "　·　" + policy.TARGETS[tag], "Bar", "left")
+            text(title, actions[check["action"]], "Bar", "right")
+            row = f"第 {check['number']} 条" if check["number"] else ""
+            other = len(check["matches"]) - 1
+            suffix = f"。另有 {other} 条含此域名，保持原样" if other > 0 else ""
+            text(preview.body, row + check["reason"] + suffix, "Body", wraplength=640)
+        ttk.Separator(preview.body).pack(fill="x", pady=8)
+        text(
+            preview.body,
+            "各智能组合共用分流规则。更新后，这两个域名将优先于已有的直连和阻断规则。请确认符合你的预期。",
+            "Warning",
+            wraplength=640,
+        )
+        text(
+            preview.body,
+            "本次只改本地草稿，可撤销。核对后点「保存并更新」，勾选目标组合。在 v2rayN 重启服务后，回到这里重新建立对照。",
+            "Muted",
+            wraplength=640,
+        )
+
+        def show_rows(ids):
+            preview.destroy()
+            self.destroy()
+            app.tabs.select(2)
+            app.book.mid = info["mid"]
+            app.book.clear_filter()
+            app.book.refresh(ids)
+            if ids:
+                app.book.tree.see(ids[0])
+
+        def apply():
+            app.commit(
+                draft,
+                "检测规则已写入草稿，可撤销。核对后点「保存并更新」，再到 v2rayN 重启服务，重新建立对照。",
+                rule_ids=selected,
+            )
+            app.book.last = original
+            show_rows(selected)
+
+        if original:
+            button(preview.actions, "仅查看原规则", lambda: show_rows(original), key="locate")
+        preview.present("应用到草稿", apply)
 
     def run(self, stage):
         app = self.app

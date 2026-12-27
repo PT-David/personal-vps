@@ -39,6 +39,9 @@ def prepare(root, active, live):
         dict(enabled=True, domain=["full:local.example"], outboundTag="HOME"),
         dict(enabled=True, port="1-65535", outboundTag="LC"),
     ]
+    if active == "7":
+        # Both domains exist and the correct smart node is active, but other rules precede them.
+        rows[:4] = rows[2:4] + rows[:2]
     # Seed the disposable database before launch. It is read-only for the duration of each exercise.
     port, target = official.fixtures(
         root, 0, active, [dict(enabled=True, domain=["full:local.example"], outboundTag="proxy")]
@@ -89,14 +92,48 @@ def prepare(root, active, live):
         official.write(paths[index], compose.generate(p)[mid])
     publish.enroll_many(folder, dict(zip(mids, keys)), True)
     if active == "7":
-        for pos in range(3):
+        # The approved rule repair below creates the fourth version for the history check.
+        for pos in range(2):
             p["rules"][-2]["domain"] = [f"full:new{pos}.example"]
             diff = publish.plan(p, folder)
             publish.update(p, folder, diff, mids, True)
     return port, folder, mids, paths
 
 
-def exercise(root, folder, mids, paths, port, active, evidence):
+def repair(driver, calls, paths, copies, mid):
+    import verify_windows as verify
+
+    app = driver.app
+    previous = deepcopy(app.p)
+    driver.click("test")
+    win = driver.scope()
+    assert win.state_info["code"] == "ready" and not win.state_info["tun"]
+    assert not win.state_info["rules_ok"] and not win.state_info["missing"]
+    assert not calls
+    driver.click("baseline")
+    assert app.reference and win.accept.instate(["disabled"])
+    assert "第 3 条" in win.rules.get() and "第 4 条" in win.rules.get()
+    driver.snap("18-rule-diagnosis")
+    driver.click("targets")
+    assert driver.modal("repair_rules")
+    driver.snap("19-rule-repair")
+    driver.click("cancel")
+    assert app.reference and not app.draft.dirty and driver.scope() is win
+    driver.click("targets")
+    driver.click("ok")
+    assert app.draft.dirty and app.reference is None
+    assert app.p["rule_ids"][:2] == previous["rule_ids"][2:4] and app.p["origins"] == previous["origins"]
+    assert all(p.read_bytes() == copies[k] for k, p in paths.items())
+    driver.click("save")
+    driver.click("ok")
+    assert not app.draft.dirty and all(p.read_bytes() != copies[k] for k, p in paths.items())
+    info = verify.inspect_mode(app.folder, mid)
+    assert info["rules_ok"] and info["code"] == "reload", info["code"]
+    assert calls == ["temporary", "temporary"]
+    print("P3D4.2 misplaced rules blocked; cancel, reuse, draft, publish and reload gate OK", flush=True)
+
+
+def exercise(root, folder, mids, paths, port, active, evidence, misplaced=False):
     import history
     import policy
     import publish
@@ -126,6 +163,14 @@ def exercise(root, folder, mids, paths, port, active, evidence):
         app = driver.app
         try:
             driver.tab(3)
+            if misplaced:
+                repair(driver, calls, paths, copies, mids[0])
+                assert desktop.snapshot(root) == before
+                assert all(item["status"] == "bound" for item in publish.scan(folder).values())
+                print(
+                    "P3D4.2 original rows, selected ID and running file unchanged before restart", flush=True
+                )
+                return
             if active == "7":
                 driver.click("history")
                 win = driver.scope()
@@ -257,6 +302,13 @@ def main():
         port, folder, mids, paths = prepare(root, active, native)
         # Remove only the bootstrap file in the never-started CI fixture. v2rayN must create its own runtime.
         (root / "binConfigs/config.json").unlink()
+        if active == "7":
+            official.run(
+                root,
+                port,
+                lambda cfg, pid: exercise(root, folder, mids, paths, port, active, evidence, misplaced=True),
+            )
+            # Start this same portable installation again to load the published copy.
         official.run(
             root, port, lambda cfg, pid: exercise(root, folder, mids, paths, port, active, evidence)
         )

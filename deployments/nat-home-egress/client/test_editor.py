@@ -49,6 +49,102 @@ class Editing(unittest.TestCase):
         )
         self.ids = self.p["rule_ids"][:]
 
+    def test_probe_repair_preserves_unrelated_rows_and_sources(self):
+        for extra, cause in (
+            ({"enabled": False}, "停用"),
+            ({"ruleType": 2}, "仅 DNS"),
+            ({"outboundTag": "block"}, "阻断"),
+            ({"outboundTag": "HOME"}, "家宽"),
+            ({"network": "tcp,udp"}, "网络"),
+            ({"port": "22340"}, "端口"),
+            ({"protocol": ["tls"]}, "协议"),
+            ({"inboundTag": ["mixed"]}, "入站"),
+            ({"domain": ["full:" + policy.TARGETS["LC"], "full:shop.example"]}, "其他域名"),
+            ({"ip": ["192.0.2.0/24"]}, "IP"),
+            ({"process": ["editor.exe"]}, "进程"),
+        ):
+            with self.subTest(cause=cause):
+                p = deepcopy(self.p)
+                row = dict(enabled=True, domain=["full:" + policy.TARGETS["LC"]], outboundTag="LC")
+                editor.edit_rule(p, {**row, **extra}, index=2)
+                before = deepcopy(p)
+                tags = {"mixed"}
+                checks = editor.probe_checks(p, policy.target_positions(p, tags))
+                self.assertIn(cause, checks["LC"]["reason"])
+                self.assertEqual(checks["LC"]["matches"], [3])
+                self.assertFalse(checks["HOME"]["matches"])
+                draft, selected = editor.probe_draft(p, checks, tags)
+                self.assertEqual(p, before)
+                self.assertEqual(draft["rules"][2:], p["rules"])
+                self.assertEqual(draft["rule_ids"][2:], p["rule_ids"])
+                self.assertEqual(set(draft["rule_ids"][:2]), set(selected))
+                self.assertTrue(all(draft["origins"][i] == o for i, o in p["origins"].items()))
+                self.assertEqual(set(policy.target_positions(draft, tags)), set(policy.EXITS))
+                self.assertTrue(
+                    all(r["ruleType"] == 1 and len(r["domain"]) == 1 for r in draft["rules"][:2])
+                )
+
+    def test_probe_reuse_priority_comments_and_multiple_matches(self):
+        p = self.p
+        lc = dict(enabled=True, domain=["full:" + policy.TARGETS["LC"]], outboundTag="LC")
+        home = dict(
+            enabled=True, domain=["# test", "full:" + policy.TARGETS["HOME"]], outboundTag="HOME", ruleType=1
+        )
+        disabled = editor.edit_rule(p, dict(lc, enabled=False), index=0)
+        first = editor.edit_rule(p, home, index=2)
+        second = editor.edit_rule(p, lc, index=4)
+        before = deepcopy(p)
+        checks = editor.probe_checks(p, policy.target_positions(p, set()))
+        self.assertEqual(checks["LC"]["matches"], [1, 5])
+        draft, selected = editor.probe_draft(p, checks, set())
+        self.assertEqual(before, p)
+        self.assertEqual(draft["rule_ids"], [first, second, disabled, *self.ids])
+        self.assertEqual(set(selected), {first, second})
+        self.assertEqual(draft["origins"], p["origins"])
+        self.assertEqual(policy.target_positions(draft, set()), {"HOME": 1, "LC": 2})
+        # No new rows, even when the already valid pair is reversed or follows an inactive row.
+        editor.batch(draft, [disabled], draft["rule_ids"], "top")
+        self.assertEqual(policy.target_positions(draft, set()), {"HOME": 1, "LC": 2})
+        checks = editor.probe_checks(draft, policy.target_positions(draft, set()))
+        self.assertEqual(editor.probe_draft(draft, checks, set())[0], draft)
+
+    def test_probe_preserves_default_dns(self):
+        p = self.p
+        end = editor.edit_rule(
+            p, dict(enabled=True, network="tcp,udp", outboundTag="direct"), index=len(p["rules"])
+        )
+        for tag, d in policy.TARGETS.items():
+            editor.edit_rule(
+                p, dict(enabled=True, domain=["full:" + d], outboundTag=tag), index=len(p["rules"])
+            )
+        checks = editor.probe_checks(p, policy.target_positions(p, set()))
+        self.assertIn("DNS", checks["HOME"]["reason"])
+        draft, selected = editor.probe_draft(p, checks, set())
+        self.assertEqual(draft["rule_ids"][-2:], [end, p["rule_ids"][-1]])
+        self.assertEqual(len(draft["rules"]), len(p["rules"]) + 1)
+        self.assertEqual(set(selected), set(draft["rule_ids"][:2]))
+        self.assertEqual(set(policy.target_positions(draft, set())), set(policy.EXITS))
+
+    def test_probe_never_moves_an_ip_branch_with_its_domain(self):
+        p = self.p
+        mixed = editor.edit_rule(
+            p,
+            dict(
+                enabled=True, domain=["full:" + policy.TARGETS["LC"]], ip=["192.0.2.0/24"], outboundTag="LC"
+            ),
+            index=0,
+        )
+        home = editor.edit_rule(
+            p, dict(enabled=True, domain=["full:" + policy.TARGETS["HOME"]], outboundTag="HOME"), index=1
+        )
+        # First GUI row emits two branches. HOME is third in the compiled policy.
+        pos = policy.target_positions(p, set())
+        self.assertEqual(pos, {"LC": 1})
+        draft, selected = editor.probe_draft(p, editor.probe_checks(p, pos), set())
+        self.assertEqual(draft["rule_ids"], [home, mixed, *self.ids])
+        self.assertEqual(set(selected), {home, mixed})
+        self.assertEqual(policy.target_positions(draft, set()), {"HOME": 1, "LC": 2})
+
     def test_remap_provenance_and_hidden_rows(self):
         p, ids = self.p, self.ids
         self.assertEqual(len(set(ids)), 5)
