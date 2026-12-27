@@ -193,7 +193,7 @@ def run(root, port, observe):
                         if not sock.connect_ex(("127.0.0.1", port)):
                             time.sleep(0.4)
                             live = json.loads(runtime.read_bytes())
-                            observe(live)
+                            observe(live, app.pid)
                             return live
             print("startup diagnostics", app.poll(), "runtime written", runtime.is_file(), flush=True)
             for path in (root / "guiLogs").glob("*.txt"):
@@ -267,7 +267,7 @@ def matrix():
                 assert publish.apply(folder, mix, confirm=True)
                 expected = compose.generate(p)[mix]
 
-            def observe(live):
+            def observe(live, pid):
                 assert verify.observe(loc)["pid"] > 0
                 if custom:
                     assert live == expected
