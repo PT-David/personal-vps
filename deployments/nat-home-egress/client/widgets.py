@@ -21,7 +21,6 @@ def theme(root):
     family = "Microsoft YaHei UI" if os.name == "nt" else "Noto Sans CJK SC"
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkCaptionFont"):
         fonts.nametofont(name).configure(family=family, size=-14)
-    root.option_add("*Font", "TkDefaultFont")
     root.option_add("*TCombobox*Listbox.font", "TkDefaultFont")
     root.configure(bg=BG)
     style.configure(
@@ -211,6 +210,7 @@ def grid(parent, columns, key="table", many=False, height=5):
     x.grid(column=0, row=1, sticky="ew")
     frame.columnconfigure(0, weight=1)
     frame.rowconfigure(0, weight=1)
+    cell_hint(t)
     if many:
 
         def select_all(event):
@@ -220,6 +220,72 @@ def grid(parent, columns, key="table", many=False, height=5):
         t.bind("<Control-a>", select_all)
         t.bind("<Control-A>", select_all)
     return t
+
+
+def cell_hint(table):
+    """Make clipped cells readable even on a small screen, without changing column widths."""
+    active, job, popup = None, None, None
+
+    def hide(*_):
+        nonlocal active, job, popup
+        active = None
+        if job:
+            table.after_cancel(job)
+            job = None
+        if popup:
+            popup.destroy()
+            popup = None
+
+    def show(row, col):
+        nonlocal job, popup
+        job = None
+        if not table.winfo_viewable() or not table.exists(row):
+            return
+        rect = table.bbox(row, col)
+        if not rect:
+            return
+        x, y, width, height = rect
+        val = str(table.item(row, "values")[int(col[1:]) - 1])
+        font = fonts.nametofont("TkDefaultFont")
+        if font.measure(val) + 14 <= width and x >= 0 and x + width <= table.winfo_width():
+            return
+        popup = tk.Toplevel(table)
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.transient(table.winfo_toplevel())
+        tk.Label(
+            popup,
+            text=val[:1000],
+            bg=INK,
+            fg=PAPER,
+            font="TkDefaultFont",
+            wraplength=520,
+            justify="left",
+            padx=10,
+            pady=6,
+        ).pack()
+        popup.update_idletasks()
+        left = max(0, min(table.winfo_screenwidth() - popup.winfo_reqwidth() - 5, table.winfo_rootx() + x))
+        top = table.winfo_rooty() + y + height + 3
+        if top + popup.winfo_reqheight() > table.winfo_screenheight() - 50:
+            top = max(0, table.winfo_rooty() + y - popup.winfo_reqheight() - 3)
+        popup.geometry(f"+{left}+{top}")
+        popup.deiconify()
+        popup.lift()
+
+    def hover(e):
+        nonlocal active, job
+        row, col = table.identify_row(e.y), table.identify_column(e.x)
+        if active == (row, col):
+            return
+        hide()
+        if row and col and col != "#0":
+            active = row, col
+            job = table.after(460, show, row, col)
+
+    table.bind("<Motion>", hover, add="+")
+    for event in ("<Leave>", "<Unmap>", "<Button>", "<MouseWheel>", "<Key>", "<Destroy>"):
+        table.bind(event, hide, add="+")
 
 
 def sync(t, records, select=None, reveal=False):

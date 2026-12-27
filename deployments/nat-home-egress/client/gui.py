@@ -265,7 +265,7 @@ class App:
             text(self.home, "正在查找运行中的 v2rayN…", "Heading")
             text(self.home, "只读取本机安装位置，找到后将自动展示可用节点。", "Body")
             return
-        if self.p.get("location"):
+        if self.p.get("location") and len(self.available_paths) < 2:
             text(self.home, "已定位 v2rayN", "Heading")
             text(self.home, self.p["location"]["root"], "Accent", wraplength=810)
             button(line(self.home), "继续选择节点", lambda: self.guide(2), "Primary", "next")
@@ -344,6 +344,7 @@ class App:
             )
         draft = deepcopy(self.p)
         draft["location"] = loc
+        self.available_paths = []
         self.commit(draft, "已定位 v2rayN。下一步请确认节点的出口分组。")
         self.guide()
 
@@ -464,7 +465,7 @@ class App:
         p = self.p
         old = self.mode_id()
         rows = []
-        for mid, m in p["modes"].items():
+        for mid, m in editor.display_modes(p):
             state = self.scanned.get(mid, {}).get("status")
             status = "草稿" if self.draft.dirty else STATES.get(state, "识别中")
             loaded = self.loaded.get(mid, "未核对")
@@ -482,8 +483,6 @@ class App:
                     "warn" if state == "drift" else "good" if loaded == "已匹配" else "",
                 )
             )
-        order = {"智能 VLESS": 0, "智能 HY2": 1, "智能 HY2-hop": 2}
-        rows.sort(key=lambda r: order.get(r[1][0], 3))
         selected = choose or old or (rows[0][0] if rows else None)
         sync(self.modes, rows, [selected] if selected else [])
         self.selection_home()
@@ -506,10 +505,10 @@ class App:
         enable(self.more, editor.templates(p))
         enable(self.check, saved)
         self.head.set("智能节点 · 草稿已保存" if dirty else f"智能节点　{len(p['modes'])} 个")
-        self.message.set("网站只选出口，组合决定协议。v2rayN 原规则只读，本工具规则仅用于智能节点。")
+        self.message.set("规则决定出口，组合决定节点和协议。v2rayN 原规则只读，修改仅用于智能节点。")
         self.progress.set(
             f"已识别导入 {bound + found} / {len(p['modes'])}　 ·　 已绑定 {bound}　 ·　 "
-            f"启用的业务与控制规则 {sum(bool(r['enabled']) for r in p['rules'])}　 ·　 默认{EXITS[p['default']]}"
+            f"已启用规则 {sum(bool(r['enabled']) for r in p['rules'])}　 ·　 默认{EXITS[p['default']]}"
         )
         self.action = "save"
         caption = "保存并更新" if self.draft.base else "保存并生成"
@@ -526,15 +525,15 @@ class App:
         elif saved and status == "new" and not update:
             self.action, caption = "copy", "复制导入路径"
             msg = (
-                "① 复制所选文件路径　② 在 v2rayN 添加自定义配置，粘贴文件路径，核心选 Xray，不设前置端口。"
-                "备注建议用「"
+                "① 复制路径。在 v2rayN 点「配置项 → 添加自定义配置 → 浏览」，粘贴到文件名框，点「打开」。\n"
+                "② 备注填「"
                 + p["modes"][mid]["name"]
-                + "」　③ 保存后回这里绑定。可先只导入这一个。\n文件　"
+                + "」，Core 类型选 Xray，Socks 端口留空或 0。保存后回这里绑定。可先只导入这一个。\n文件　"
                 + mid
                 + ".json"
             )
         elif saved and not update:
-            msg = "日常在这里编辑组合或分流规则，保存并更新后在 v2rayN 手动重载一次。已导入或已绑定不代表已加载。"
+            msg = "改完规则点「保存并更新」。在 v2rayN 手动点一次「重启服务」，再检查加载。已导入或绑定不代表已加载。"
             if self.tracked:
                 msg = self.tracked
         elif update and not dirty:
@@ -933,7 +932,7 @@ class App:
             publish.enroll_many(self.folder, mapping, confirm=True)
             win.destroy()
             self.rescan()
-            self.tracked = "绑定完成。在 v2rayN 选择对应智能节点后点「检查加载」。日常改完规则或组合，点「保存并更新」。"
+            self.tracked = "绑定完成。在 v2rayN 右键对应智能节点 → 设为活动，然后回这里点「检查加载」。改规则后点「保存并更新」。"
             self.paint_home()
             self.notice(f"已绑定 {len(mapping)} 个智能节点。尚未确认加载或出口。")
 
@@ -990,7 +989,7 @@ class App:
 
         def render():
             rows = []
-            for mid, m in self.p["modes"].items():
+            for mid, m in editor.display_modes(self.p):
                 allowed = mid in plan["eligible"]
                 label = (
                     "更新已绑定文件"
@@ -1043,7 +1042,7 @@ class App:
         self.reference = None
         count = len(result.get("updated", []))
         self.tracked = (
-            f"已更新 {count} 个已绑定的智能节点。请在 v2rayN 手动重载一次，再点「检查加载」。原普通节点不变。"
+            f"已更新 {count} 个已绑定的智能节点。请在 v2rayN 手动点一次「重启服务」，再回这里「检查加载」。原普通节点不变。"
             if count
             else None
         )
@@ -1108,7 +1107,7 @@ class App:
         self.path_info.set(
             "安装位置　" + loc + "　·　草稿自动保存在当前 Windows 用户的本地目录，含连接凭据，请勿分享。"
         )
-        self.mode_choices = {m["name"]: k for k, m in self.p["modes"].items()}
+        self.mode_choices = {m["name"]: k for k, m in editor.display_modes(self.p)}
         self.which.configure(values=list(self.mode_choices))
         if self.pick.get() not in self.mode_choices:
             self.pick.set(next(iter(self.mode_choices), ""))

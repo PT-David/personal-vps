@@ -146,17 +146,23 @@ def diagnose(folder=DEFAULT, loc=None):
         directory, p, manifest = snapshot
         report["generatedUTC"] = manifest["utc"]
         check("节点及基线与生成版一致", lambda: identical(p, manifest))
-        records = check("托管记录", lambda: publish.managed(folder))
+        records = check("绑定记录", lambda: publish.managed(folder))
         for n, (mid, h) in enumerate(manifest["files"].items(), 1):
             copies = check(f"组合 {n} 副本", lambda: publish.copies(folder, mid))
             if report["steps"]["程序与核心版本"] == "通过":
                 check(f"组合 {n} 语法", lambda: publish.syntax(loc, directory / "import" / (mid + ".json")))
-            managed = "未托管"
+            managed = "未绑定"
             if records and mid in records:
-                bound = check(f"组合 {n} 托管关系", lambda: publish.bound_file(folder, mid))
-                managed = ("最新" if records[mid]["hash"] == h else "待应用") if bound else "异常"
+                bound = check(f"组合 {n} 绑定关系", lambda: publish.bound_file(folder, mid))
+                managed = ("最新" if records[mid]["hash"] == h else "待更新") if bound else "异常"
             loaded = bool(
-                seen and copies and seen["file"] == h and any(x["IndexId"] == seen["index"] for x in copies)
+                report["steps"].get(f"组合 {n} 语法") == "通过"
+                and report["steps"]["节点及基线与生成版一致"] == "通过"
+                and report["steps"]["全局入站与防护"] == "通过"
+                and seen
+                and copies
+                and seen["file"] == h
+                and any(x["IndexId"] == seen["index"] for x in copies)
             )
             report["modes"].append(
                 dict(

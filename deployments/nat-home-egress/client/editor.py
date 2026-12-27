@@ -130,9 +130,17 @@ def label(p, mode, tag):
     return KINDS[node["kind"]] + " · " + node["alias"]
 
 
+def display_modes(p):
+    order = {"智能 VLESS": 0, "智能 HY2": 1, "智能 HY2-hop": 2}
+    return sorted(
+        p["modes"].items(), key=lambda item: (order.get(item[1]["name"], 3), item[1]["name"].casefold())
+    )
+
+
 def templates(p):
     sample = deepcopy(p)
-    return [sample["modes"][mid] for mid in policy.presets(sample)]
+    added = policy.presets(sample)
+    return [m for mid, m in display_modes(sample) if mid in added]
 
 
 def propose(alias):
@@ -277,7 +285,8 @@ def references(p, ids):
 
 
 def impact(p, ids):
-    rows = [r for k, r in zip(p["rule_ids"], p["rules"]) if k in set(ids)]
+    ids = set(ids)
+    rows = [r for k, r in zip(p["rule_ids"], p["rules"]) if k in ids]
     c = Counter(r["outboundTag"] for r in rows)
     return f"阻断 {c['block']} 条，本机直连 {c['direct']} 条，全匹配 {sum(map(catchall, rows))} 条。默认走{EXITS[p['default']]}。"
 

@@ -122,9 +122,9 @@ class RuleBook:
 
     def refresh(self, select=None):
         p = self.app.p
-        self.options = {m["name"]: k for k, m in p["modes"].items()}
+        self.options = {m["name"]: k for k, m in editor.display_modes(p)}
         if self.mid not in p["modes"]:
-            self.mid = next(iter(p["modes"]), None)
+            self.mid = next(iter(self.options.values()), None)
         self.modes.configure(values=list(self.options))
         self.mode.set(p["modes"][self.mid]["name"] if self.mid else "尚未创建组合")
         enable(self.modes, self.mid)

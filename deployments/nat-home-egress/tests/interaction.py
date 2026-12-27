@@ -88,6 +88,44 @@ def copy_links(tmp, app_id):
     return links
 
 
+def import_file(app_id, src, label):
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.name == "nt"
+    assert src.resolve().is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run(
+        [
+            str(shell),
+            "-NoProfile",
+            "-STA",
+            "-NonInteractive",
+            "-File",
+            str(Path(__file__).with_name("custom.ps1")),
+            "-AppId",
+            str(app_id),
+            "-ImportFile",
+            str(src),
+            "-Label",
+            label,
+        ],
+        capture_output=True,
+        timeout=75,
+    )
+    for line in result.stdout.decode(errors="replace").splitlines():
+        if line.startswith("probe import:"):
+            print(line, flush=True)
+    if result.returncode:
+        import re
+
+        error = result.stderr.decode(errors="replace")
+        print(
+            "probe import failure",
+            re.findall(r"custom\.ps1:(\d+)", error),
+            re.findall(r"\w+Exception", error)[:3],
+            flush=True,
+        )
+        raise AssertionError("official custom configuration import incomplete")
+
+
 def main():
     assert os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
     tmp = Path(os.environ["RUNNER_TEMP"]).resolve()
@@ -97,7 +135,7 @@ def main():
     def run(live, pid):
         links = copy_links(tmp, pid)
         assert len(links) == 3
-        desktop.drive(root, files, links, tmp / "evidence")
+        desktop.drive(root, files, links, tmp / "evidence", lambda src, label: import_file(pid, src, label))
 
     official.run(root, port, run)
 

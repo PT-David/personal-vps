@@ -60,6 +60,11 @@ def prepare_synthetic(root):
             note = "莱卡云 +%23 #测试" if i % 2 else "家宽"
             db.execute("UPDATE ProfileItem SET Remarks=? WHERE IndexId=?", (f"Fixture{i} {note}", str(i)))
         db.execute("UPDATE ProfileItem SET Password=Password||? WHERE ConfigType=7", ("+/&:%3A?#@=",))
+        if os.name == "nt":
+            # Remove the matrix placeholder BEFORE first start. The UI alone adds the three custom profiles.
+            db.execute("DELETE FROM ProfileItem WHERE IndexId='7'")
+            db.commit()
+            return port, []
         db.execute("UPDATE ProfileItem SET Remarks=? WHERE IndexId='7'", ("智能 VLESS",))
         for j, label in enumerate(("智能 HY2", "智能 HY2-hop"), 8):
             filename = str(uuid.uuid4()) + ".json"
@@ -320,13 +325,13 @@ class Driver:
         )
         self.snap("04-import-guide")
 
-    def bind(self, files):
+    def bind(self, files, importer):
         import publish
 
         app = self.app
         paths = {}
         start = len(self.clicks)
-        for mid, path in zip(app.modes.get_children(), files, strict=True):
+        for j, mid in enumerate(app.modes.get_children()):
             if app.mode_id() != mid:
                 self.row(app.modes, mid)
             key = "copy_path" if app.action == "bind" else "primary"
@@ -334,10 +339,21 @@ class Driver:
             self.click(key)
             src = Path(self.root.clipboard_get())
             assert src.name == mid + ".json" and src.parent.name == "import"
+            if importer:
+                label = app.p["modes"][mid]["name"]
+                importer(src, label)
+                copies = publish.copies(self.folder, mid)
+                assert len(copies) == 1 and copies[0]["Remarks"] == label
+                path = app.data() / "guiConfigs" / copies[0]["Address"]
+                assert path.read_bytes() == src.read_bytes()
+                self.root.lift()
+                self.root.focus_force()
+                self.wait()
+            else:
+                path = files[j]
+                assert not path.exists()
+                shutil.copyfile(src, path)
             paths[mid] = path
-            # Only the copy step is simulated. No writes to a live DB or the running config.
-            assert not path.exists()
-            shutil.copyfile(src, path)
         self.wait(lambda: app.action == "bind" and all(v["status"] == "found" for v in app.scanned.values()))
         assert not publish.managed(self.folder) and not app.loaded
         self.click("primary")
@@ -348,7 +364,9 @@ class Driver:
         print(
             "UI import guidance",
             len(self.clicks) - start,
-            "tool clicks; external file copies simulated, auto-detected and bound 3",
+            "tool clicks; external import "
+            + ("through official WPF dialogs" if importer else "simulated on Linux")
+            + ", auto-detected and bound 3",
             flush=True,
         )
         return paths
@@ -628,14 +646,14 @@ class Driver:
         )
 
 
-def drive(root, files, links, evidence):
+def drive(root, files, links, evidence, importer=None):
     evidence.mkdir(exist_ok=True)
     assert all(p.parent == root / "guiConfigs" and not p.exists() for p in files)
     before = snapshot(root)
     driver = Driver(root.parent / "工具 空白库", evidence)
     try:
         driver.setup(root)
-        paths = driver.bind(files)
+        paths = driver.bind(files, importer)
         driver.exercise_rules()
         driver.publish(paths)
         driver.links(root, links)
