@@ -1,4 +1,4 @@
-"""P3D.3 Windows shell. Read-only setup, private drafts and explicit publication."""
+"""P3D.4 Windows shell. Read-only setup, private drafts and explicit publication."""
 
 import json
 import os
@@ -9,11 +9,14 @@ from copy import deepcopy
 from pathlib import Path
 from tkinter import filedialog, ttk
 
+import archive_ui
 import editor
+import history
 import nodes
 import policy
 import publish
 import sources
+import verification_ui
 import verify_windows as verify
 from common import DEFAULT, reason, require
 from rules_ui import RuleBook
@@ -53,7 +56,7 @@ class App:
         self.loaded = {}
         self.report = {}
         self.tests = {}
-        self.reference = None
+        verification_ui.clear(self)
         self.stage = 0
         self.tracked = None
         self.error = ""
@@ -62,7 +65,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("双出口分流  ·  P3D.3")
+        root.title("双出口分流  ·  P3D.4")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -73,7 +76,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 9))
         text(header, "双出口分流", "Title", "left")
-        text(header, "P3D.3", "Hint", "left")
+        text(header, "P3D.4", "Hint", "left")
         self.meta = tk.StringVar()
         self.status = tk.StringVar()
         text(header, self.meta, "Status", "right")
@@ -145,11 +148,11 @@ class App:
             win.actions.children["cancel"].pack_forget()
             win.present("返回", win.destroy)
 
-    def later(self, title, fn, done):
+    def later(self, title, fn, done, parent=None):
         require(not self.busy, "正在执行上一步，请稍候")
         self.busy = True
         self.notice(title + "…")
-        overlay = Dialog(self.root, title, "busy", width=475)
+        overlay = Dialog(parent or self.root, title, "busy", width=475)
         overlay.actions.pack_forget()
         bar = ttk.Progressbar(overlay.body, mode="indeterminate")
         bar.pack(fill="x", pady=14)
@@ -183,6 +186,7 @@ class App:
             self.last_step = None
         if self.tabs.index("current") == 3:
             self.settings_state()
+            self.archive.refresh()
 
     def refresh(self, node_ids=None, rule_ids=None):
         p = self.p
@@ -201,14 +205,14 @@ class App:
 
     def commit(self, project, message, node_ids=None, rule_ids=None):
         self.draft.change(project)
-        self.reference = None
+        verification_ui.clear(self, "草稿已更改。发布后请为当前版本重新建立对照。")
         self.loaded, self.tests, self.report = {}, {}, {}
         self.refresh(node_ids, rule_ids)
         self.notice(message)
 
     def undo(self):
         self.draft.undo()
-        self.reference = None
+        verification_ui.clear(self, "已撤销编辑。请为当前版本重新建立对照。")
         self.loaded, self.tests, self.report = {}, {}, {}
         self.refresh()
         self.notice("已撤销上一步本地编辑。v2rayN 原有规则和节点未改动。")
@@ -833,6 +837,8 @@ class App:
         self.notice("已按内容核对 v2rayN 自定义配置。识别文件不能证明节点已加载。")
 
     def watch(self):
+        if not self.busy and not self.root.grab_current():
+            verification_ui.expire(self)
         if (
             not self.busy
             and self.stage == 5
@@ -932,6 +938,7 @@ class App:
                 "每个智能节点只能绑定一份独立配置",
             )
             publish.enroll_many(self.folder, mapping, confirm=True)
+            verification_ui.clear(self, "绑定状态已变化，请为所选组合建立对照。")
             win.destroy()
             self.rescan()
             self.tracked = "绑定完成。在 v2rayN 右键对应智能节点 → 设为活动，然后回这里点「检查加载」。改规则后点「保存并更新」。"
@@ -1040,8 +1047,15 @@ class App:
     def published(self, result):
         focus = self.mode_id()
         self.draft.after_publish()
+        self.later(
+            "完成发布并按授权检查存档",
+            lambda: history.after_publish(self.folder, result),
+            lambda cleanup: self.finished_publication(result, focus, cleanup),
+        )
+
+    def finished_publication(self, result, focus, cleanup):
         self.tests, self.report, self.loaded, self.scanned = {}, {}, {}, {}
-        self.reference = None
+        verification_ui.clear(self, "已保存。请为当前组合和版本建立对照。")
         count = len(result.get("updated", []))
         self.tracked = (
             f"已更新 {count} 个已绑定的智能节点。请在 v2rayN 手动点一次「重启服务」，再回这里「检查加载」。原普通节点不变。"
@@ -1052,7 +1066,15 @@ class App:
         self.guide()
         self.rescan()
         self.paint_home(focus)
-        self.notice(self.tracked or "已生成本地文件。可先选一个智能节点导入，其余按需使用。")
+        msg = self.tracked or "已生成本地文件。可先选一个智能节点导入，其余按需使用。"
+        if cleanup and (cleanup.get("freed") or cleanup.get("warning")):
+            detail = archive_ui.result_text(cleanup)
+            self.archive.status.set(detail)
+            msg += " " + detail
+            if cleanup.get("warning"):
+                self.tracked = msg
+                self.paint_home(focus)
+        self.notice(msg)
 
     def help_page(self):
         path = Path(__file__).resolve().with_name("guide.html")
@@ -1079,11 +1101,12 @@ class App:
         text(parent, "智能节点管理 · 解除绑定不删除节点。恢复文件后请在 v2rayN 手动重载。", "Strong")
         bar = line(parent)
         self.pick = tk.StringVar()
-        self.which = combo(bar, self.pick, (), 20, "mode", self.settings_state)
+        self.which = combo(bar, self.pick, (), 20, "mode", self.change_target)
         self.release = button(bar, "解除绑定", self.unbind, key="unbind")
         self.restore_btn = button(bar, "恢复上次文件", self.restore, key="restore")
         self.rollback_btn = button(bar, "回退本地生成版", self.rollback, key="rollback")
         self.recover_draft = button(bar, "找回草稿", self.recover_old, key="recover")
+        self.archive = archive_ui.HistoryBar(self, parent)
         ttk.Separator(parent).pack(fill="x", pady=6)
         bar = line(parent)
         text(bar, "本机检查", "Strong", "left")
@@ -1136,7 +1159,7 @@ class App:
         enable(self.advanced_test, clean)
         if self.draft.warning:
             self.log_text(self.draft.warning)
-        elif not self.report:
+        elif not self.report and not self.validation:
             if item:
                 self.log_text(
                     "已绑定「"
@@ -1155,7 +1178,8 @@ class App:
     def reload(self, msg, discard=False):
         self.draft.reload(ignore_draft=discard)
         self.tests, self.report, self.loaded, self.scanned = {}, {}, {}, {}
-        self.tracked = self.reference = None
+        self.tracked = None
+        verification_ui.clear(self, "本地版本或绑定状态已变化，请重新建立对照。")
         self.refresh()
         self.guide()
         if self.draft.base and not self.draft.dirty:
@@ -1240,6 +1264,7 @@ class App:
 
         def done():
             publish.unbind(self.folder, [mid], True)
+            verification_ui.clear(self, "绑定状态已变化，请重新建立对照。")
             self.scanned = {}
             self.loaded = {}
             self.settings_state()
@@ -1342,87 +1367,20 @@ class App:
         self.later("只读检查加载状态", lambda: verify.diagnose(self.folder, loc), done)
 
     def copy_report(self):
-        require(self.report or self.error, "请先运行只读诊断")
-        redacted = deepcopy(self.report)
-        if self.error:
-            redacted["lastError"] = self.error
-        for mid, row in zip(self.p["modes"], redacted.get("modes", [])):
-            row["egress"] = self.tests.get(mid, "未验证")
-        self.copy(json.dumps(redacted, indent=2, ensure_ascii=False))
+        verification_ui.expire(self)
+        require(self.report or self.error or self.validation, "请先运行只读诊断或核对出口")
+        self.copy(json.dumps(verification_ui.redacted(self), indent=2, ensure_ascii=False))
         self.notice("已复制脱敏诊断。不会包含原地址、节点名称、安装路径、规则内容或凭据。")
 
+    def change_target(self):
+        mid = self.mode_choices.get(self.pick.get())
+        changed = self.validation and self.validation["mid"] != mid
+        self.settings_state()
+        if changed:
+            verification_ui.invalidate(self, "目标组合已切换，旧对照不再使用。请为当前组合重新建立对照。")
+
     def network(self):
-        mid = self.mode_choices[self.pick.get()]
-        win = Dialog(self.root, "可选出口验证 · " + self.pick.get(), "network", 720)
-        text(
-            win.body,
-            "仅在你明确选择后访问两站并比较公网 IPv4。生成和使用智能节点不要求做此验证。切换期间请勿测试。",
-            "Body",
-            wraplength=650,
-        )
-        for tag, domain in policy.TARGETS.items():
-            text(win.body, domain + " → " + EXITS[tag], "Strong")
-        text(
-            win.body,
-            "建立对照时通过已选两条原线路分别访问回显站。请独立核实节点身份。对照仅在本次会话保留 30 分钟。",
-            "Muted",
-            wraplength=640,
-        )
-
-        def targets():
-            def add():
-                draft = deepcopy(self.p)
-                for tag, domain in reversed(list(policy.TARGETS.items())):
-                    r = dict(
-                        enabled=True,
-                        ruleType=1,
-                        remarks="出口检测 " + EXITS[tag],
-                        outboundTag=tag,
-                        domain=["full:" + domain],
-                    )
-                    if r not in draft["rules"]:
-                        editor.edit_rule(draft, r, kind="手动添加的出口检测", index=0)
-                self.commit(draft, "已手动添加检测规则。请检查优先级后保存更新，并在 v2rayN 重载。")
-                win.destroy()
-                self.tabs.select(2)
-
-            confirm(
-                win,
-                "置顶两条可选的检测规则",
-                "仅为上述两个域名新增缺少的本地规则，优先于现有阻断和直连。不会写回原规则集。确认继续？",
-                "确认添加",
-                add,
-                True,
-            )
-
-        button(line(win.body), "手动添加两条出口检测规则", targets, key="targets")
-
-        def establish():
-            self.reference = None
-            win.destroy()
-
-            def done(value):
-                self.reference = value
-                self.notice("已得到两个不同的出口对照。选中对应组合后，可执行出口比较。")
-
-            self.later("建立出口对照", lambda: verify.establish(self.folder, mid), done)
-
-        def compare():
-            win.destroy()
-            self.tests[mid] = "待验证"
-            self.paint_home()
-
-            def done(res):
-                self.tests[mid] = "两站一致" if set(res.values()) == {"与对照一致"} else "不一致"
-                self.notice("　".join(EXITS[k] + " " + v for k, v in res.items()) + "。仅限本次两站 IPv4。")
-                self.paint_home()
-
-            self.later(
-                "核对加载并比较公网出口", lambda: verify.compare(self.folder, mid, self.reference), done
-            )
-
-        button(win.actions, "联网建立对照", establish, key="baseline")
-        win.present("联网比较当前组合", compare)
+        verification_ui.Panel(self)
 
 
 if __name__ == "__main__":

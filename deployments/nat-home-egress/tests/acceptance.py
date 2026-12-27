@@ -1,0 +1,248 @@
+"""Windows-only P3D.4 acceptance. A fresh portable v2rayN per case, never a user instance.
+
+Only the echo request is replaced. The configured smart files, registry, runtime,
+listener ownership, temporary reference Xray processes, and Tk interactions are real.
+"""
+
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import uuid
+from contextlib import closing
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+import desktop
+import official
+
+
+def prepare(root, active, live):
+    import compose
+    import nodes
+    import policy
+    import publish
+    import sources
+
+    rows = [
+        dict(enabled=True, domain=["full:" + name], outboundTag=tag, remarks="已设置 " + tag)
+        for tag, name in policy.TARGETS.items()
+    ]
+    rows += [
+        dict(enabled=True, network="udp", port="22340", outboundTag="block"),
+        dict(enabled=True, ip=["192.0.2.0/24"], outboundTag="direct"),
+        dict(enabled=True, domain=["full:local.example"], outboundTag="HOME"),
+        dict(enabled=True, port="1-65535", outboundTag="LC"),
+    ]
+    # Seed the disposable database before launch. It is read-only for the duration of each exercise.
+    port, target = official.fixtures(
+        root, 0, active, [dict(enabled=True, domain=["full:local.example"], outboundTag="proxy")]
+    )
+    keys = {"7": "智能 VLESS", "8": "智能 HY2", "9": "智能 HY2-hop"}
+    paths = {"7": target}
+    with closing(sqlite3.connect(sources.database(root))) as db:
+        db.execute("UPDATE ProfileItem SET Remarks=? WHERE IndexId='7'", (keys["7"],))
+        db.execute("UPDATE ProfileItem SET Remarks=? WHERE IndexId='6'", ("普通家宽跳跃",))
+        for ident in ("8", "9"):
+            path = target.with_name(str(uuid.uuid4()) + ".json")
+            paths[ident] = path
+            official.insert(
+                db,
+                "ProfileItem",
+                dict(
+                    IndexId=ident,
+                    ConfigType=2,
+                    CoreType=2,
+                    ConfigVersion=4,
+                    Address=path.name,
+                    Port=0,
+                    Subid="",
+                    Remarks=keys[ident],
+                    DisplayLog=1,
+                ),
+            )
+        db.commit()
+    cfg = deepcopy(live)
+    cfg["inbounds"][0]["port"] = port
+    (root / "binConfigs").mkdir(exist_ok=True)
+    official.write(sources.live_path(root), cfg)
+    loc = sources.location(root, root)
+    folder = root.parent / "工具 验收"
+    p = policy.project()
+    p.update(location=loc, rules=rows)
+    app = sources.app_settings(root)
+    assert not app["TunModeItem"]["EnableTun"]
+    for index, raw in sources.profiles(root, list("123456")).items():
+        node = nodes.candidate(
+            nodes.from_profile(raw, app), "LC" if int(index) % 2 else "HOME", raw["Remarks"], index
+        )
+        nodes.put(p, node, confirmed=True)
+    hy, vl, hop = policy.presets(p)
+    mids = [vl, hy, hop]
+    assert publish.save(p, folder)["published"]
+    for mid, index in zip(mids, keys):
+        official.write(paths[index], compose.generate(p)[mid])
+    publish.enroll_many(folder, dict(zip(mids, keys)), True)
+    if active == "7":
+        for pos in range(3):
+            p["rules"][-2]["domain"] = [f"full:new{pos}.example"]
+            diff = publish.plan(p, folder)
+            publish.update(p, folder, diff, mids, True)
+    return port, folder, mids, paths
+
+
+def exercise(root, folder, mids, paths, port, active, evidence):
+    import history
+    import policy
+    import publish
+    import sources
+    import verify_windows as verify
+
+    assert verify.observe(sources.location(root, root))["index"] == active
+    before = desktop.snapshot(root)
+    copies = {k: p.read_bytes() for k, p in paths.items()}
+    calls = []
+
+    def simulated_echo(host, which, domain, auth=""):
+        assert host in ("127.0.0.1", "::1") and domain in policy.TARGETS.values()
+        if auth:
+            assert which != port
+            calls.append("temporary")
+        else:
+            assert which == port
+            calls.append("current")
+        return "simulated-lc" if domain == policy.TARGETS["LC"] else "simulated-home"
+
+    # Every test uses a passive stand-in at the curl boundary. Never contact the echo sites.
+    with patch.object(verify, "query", side_effect=simulated_echo):
+        driver = desktop.Driver(folder, evidence)
+        app = driver.app
+        try:
+            driver.tab(3)
+            if active == "7":
+                driver.click("history")
+                win = driver.scope()
+                assert win.plan["versions"] == 4 and not win.plan["enabled"]
+                driver.fill("keep", "2")
+                driver.click("preview")
+                assert win.plan["drop_versions"] == 2 and win.plan["drop_backups"] == 6
+                driver.snap("12-history")
+                driver.click("ok")
+                driver.confirm()
+                assert not app.busy and len(list((folder / "versions").iterdir())) == 2
+                assert history.preview(folder, 2)["free"] == 0
+                assert not history.preferences(folder)["enabled"]
+                print(
+                    "P3D4 storage: manual preview and confirmation; 2 versions + 6 backups removed; repeat 0",
+                    flush=True,
+                )
+            driver.click("test")
+            win = driver.scope()
+            assert driver.modal("network") and win.state_info["mid"] == mids[0]
+            assert win.rule_btn.instate(["disabled"]) and not calls
+            expected = {"6": "ordinary", "8": "other", "7": "ready"}[active]
+            assert win.state_info["code"] == expected, win.state_info["code"]
+            assert not win.state_info["tun"]
+            driver.click("baseline")
+            assert driver.scope() is win and app.reference and calls == ["temporary", "temporary"]
+            assert win.state_info["code"] == expected
+            if active != "7":
+                assert win.accept.instate(["disabled"])
+                driver.snap("13-ordinary" if active == "6" else "14-other")
+                try:
+                    verify.compare(folder, mids[0], app.reference)
+                except verify.Gate as exc:
+                    assert exc.code == expected
+                else:
+                    raise AssertionError("comparison should refuse the wrong activity")
+                assert calls == ["temporary", "temporary"]
+                print(
+                    "P3D4 blocked",
+                    expected,
+                    "no comparison requests; reference allowed without TUN",
+                    flush=True,
+                )
+            else:
+                ref = app.reference
+                driver.click("ok")
+                assert driver.scope() is win and calls == ["temporary", "temporary", "current", "current"]
+                assert "两个出口均符合各自预期" in win.summary.get()
+                driver.snap("15-compared")
+                driver.click("cancel")
+                assert "两个出口均符合各自预期" in app.log.get("1.0", "end")
+                driver.snap("16-result")
+                driver.click("redacted")
+                exported = driver.root.clipboard_get()
+                forbidden = [
+                    "智能 VLESS",
+                    "普通家宽跳跃",
+                    "simulated-lc",
+                    "simulated-home",
+                    str(root),
+                    "127.0.",
+                    *mids,
+                ]
+                assert not any(x in exported for x in forbidden)
+                driver.click("test")
+                win = driver.scope()
+                assert "两个出口均符合各自预期" in win.summary.get()
+                driver.choose("target_mode", 1)
+                assert not app.reference and win.accept.instate(["disabled"]) and not app.tests
+                try:
+                    verify.compare(folder, mids[1], ref)
+                except ValueError as exc:
+                    assert "组合" in str(exc)
+                else:
+                    raise AssertionError("mode must invalidate a different baseline")
+                driver.choose("target_mode", 0)
+                assert not app.reference
+                driver.click("baseline")
+                app.reference = replace(app.reference, created=app.reference.created - 1802)
+                driver.wait(lambda: app.reference is None)
+                assert win.accept.instate(["disabled"]) and "30 分钟" in win.summary.get()
+                driver.snap("17-expired")
+                assert calls.count("current") == 2
+                print(
+                    "P3D4 smart VLESS loaded; no TUN; isolated Xray listeners, simulated echo, panel persistence, expiry, cross-mode and redaction OK",
+                    flush=True,
+                )
+            driver.click("cancel")
+        finally:
+            app.close()
+    assert desktop.snapshot(root) == before and all(p.read_bytes() == copies[k] for k, p in paths.items())
+    assert all(item["status"] == "bound" for item in publish.scan(folder).values())
+    print("P3D4 original rows, selected ID, runtime and 3 bound copies unchanged", flush=True)
+
+
+def main():
+    assert os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
+    tmp = Path(os.environ["RUNNER_TEMP"]).resolve()
+    original = Path(os.environ["P3_CORE"]).resolve().parents[2]
+    assert original.is_relative_to(tmp) and not (original / "guiConfigs/guiNDB.db").exists()
+    sys.path.insert(0, str(tmp / "中文 双出口 P3D"))
+
+    def portable():
+        root = Path(tempfile.mkdtemp(dir=tmp)) / "P3D4 测试"
+        shutil.copytree(original, root, ignore=shutil.ignore_patterns("guiConfigs", "binConfigs"))
+        return root
+
+    seed = portable()
+    port, _ = official.fixtures(seed, 0, "1", [dict(enabled=True, network="tcp,udp", outboundTag="proxy")])
+    native = official.run(seed, port, lambda live, pid: None)
+    evidence = tmp / "evidence"
+    evidence.mkdir(exist_ok=True)
+    for active in ("6", "8", "7"):
+        root = portable()
+        port, folder, mids, paths = prepare(root, active, native)
+        # Remove only the bootstrap file in the never-started CI fixture. v2rayN must create its own runtime.
+        (root / "binConfigs/config.json").unlink()
+        official.run(
+            root, port, lambda cfg, pid: exercise(root, folder, mids, paths, port, active, evidence)
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -402,16 +402,26 @@ class Cases(unittest.TestCase):
             dict(enabled=True, outboundTag=tag, domain=["full:" + name])
             for tag, name in policy.TARGETS.items()
         ]
-        ref = (time.monotonic(), dict(LC="left", HOME="right"), "rev")
+        ref = verify.Baseline(
+            time.monotonic(), dict(LC="left", HOME="right"), self.vl, self.root.name, "rev", "cfg"
+        )
         obs = dict(address=LOCAL, port=self.port)
         with (
-            patch("publish.current", return_value=(self.root, self.p, dict(project="rev"))),
+            patch(
+                "publish.current",
+                return_value=(self.root, self.p, dict(project="rev", files={self.vl: "cfg"})),
+            ),
             patch.object(verify, "running", return_value=obs),
             patch.object(verify, "observe", return_value=obs) as observe,
             patch.object(verify, "query", side_effect=["left", "right"]) as query,
         ):
             self.assertRaisesRegex(
-                Refused, "30 分钟", verify.compare, self.folder, self.vl, (0 - 1801, ref[1], "rev")
+                Refused,
+                "30 分钟",
+                verify.compare,
+                self.folder,
+                self.vl,
+                verify.Baseline(-1801, ref.values, self.vl, self.root.name, "rev", "cfg"),
             )
             query.assert_not_called()
             self.assertEqual(set(verify.compare(self.folder, self.vl, ref).values()), {"与对照一致"})

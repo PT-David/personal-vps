@@ -8,6 +8,7 @@ import socket
 import struct
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import compose
@@ -103,7 +104,8 @@ def observe(loc):
     live = file_json(path)
     port = compose.mixed(app, live)
     host, pid, stamp = listener(port, loc["core"])
-    require(stamp / 1e7 - 11644473600 >= path.stat().st_mtime - 1, "运行文件在进程启动后变更，无法确认重载")
+    if stamp / 1e7 - 11644473600 < path.stat().st_mtime - 1:
+        raise Gate("reload", "运行文件在进程启动后有变动，请在 v2rayN 重启服务后重新核对")
     require(
         live == file_json(path) and app.get("IndexId") == sources.app_settings(root).get("IndexId"),
         "读取时节点或运行文件发生变化，请等待重载结束",
@@ -183,18 +185,175 @@ def identical(project, manifest):
     )
 
 
+TTL = 30 * 60
+
+
+@dataclass(frozen=True)
+class Baseline:
+    created: float
+    values: dict
+    mid: str
+    version: str
+    project: str
+    config: str
+
+    def remaining(self):
+        age = time.monotonic() - self.created
+        return max(0, TTL - age) if age >= 0 else 0
+
+
+class Gate(Refused):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def check_baseline(baseline, mid, root, info):
+    require(isinstance(baseline, Baseline), "请先为当前组合联网建立对照")
+    require(baseline.mid == mid, "对照属于其他组合。请为当前组合重新建立对照")
+    require(baseline.remaining() > 0, "对照已过 30 分钟，请重新建立")
+    require(
+        baseline.version == root.name
+        and baseline.project == info["project"]
+        and baseline.config == info["files"].get(mid),
+        "本地配置版本已改变，请重新建立对照",
+    )
+    require(
+        set(baseline.values) == set(policy.EXITS) and len(set(baseline.values.values())) == 2,
+        "对照不完整或两个出口无法区分，请重新建立",
+    )
+
+
+def _rule_state(p, config):
+    rules = policy.validate(p, {i["tag"] for i in config["inbounds"]} | {"dns-module"})
+    ok = all(
+        dict(type="field", domain=["full:" + domain], outboundTag=tag) in rules[:2]
+        for tag, domain in policy.TARGETS.items()
+    )
+    missing = [
+        tag
+        for tag, domain in policy.TARGETS.items()
+        if not any("full:" + domain in r.get("domain", []) for r in p["rules"])
+    ]
+    return ok, missing
+
+
+def _label(value):
+    return " ".join(str(value or "未命名").split())[:64]
+
+
+def _profile(root):
+    index = sources.app_settings(root).get("IndexId")
+    item = sources.active_profile(root, index)
+    if not item:
+        return index, "未能读取", "未知"
+    kind = "自定义配置" if item["ConfigType"] == 2 else "普通节点"
+    return index, _label(item["Remarks"]), kind
+
+
+def _selection(folder, p, info, mid, index, kind):
+    """Classify the actual IndexId and GUID copy separately from the live process."""
+    records = publish.managed(folder)
+    scanned = publish.scan(folder)
+    rec = records.get(mid)
+    status = scanned[mid]["status"]
+    matches = scanned[mid]["matches"]
+    expected = p["modes"][mid]["name"]
+    if rec:
+        desired = sources.active_profile(Path(p["location"]["data"]), rec["id"])
+        if desired:
+            expected = desired["Remarks"]
+    elif len(matches) == 1:
+        expected = matches[0]["Remarks"]
+    target = _label(expected)
+    choose = "请在 v2rayN 将自定义配置「" + target + "」设为活动，重启服务后重新核对"
+    if status == "drift":
+        return target, "drift", "绑定文件缺失或被外部修改。请在设置核对绑定，保留原文件"
+    if status == "outdated":
+        return target, "outdated", "绑定文件待更新。请点「保存并更新」，勾选目标组合，更新后重启服务"
+    if kind == "未知":
+        return target, "unknown", "活动项记录缺失或有歧义。请确认定位的安装目录和数据目录，等待 v2rayN 保存"
+    if not matches:
+        return target, "missing", "尚未找到目标文件。请按首页提示导入对应的 Xray 自定义配置，再确认绑定"
+    if kind != "自定义配置":
+        return target, "ordinary", "当前是普通节点。" + choose
+    if any(k != mid and r["id"] == index for k, r in records.items()) or any(
+        k != mid
+        and info["files"][k] != info["files"][mid]
+        and any(x["IndexId"] == index for x in s["matches"])
+        for k, s in scanned.items()
+    ):
+        return target, "other", "当前是另一个智能节点。" + choose
+    if rec and rec["id"] != index:
+        return target, "wrong_copy", "当前自定义配置不是已绑定的那一份。" + choose
+    if not rec and (len(matches) != 1 or list(info["files"].values()).count(info["files"][mid]) > 1):
+        return target, "ambiguous", "有多份内容相同的自定义配置。请先在首页确认绑定，再选择已绑定的那一份"
+    if not any(x["IndexId"] == index for x in matches):
+        return target, "wrong_copy", "当前自定义文件与目标不符。" + choose
+    return target, "selected", ""
+
+
+def _checked_observation(folder, p, info, mid, index):
+    try:
+        obs = observe(p["location"])
+    except Gate:
+        raise
+    except Exception as exc:
+        raise Gate("process", "无法确认主监听进程。" + reason(exc)) from None
+    if index != obs["index"] or obs["file"] != info["files"][mid]:
+        raise Gate(
+            "reload", "活动项已选中，但运行文件未匹配。请在 v2rayN 点一次「重启服务」，等启动完成后重新核对"
+        )
+    return obs
+
+
+def inspect_mode(folder, mid):
+    """Read local labels and preflight evidence for this panel only. Never request a public endpoint."""
+    publish.available(folder)
+    root, p, info = publish.current(folder)
+    require(mid in p["modes"], "目标组合已变化，请重新打开工具")
+    loc = p["location"]
+    data = Path(loc["data"])
+    index, active, kind = _profile(data)
+    target, code, detail = _selection(folder, p, info, mid, index, kind)
+    cfg = file_json(root / "import" / (mid + ".json"))
+    ok, missing = _rule_state(p, cfg)
+    try:
+        sources.check_version(loc)
+        identical(p, info)
+        if code == "selected":
+            publish.syntax(loc, root / "import" / (mid + ".json"))
+            _checked_observation(folder, p, info, mid, index)
+            code, detail = "ready", "活动自定义配置、运行文件和监听进程均匹配"
+    except Gate as exc:
+        code, detail = exc.code, reason(exc)
+    except Exception as exc:
+        code, detail = "config", "本机配置核对未通过。" + reason(exc)
+    return dict(
+        target=target,
+        active=active,
+        kind=kind,
+        code=code,
+        detail=detail,
+        rules_ok=ok,
+        missing=missing,
+        version=root.name,
+        mid=mid,
+        tun=bool(sources.app_settings(data).get("TunModeItem", {}).get("EnableTun")),
+    )
+
+
 def running(folder, mid):
+    publish.available(folder)
     _, p, info = publish.current(folder)
     loc = p["location"]
     sources.check_version(loc)
     identical(p, info)
-    obs = observe(loc)
-    require(
-        obs["file"] == info["files"][mid]
-        and any(item["IndexId"] == obs["index"] for item in publish.copies(folder, mid)),
-        "当前选择、副本和运行文件未同时匹配。请在 v2rayN 选择对应自定义节点并重载",
-    )
-    return obs
+    index, _, kind = _profile(Path(loc["data"]))
+    _, code, detail = _selection(folder, p, info, mid, index, kind)
+    if code != "selected":
+        raise Gate(code, detail)
+    return _checked_observation(folder, p, info, mid, index)
 
 
 def query(host, port, domain, auth=""):
@@ -283,44 +442,81 @@ def reference(loc, cfg, tag):
                 child.kill()
 
 
-def establish(folder, mid):
+def establish(folder, mid, progress=None):
+    publish.available(folder)
     root, p, info = publish.current(folder)
+    require(mid in info["files"], "目标组合已移除，请重新核对")
     sources.check_version(p["location"])
     identical(p, info)
     config = file_json(root / "import" / (mid + ".json"))
     values = {}
     for tag in policy.EXITS:
+        if progress:
+            progress(tag, "正在独立取样")
         try:
+            require(publish.state(folder)["active"] == root.name, "配置已更新，停止建立对照")
             values[tag] = reference(p["location"], config, tag)
         except Exception as exc:
-            raise Refused(tag + " 独立对照失败。" + reason(exc)) from None
-    require(len(set(values.values())) == 2, "两个对照出口相同，无法区分。请核实原节点归属")
-    return (time.monotonic(), values, info["project"])
+            if progress:
+                progress(tag, "独立取样失败")
+            raise Refused({"LC": "莱卡云", "HOME": "家宽"}[tag] + "独立对照失败。" + reason(exc)) from None
+        if progress:
+            progress(tag, "独立取样成功")
+    if len(set(values.values())) != 2:
+        if progress:
+            for tag in policy.EXITS:
+                progress(tag, "两出口无法区分")
+        raise Refused("两个独立对照出口相同，无法区分。请核实两条原节点的实际归属")
+    publish.available(folder)
+    current, project, manifest = publish.current(folder)
+    require(root == current and info == manifest, "建立对照时配置版本改变，请重新建立")
+    identical(project, manifest)
+    return Baseline(time.monotonic(), values, mid, root.name, info["project"], info["files"][mid])
 
 
-def compare(folder, mid, baseline):
-    _, p, info = publish.current(folder)
+def compare(folder, mid, baseline, progress=None):
+    publish.available(folder)
+    root, p, info = publish.current(folder)
+    check_baseline(baseline, mid, root, info)
+    config = compose.generate(p)[mid]
     require(
-        baseline and time.monotonic() - baseline[0] < 1800 and info["project"] == baseline[2],
-        "对照未建立、已过 30 分钟或本地版本变化，请重新建立",
+        _rule_state(p, config)[0],
+        "请将两条正确的无附加条件回显域名规则置顶，保存更新并重载，避免检测流量意外直连",
     )
-    # Require clear, unconditional domain routes before sending requests to the user's listener.
-    rules = policy.validate(p, {i["tag"] for i in compose.generate(p)[mid]["inbounds"]} | {"dns-module"})
-    for tag, domain in policy.TARGETS.items():
-        require(
-            any(r == dict(type="field", domain=["full:" + domain], outboundTag=tag) for r in rules[:2]),
-            "请在规则页将两条出口回显域名置顶后生成、应用和重载，避免检测流量意外直连",
-        )
     first = running(folder, mid)
     result = {}
+
+    def unchanged():
+        publish.available(folder)
+        latest, _, manifest = publish.current(folder)
+        check_baseline(baseline, mid, latest, manifest)
+
     for tag, domain in policy.TARGETS.items():
-        require(first == observe(p["location"]), "检测前监听变化，已中止")
+        if progress:
+            progress(tag, "核对当前线路")
+        try:
+            require(first == observe(p["location"]), "检测前监听变化，已中止。请在服务稳定后重新核对")
+            unchanged()
+        except Exception:
+            if progress:
+                progress(tag, "核对失败，未请求")
+            raise
+        if progress:
+            progress(tag, "正在比较出口")
         try:
             ip = query(first["address"], first["port"], domain)
         except Exception as exc:
-            raise Refused(tag + " 出口检测失败。" + reason(exc)) from None
-        require(
-            first == running(folder, mid) and time.monotonic() - baseline[0] < 1800, "重载或对照过期，请重测"
-        )
-        result[tag] = "与对照一致" if ip == baseline[1][tag] else "不一致，需核实"
+            if progress:
+                progress(tag, "比较请求失败")
+            raise Refused({"LC": "莱卡云", "HOME": "家宽"}[tag] + "出口检测失败。" + reason(exc)) from None
+        try:
+            require(first == running(folder, mid), "检测期间发生重载，结果作废，请重新核对")
+            unchanged()
+        except Exception:
+            if progress:
+                progress(tag, "复核失败，结果作废")
+            raise
+        result[tag] = "与对照一致" if ip == baseline.values[tag] else "不一致，需核实"
+        if progress:
+            progress(tag, result[tag])
     return result

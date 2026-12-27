@@ -177,3 +177,12 @@ def legacy(folder):
         return {}
     saved = file_json(path)
     return {k: saved.get(k, {}) for k in ("root", "rules", "names", "ids", "rule_id")}
+
+
+def active_profile(root, index):
+    """Local display only. A remark is never an identity, and never goes into diagnostics."""
+    with reader(root) as db:
+        rows = db.execute(
+            "SELECT IndexId, ConfigType, Remarks FROM ProfileItem WHERE IndexId=?", (index,)
+        ).fetchall()
+        return dict(rows[0]) if len(rows) == 1 else None

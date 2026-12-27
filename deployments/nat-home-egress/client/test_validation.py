@@ -1,0 +1,202 @@
+"""A disposable app, real generated files, and no external requests."""
+
+import json
+import sqlite3
+import time
+import unittest
+from contextlib import closing
+from copy import deepcopy
+from dataclasses import replace
+from unittest.mock import patch
+
+import gui
+import policy
+import publish
+import sources
+import test_editor
+import test_modes
+import verify_windows as verify
+from common import Refused, atomic, file_json
+
+
+@unittest.skipUnless(test_modes.CORE, "requires verified core")
+class Validation(unittest.TestCase):
+    files = test_editor.Publication.files
+    add_nodes = test_modes.Cases.add_nodes
+
+    def setUp(self):
+        test_editor.Publication.setUp(self)
+        publish.enroll_many(self.folder, self.choices, True)
+        self.p["rules"][:0] = [
+            dict(domain=["full:" + d], outboundTag=k, enabled=True, remarks="existing " + k)
+            for k, d in policy.TARGETS.items()
+        ]
+        self.update()
+        self.other = next(k for k in self.paths if k != self.vl)
+        self.addresses = {"LC": "a", "HOME": "b"}
+        self.calls = []
+        self.activate(self.vl)
+
+        def probe(host, port, domain):
+            self.assertEqual(port, self.port)
+            self.calls.append(domain)
+            return self.addresses[next(k for k, d in policy.TARGETS.items() if d == domain)]
+
+        for hook in (
+            patch.object(
+                verify, "listener", return_value=("127.0.0.1", 77, int((time.time() + 11644473610) * 1e7))
+            ),
+            patch.object(verify, "reference", side_effect=lambda loc, cfg, tag: self.addresses[tag]),
+            patch.object(verify, "query", side_effect=probe),
+        ):
+            hook.start()
+            self.addCleanup(hook.stop)
+
+    def update(self, mids=None):
+        diff = publish.plan(self.p, self.folder)
+        publish.update(self.p, self.folder, diff, diff["eligible"] if mids is None else mids, True)
+
+    def activate(self, mid, live=True):
+        self.app["IndexId"] = self.choices[mid] if mid else "1"
+        atomic(self.root / "guiConfigs/guiNConfig.json", self.app)
+        if live:
+            atomic(sources.live_path(self.root), file_json(self.paths[mid]) if mid else self.live)
+
+    def test_wrong_mode_cannot_borrow_reference_in_same_project(self):
+        ref = verify.establish(self.folder, self.vl)
+        self.activate(self.other)
+        with self.assertRaisesRegex(Refused, "组合"):
+            verify.compare(self.folder, self.other, ref)
+        self.assertFalse(self.calls)
+
+    def test_mismatch_blocked_before_network_even_if_alias_spoofed(self):
+        with closing(sqlite3.connect(sources.database(self.root))) as db:
+            db.execute("UPDATE ProfileItem SET Remarks=?", ("智能 VLESS",))
+            db.commit()
+        self.activate(None)
+        ref = verify.establish(self.folder, self.vl)
+        for mid, live, code in (
+            (None, True, "ordinary"),
+            (self.other, True, "other"),
+            (self.vl, False, "reload"),
+        ):
+            self.activate(mid, live)
+            self.assertEqual(verify.inspect_mode(self.folder, self.vl)["code"], code)
+            self.assertRaises(Refused, verify.compare, self.folder, self.vl, ref)
+            self.assertEqual(self.calls, [])
+        self.activate(self.vl)
+        with patch.object(verify, "listener", side_effect=PermissionError("private")):
+            self.assertEqual(verify.inspect_mode(self.folder, self.vl)["code"], "process")
+            self.assertRaises(Refused, verify.compare, self.folder, self.vl, ref)
+        self.assertFalse(self.calls)
+        self.p["rules"][-1]["domain"] = ["full:changed.example"]
+        self.update([])
+        self.assertEqual(verify.inspect_mode(self.folder, self.vl)["code"], "outdated")
+        self.assertRaises(
+            Refused, verify.compare, self.folder, self.vl, verify.establish(self.folder, self.vl)
+        )
+        self.assertFalse(self.calls)
+
+    def test_expired_and_republished_identical_version_cannot_compare(self):
+        ref = verify.establish(self.folder, self.vl)
+        self.assertRaisesRegex(
+            Refused,
+            "30 分钟",
+            verify.compare,
+            self.folder,
+            self.vl,
+            replace(ref, created=ref.created - 1801),
+        )
+        self.assertFalse(self.calls)
+        original = deepcopy(self.p)
+        self.p["rules"][-1]["domain"] = ["full:next.example"]
+        self.update()
+        self.p = original
+        self.update()
+        self.activate(self.vl)
+        self.assertEqual(publish.current(self.folder)[2]["project"], ref.project)
+        self.assertRaisesRegex(Refused, "版本", verify.compare, self.folder, self.vl, ref)
+        self.assertFalse(self.calls)
+
+    def test_rule_priority_and_post_request_recheck(self):
+        self.p["rules"].insert(0, self.p["rules"].pop())
+        self.update()
+        self.activate(self.vl)
+        blocked = verify.inspect_mode(self.folder, self.vl)
+        self.assertFalse(blocked["missing"])
+        self.assertFalse(blocked["rules_ok"])
+        ref = verify.establish(self.folder, self.vl)
+        self.assertRaises(Refused, verify.compare, self.folder, self.vl, ref)
+        self.assertFalse(self.calls)
+        self.p["rules"].append(self.p["rules"].pop(0))
+        self.update()
+        self.activate(self.vl)
+        ref = verify.establish(self.folder, self.vl)
+
+        def switch(*args):
+            self.calls.append(args[-1])
+            self.activate(self.other)
+            return "a"
+
+        with patch.object(verify, "query", side_effect=switch):
+            self.assertRaises(Refused, verify.compare, self.folder, self.vl, ref)
+        self.assertEqual(self.calls, [policy.TARGETS["LC"]])
+
+    def test_no_tun_matches_or_mismatch_per_exit(self):
+        self.assertFalse(self.app["TunModeItem"]["EnableTun"])
+        ref = verify.establish(self.folder, self.vl)
+        self.assertEqual(
+            verify.compare(self.folder, self.vl, ref), {"LC": "与对照一致", "HOME": "与对照一致"}
+        )
+        self.addresses["HOME"] = "other"
+        self.assertEqual(
+            verify.compare(self.folder, self.vl, ref), {"LC": "与对照一致", "HOME": "不一致，需核实"}
+        )
+        self.assertEqual(self.calls, list(policy.TARGETS.values()) * 2)
+
+    def test_gui_keeps_results_visible_and_export_private(self):
+        root = gui.tk.Tk()
+        app = gui.App(root, self.folder, auto=False)
+        self.addCleanup(app.close)
+
+        def idle():
+            end = time.monotonic() + 25
+            while time.monotonic() < end:
+                root.update()
+                if not app.busy:
+                    return
+                time.sleep(0.02)
+            self.fail("UI did not finish")
+
+        app.tabs.select(3)
+        app.pick.set("智能 VLESS")
+        app.settings_state()
+        idle()
+        app.network()
+        idle()
+        win = root.grab_current()
+        win.actions.children["baseline"].invoke()
+        idle()
+        self.assertTrue(win.winfo_exists(), "Result was lost when the dialog closed")
+        self.assertFalse(self.calls)
+        win.accept.invoke()
+        idle()
+        self.assertTrue(win.winfo_viewable())
+        self.assertIn("两个出口均符合各自预期", app.log.get("1.0", "end"))
+        self.assertIn("两个出口均符合各自预期", win.summary.get())
+        self.assertTrue(win.rule_btn.instate(["disabled"]))
+        win.destroy()
+        idle()
+        app.error = "private data " + str(self.folder)
+        app.copy_report()
+        data = root.clipboard_get()
+        self.assertNotIn("private", data)
+        self.assertNotIn("VLESS", data)
+        self.assertNotIn("127.0.0.1", data)
+        self.assertNotIn(self.vl, data)
+        self.assertIn("network", json.loads(data))
+        app.network()
+        idle()
+        win = root.grab_current()
+        self.assertIn("两个出口均符合各自预期", win.summary.get())
+        win.destroy()
