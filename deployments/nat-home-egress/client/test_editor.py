@@ -251,7 +251,7 @@ class Publication(unittest.TestCase):
         self.assertEqual(publish.state(self.folder), self.state)
         return diff
 
-    def test_upgrade_and_failure_preserve_original(self):
+    def test_upgrade_and_failed_build(self):
         a = editor.Draft(self.folder)
         self.assertFalse(a.dirty)
         self.assertEqual(a.p["nodes"], self.p["nodes"])
@@ -368,7 +368,7 @@ class Publication(unittest.TestCase):
         self.assertRaises(Refused, publish.update, self.new, self.folder, diff, diff["eligible"], True)
         self.assertEqual(self.files(), self.original)
 
-    def test_duplicate_profile_cannot_supply_omitted_mask(self):
+    def test_ambiguous_standard_hy2(self):
         original = sources.profiles(self.root, ["5"])["5"]
         params = urlencode(dict(sni=original["Sni"], pinSHA256=original["CertSha"]))
         value = (

@@ -1,0 +1,63 @@
+"""Build / verify the reviewed Windows distribution. Never package a data directory."""
+
+import hashlib
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ZIP = ROOT / "P3D3-Windows.zip"
+SOURCE = ROOT / "client"
+FILES = """start.cmd README.md guide.html API.md common.py nodes.py compose.py policy.py
+publish.py sources.py gui.py widgets.py setup_ui.py rules_ui.py editor.py
+test_modes.py test_editor.py verify_windows.py example-rules.json""".split()
+SHOTS = """01-groups 02-import 03-presets 04-import-guide 05-bind 06-rules
+07-filter 08-confirm 09-publish 10-reload 11-clipboard""".split()
+MEMBERS = sorted(FILES + ["images/" + s + ".png" for s in SHOTS])
+
+
+def source(name):
+    path = SOURCE / name
+    assert not path.is_symlink() and path.resolve().is_relative_to(SOURCE)
+    data = path.read_bytes()
+    if name.endswith(".png"):
+        assert data.startswith(b"\x89PNG\r\n\x1a\n")
+        return data
+    data = data.replace(b"\r\n", b"\n")
+    if name == "start.cmd":
+        assert data.isascii()
+        return data.replace(b"\n", b"\r\n")
+    data.decode("utf8")
+    return data
+
+
+def build():
+    with zipfile.ZipFile(ZIP, "w") as z:
+        for name in MEMBERS:
+            info = zipfile.ZipInfo(name, (2026, 12, 27, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100600 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, source(name))
+
+
+def check():
+    with zipfile.ZipFile(ZIP) as z:
+        assert z.namelist() == MEMBERS and z.testzip() is None
+        for name in MEMBERS:
+            assert z.read(name) == source(name), name
+        guide = z.read("guide.html").decode("utf8")
+        for pic in SHOTS:
+            assert "images/" + pic + ".png" in guide, pic
+    print(
+        "confirmed ZIP",
+        len(MEMBERS),
+        "members, CRC and source match",
+        hashlib.sha256(ZIP.read_bytes()).hexdigest(),
+    )
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--build"]:
+        build()
+    check()

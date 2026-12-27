@@ -6,7 +6,7 @@
 
 **新版已经通过 Windows CI 和云端双出口复测，用户 Windows 实机验收待完成。** 本轮只更新原 PR 中的独立工具、使用与接口说明、报告和限定本分支的 CI。生产服务、认证、证书、监听、固定与跳跃端口、路由、防火墙均未更改，未进入 P4。
 
-[新版 ZIP](../P3D2-Windows.zip) · [首次设置及验证](../client/README.md) · [可复用接口和 JSON](../client/API.md) · [Windows 运行记录](https://github.com/PT-David/personal-vps/actions/runs/49541773368)
+[新版 ZIP](../P3D3-Windows.zip) · [首次设置及验证](../client/README.md) · [可复用接口和 JSON](../client/API.md) · [Windows 运行记录](https://github.com/PT-David/personal-vps/actions/runs/49541773368)
 
 ## 用户问题与实现
 
