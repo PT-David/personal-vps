@@ -1,0 +1,479 @@
+"""Versioned local publication and opt-in, one-file managed updates."""
+
+import json
+import os
+import shutil
+import stat
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import compose
+import policy
+import sources
+from common import (
+    DEFAULT,
+    Refused,
+    atomic,
+    atomic_bytes,
+    decode,
+    digest,
+    file_json,
+    one,
+    require,
+    run_local,
+    transaction,
+    write_new,
+)
+
+
+def uid():
+    return uuid.uuid4().hex
+
+
+def identifier(value):
+    require(isinstance(value, str) and uuid.UUID(value).hex == value, "无效的本地版本标识")
+    return value
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def state(folder):
+    f = folder / "current.json"
+    return file_json(f) if f.exists() else dict(active=None, previous=None)
+
+
+def revision(folder, version):
+    require(version, "没有可用版本，请先保存并生成")
+    root = folder / "versions" / identifier(version)
+    info = file_json(root / "manifest.json")
+    project = file_json(root / "project.json")
+    require(digest(project) == info["project"] and set(info["files"]) == set(project["modes"]), "备份不完整")
+    for mid, h in info["files"].items():
+        require(
+            digest(file_json(root / "import" / (identifier(mid) + ".json"))) == h, "配置已改变，停止覆盖"
+        )
+    return root, project, info
+
+
+def current(folder=DEFAULT):
+    return revision(folder, state(folder)["active"])
+
+
+def assets(loc):
+    data = Path(loc["data"]) / "bin"
+    return dict(os.environ, XRAY_LOCATION_ASSET=str(data), XRAY_LOCATION_CERT=str(data))
+
+
+def syntax(loc, path):
+    core = Path(loc["core"])
+    output = run_local(
+        "Xray 语法检查（含地理库）",
+        [str(core), "run", "-test", "-c", str(path.resolve())],
+        45,
+        env=assets(loc),
+        cwd=core.parent,
+    )
+    require(b"Configuration OK" in output, "Xray 未确认配置有效，请检查语法及地理库")
+
+
+def available(folder):
+    require(not (folder / "pending.json").exists(), "上次批量更新未完整结束。请先到设置恢复中断的更新")
+
+
+def save(p, folder=DEFAULT, preview=False):
+    """Compatible local-only API. Updating a bound file requires a separate explicit choice."""
+    with transaction(folder):
+        available(folder)
+        diff = _stage(p, folder, preview)
+        if diff["published"]:
+            atomic(folder / "current.json", dict(active=diff["version"], previous=diff["base"]))
+        return diff
+
+
+def _stage(p, folder, preview, expected=None):
+    old = state(folder)
+    prior, previous = policy.project(), {}
+    if old["active"]:
+        _, prior, previous = current(folder)
+    sources.check_version(p["location"])
+    outputs = compose.generate(p)
+    files = {k: digest(v) for k, v in outputs.items()}
+    diff = dict(
+        changed=[k for k in outputs if previous.get("files", {}).get(k) != files[k]],
+        removed=list(set(previous.get("files", {})) - set(files)),
+        rules=policy.rule_changes(prior, p),
+        published=False,
+        files=files,
+        project=digest(p),
+        base=old["active"],
+        bindings=digest(managed(folder)),
+    )
+    if expected is not None:
+        require(
+            all(diff[k] == expected[k] for k in ("base", "files", "project", "bindings")),
+            "预览后数据发生变化，未覆盖任何智能节点，请重新预览",
+        )
+    parent = folder / "versions"
+    parent.mkdir(exist_ok=True, mode=0o700)
+    temp = Path(tempfile.mkdtemp(dir=parent))
+    try:
+        (temp / "import").mkdir()
+        for mid, config in outputs.items():
+            f = temp / "import" / (identifier(mid) + ".json")
+            atomic(f, config)
+            syntax(p["location"], f)
+            require(digest(file_json(f)) == files[mid], "配置检查期间文件变化")
+        require(outputs == compose.generate(p), "读取期间全局配置或节点改变，请核对后重试")
+        if preview or (not diff["changed"] and previous.get("project") == digest(p)):
+            return diff
+        write_new(
+            temp / "project.json",
+            (json.dumps(p, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(),
+        )
+        atomic(
+            temp / "manifest.json",
+            dict(project=digest(p), files=files, utc=now(), rules=digest(policy.export_rules(p))[:12]),
+        )
+        version = uid()
+        temp.rename(parent / version)
+        return dict(diff, published=True, version=version)
+    finally:
+        if temp.exists():
+            shutil.rmtree(temp)
+
+
+def rollback(folder=DEFAULT):
+    with transaction(folder):
+        available(folder)
+        s = state(folder)
+        root, project, manifest = revision(folder, s["previous"])
+        sources.check_version(project["location"])
+        require(
+            {mid: digest(obj) for mid, obj in compose.generate(project).items()} == manifest["files"],
+            "旧版与现有节点或防护基线不符，拒绝回退。请使用保留的原节点并核对来源",
+        )
+        for mid in manifest["files"]:
+            syntax(project["location"], root / "import" / (mid + ".json"))
+        atomic(folder / "current.json", dict(active=s["previous"], previous=s["active"]))
+        return project
+
+
+def managed(folder):
+    f = folder / "managed.json"
+    return file_json(f) if f.is_file() else {}
+
+
+def target(root, item):
+    """Only v2rayN's GUID copy, never a supplied path, a link or a shared file."""
+    name = item["Address"]
+    require(
+        item.get("ConfigType", 2) == 2
+        and item["CoreType"] == 2
+        and not item.get("PreSocksPort")
+        and isinstance(name, str)
+        and name.lower().endswith(".json")
+        and str(uuid.UUID(name[:-5])) == name[:-5].lower(),
+        "只支持无前置端口的 Xray 自定义 GUID 副本",
+    )
+    file = root / "guiConfigs" / name
+    attrs = file.lstat()
+    require(
+        file.is_file()
+        and not file.is_symlink()
+        and file.resolve() == file
+        and attrs.st_nlink == 1
+        and not (getattr(attrs, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+        "副本路径不独立，请核实自定义节点",
+    )
+    return file
+
+
+def unique_path(root, items, item):
+    path = target(root, item)
+    require(
+        sum(Path(str(i["Address"])).name.casefold() == path.name.casefold() for i in items) == 1,
+        "同一个文件被其他自定义节点共用，不能绑定或修改",
+    )
+    require(
+        sum(i["IndexId"] == item["IndexId"] for i in items) == 1, "自定义节点编号重复，请先在 v2rayN 核对"
+    )
+    return path
+
+
+def scan(folder):
+    """A missing match is not a grant. Avoid inspecting non-GUID or linked files."""
+    _, p, info = current(folder)
+    root = Path(p["location"]["data"])
+    records = managed(folder)
+    items = sources.custom_files(root)
+    matches = {k: [] for k in info["files"]}
+    for item in items:
+        try:
+            path = unique_path(root, items, item)
+            if path.stat().st_size > 16 * 1024 * 1024:
+                continue
+            h = digest(file_json(path))
+            for mid, value in info["files"].items():
+                if value == h:
+                    matches[mid].append(item)
+        except (ValueError, OSError, KeyError, TypeError, RecursionError):
+            continue
+    result = {}
+    for mid, h in info["files"].items():
+        rec = records.get(mid)
+        state_name = "new"
+        if rec:
+            try:
+                path = resolve_file(rec, root, items)
+                if digest(file_json(path)) != rec["hash"]:
+                    raise Refused("文件已变")
+                state_name = "bound" if h == rec["hash"] else "outdated"
+            except (ValueError, OSError, KeyError, TypeError):
+                state_name = "drift"
+        elif matches[mid]:
+            state_name = "found"
+        result[mid] = dict(status=state_name, matches=matches[mid])
+    return result
+
+
+def copies(folder, mid):
+    return scan(folder)[mid]["matches"]
+
+
+def enroll(folder, mid, index_id, confirm=False):
+    enroll_many(folder, {mid: index_id}, confirm)
+
+
+def enroll_many(folder, choices, confirm=False):
+    require(confirm and choices, "请先确认要绑定的智能节点")
+    with transaction(folder):
+        available(folder)
+        _, p, info = current(folder)
+        scanned = scan(folder)
+        known = managed(folder)
+        for mid, index_id in choices.items():
+            require(index_id and mid in p["modes"], "组合或导入编号缺失")
+            item = one(
+                (i for i in scanned[mid]["matches"] if i["IndexId"] == index_id),
+                "未找到内容完全一致的自定义节点。请在 v2rayN 导入相应文件并保存",
+            )
+            if mid in known:
+                require(known[mid]["id"] == index_id, "该组合已绑定。请先在设置中解除旧绑定")
+                bound_file(folder, mid)
+                continue
+            require(not any(v["id"] == index_id for v in known.values()), "同一自定义节点不能绑定到多个组合")
+            known[mid] = dict(
+                version=state(folder)["active"],
+                id=index_id,
+                file=item["Address"],
+                hash=info["files"][mid],
+                data=p["location"]["data"],
+                backup=None,
+            )
+        for mid in choices:
+            require(bound_file(folder, mid, known).is_file(), "绑定前文件已改变")
+        atomic(folder / "managed.json", known)
+
+
+def unbind(folder, mids, confirm=False):
+    require(confirm and mids, "请选择需要解除绑定的组合并确认")
+    with transaction(folder):
+        available(folder)
+        known = managed(folder)
+        require(set(mids) <= set(known), "绑定关系已改变，请重新检查")
+        for mid in set(mids):
+            del known[mid]
+        atomic(folder / "managed.json", known)
+
+
+def resolve_file(entry, root, items):
+    require(str(root) == entry["data"], "安装位置已改变，不能覆盖其他目录的节点")
+    item = one(
+        (i for i in items if i["IndexId"] == entry["id"]), "绑定的节点缺失或有重名编号，请核对或解除绑定"
+    )
+    require(item["Address"] == entry["file"], "绑定的文件名已变，请核对或解除绑定")
+    return unique_path(root, items, item)
+
+
+def bound_file(folder, mid, records=None):
+    entry = (records if records is not None else managed(folder)).get(mid)
+    require(entry, "此组合尚未绑定。请先导入并确认绑定")
+    _, p, _ = current(folder)
+    root = Path(p["location"]["data"])
+    path = resolve_file(entry, root, sources.custom_files(root))
+    require(
+        digest(file_json(path)) == entry["hash"], "绑定文件被外部修改，已拒绝覆盖。请在设置中核对或解除绑定"
+    )
+    return path
+
+
+def plan(p, folder=DEFAULT):
+    """Read-only impact preview. Caller selects an explicit subset of eligible updates."""
+    with transaction(folder):
+        available(folder)
+        diff = _stage(p, folder, True)
+        records = managed(folder)
+        eligible = []
+        require(not set(diff["removed"]).intersection(records), "要移除的组合仍有绑定。请先在设置中解除绑定")
+        for mid, h in diff["files"].items():
+            if mid in records:
+                bound_file(folder, mid, records)
+                require(records[mid]["data"] == p["location"]["data"], "新旧安装位置不同，请先核实原绑定")
+                if records[mid]["hash"] != h:
+                    eligible.append(mid)
+        return dict(diff, eligible=eligible)
+
+
+def _rollback_files(folder, pending):
+    """Recheck every pointer and file. Never overwrite changes made after the transaction."""
+    previous = pending["before"]
+    _, p, _ = revision(folder, previous["active"])
+    root = Path(p["location"]["data"])
+    items = sources.custom_files(root)
+    require(
+        state(folder) in (previous, pending["after"])
+        and managed(folder) in (pending["records"], pending["updated"]),
+        "绑定或本地版本已在外部改变，停止恢复",
+    )
+    for mid in pending["mids"]:
+        src = pending["records"][mid]
+        dst = pending["updated"][mid]
+        path = resolve_file(src, root, items)
+        raw = (folder / "backups" / (identifier(dst["backup"]) + ".json")).read_bytes()
+        require(digest(decode(raw)) == src["hash"], "备份已变，停止恢复")
+        current_hash = digest(file_json(path))
+        require(current_hash in (src["hash"], dst["hash"]), "有节点在更新中被外部修改，已停止恢复")
+        if current_hash == dst["hash"]:
+            atomic_bytes(path, raw)
+            require(path.read_bytes() == raw, "恢复校验失败，请保留备份并核对")
+    atomic(folder / "managed.json", pending["records"])
+    atomic(folder / "current.json", previous)
+    (folder / "pending.json").unlink()
+
+
+def recover(folder, confirm=False):
+    require(confirm, "请明确确认恢复到更新前的状态")
+    with transaction(folder):
+        _rollback_files(folder, file_json(folder / "pending.json"))
+
+
+def _commit(folder, after, updates):
+    """Stage all backups, replace one independent file at a time, roll back on failure."""
+    before = state(folder)
+    if not updates:
+        if after != before:
+            atomic(folder / "current.json", after)
+        return
+    records = managed(folder)
+    updated = dict(records)
+    (folder / "backups").mkdir(exist_ok=True, mode=0o700)
+    paths = {}
+    for mid, (data, version) in updates.items():
+        rec = records[mid]
+        path = bound_file(folder, mid, records)
+        original = path.read_bytes()
+        require(digest(decode(original)) == rec["hash"], "备份前节点被外部修改，请重新核对")
+        backup = uid()
+        saved = folder / "backups" / (backup + ".json")
+        write_new(saved, original)
+        require(saved.read_bytes() == original, "无法核实备份，未开始写入")
+        paths[mid] = (path, original)
+        updated[mid] = dict(
+            rec,
+            hash=digest(data),
+            old_hash=rec["hash"],
+            backup=backup,
+            old_version=rec["version"],
+            version=version,
+        )
+    pending = dict(before=before, after=after, records=records, updated=updated, mids=list(updates))
+    atomic(folder / "pending.json", pending)
+    try:
+        for mid, (data, _) in updates.items():
+            path, original = paths[mid]
+            require(
+                bound_file(folder, mid, records) == path and path.read_bytes() == original,
+                "写入前绑定节点已变化",
+            )
+            atomic(path, data)
+            require(digest(file_json(path)) == updated[mid]["hash"], "更新后的配置检查失败")
+        for mid in updates:
+            bound_file(folder, mid, updated)
+        atomic(folder / "managed.json", updated)
+        if after != before:
+            atomic(folder / "current.json", after)
+        (folder / "pending.json").unlink()
+    except Exception as exc:
+        try:
+            _rollback_files(folder, pending)
+        except Exception:
+            raise Refused(
+                "部分文件可能已更新，自动恢复未完成。请保留原节点，不要重载，到设置恢复中断的更新"
+            ) from None
+        from common import reason
+
+        raise Refused("更新失败，已恢复到更新前的版本。" + reason(exc)) from None
+
+
+def update(p, folder, expected, mids, confirm=False):
+    require(confirm and set(mids) <= set(expected["eligible"]), "请按预览选择要更新的已绑定组合并确认")
+    with transaction(folder):
+        available(folder)
+        records = managed(folder)
+        require(expected["bindings"] == digest(records), "绑定关系变化，请重新检查")
+        for mid in p["modes"].keys() & records.keys():
+            bound_file(folder, mid, records)
+            require(records[mid]["data"] == p["location"]["data"], "安装位置变化，必须先核实旧绑定")
+        require(not set(expected["removed"]).intersection(records), "删除前请先解除绑定")
+        diff = _stage(p, folder, False, expected)
+        after = (
+            state(folder) if not diff["published"] else dict(active=diff["version"], previous=diff["base"])
+        )
+        root, _, info = revision(folder, after["active"])
+        updates = {}
+        for mid in mids:
+            require(
+                mid in records and info["files"][mid] != records[mid]["hash"], "已无此项变更，请重做预览"
+            )
+            data = file_json(root / "import" / (identifier(mid) + ".json"))
+            require(digest(data) == info["files"][mid], "已生成的文件在写入前发生变化")
+            updates[mid] = (data, after["active"])
+        _commit(folder, after, updates)
+        return dict(diff, updated=list(updates))
+
+
+def apply(folder, mid, confirm=False, restore=False):
+    """Single-item API and verified, reversible previous-copy restore."""
+    require(confirm, "需要确认更新或恢复这个已绑定的智能节点")
+    with transaction(folder):
+        available(folder)
+        bound_file(folder, mid)
+        rec = managed(folder)[mid]
+        root, p, info = current(folder)
+        version = state(folder)["active"]
+        path = root / "import" / (identifier(mid) + ".json")
+        if restore:
+            require(rec.get("backup"), "此节点暂无备份")
+            version = rec["old_version"]
+            _, old, info = revision(folder, version)
+            require(
+                old["location"] == p["location"] and info["files"][mid] == rec["old_hash"],
+                "备份安装位置或来源变化，停止恢复",
+            )
+            p = old
+            path = folder / "backups" / (identifier(rec["backup"]) + ".json")
+        sources.check_version(p["location"])
+        syntax(p["location"], path)
+        data = file_json(path)
+        require(
+            digest(data) == info["files"][mid] and data == compose.generate(p)[mid],
+            "原节点或防护基线变化，已拒绝覆盖",
+        )
+        if rec["hash"] == digest(data):
+            return False
+        _commit(folder, state(folder), {mid: (data, version)})
+        return True

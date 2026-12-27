@@ -1,0 +1,14 @@
+{
+  "schema": 3,
+  "default": "LC",
+  "domainStrategy": "AsIs",
+  "rules": [
+    {
+      "enabled": true,
+      "remarks": "示例域名走家宽",
+      "domain": ["full:example.org"],
+      "outboundTag": "HOME",
+      "ruleType": 0
+    }
+  ]
+}

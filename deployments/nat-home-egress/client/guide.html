@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>双出口分流 · P3D.4.3 操作图解</title>
+<style>
+*{box-sizing:border-box}
+html{scroll-padding-top:1rem}
+body{margin:0;color:#192f44;background:#f1f5f7;font:16px/1.7 "Microsoft YaHei UI","Noto Sans CJK SC",sans-serif}
+main{max-width:1060px;margin:auto;padding:25px 30px 60px}
+header{border-top:5px solid #006b60;background:white;padding:22px 34px 27px}
+nav{display:flex;flex-wrap:wrap;gap:6px 21px;justify-content:space-between}
+a{color:#006b60;text-underline-offset:4px;text-decoration-thickness:1px}
+a:hover,a:focus{color:#913f18}
+small,figcaption{display:block;color:#50637a;font-size:14px}
+h1,h2,h3{line-height:1.35;margin:16px 0 8px}
+h1{font-size:clamp(25px,4.5vw,34px);letter-spacing:-.03em}
+h2{font-size:24px}h3{font-size:19px}
+p{margin:7px 0 14px}
+ol{padding:0;list-style:none;counter-reset:steps;margin:15px 0}
+li{position:relative;padding:7px 0 7px 43px;border-top:1px solid #e4ebee}
+li:before{counter-increment:steps;content:counter(steps);position:absolute;left:0;top:8px;width:27px;text-align:center;border-radius:50%;color:white;background:#006b60;font-weight:bold}
+aside{background:#e6f4f1;color:#005e55;padding:12px 16px;margin:15px 0 8px;border-left:4px solid #006b60}
+.warn{background:#fff5e7;color:#774215;border-color:#af6114}
+section{padding:21px 34px;background:white;margin:20px 0}
+section>h2:first-child{margin-top:3px}
+figure{margin:20px 0}img{display:block;max-width:100%;height:auto;border:1px solid #d1dde4}
+figcaption{margin-top:8px}
+strong{color:#113445}b{color:#006b60}
+kbd,code{font: .92em Consolas,monospace;background:#eff4f8;border:1px solid #dbe3eb;padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+summary{font-weight:bold;cursor:pointer;padding:12px 0;color:#006b60}
+details{border-top:1px solid #dbe3eb;padding-bottom:4px}
+table{border-collapse:collapse;width:100%;margin:14px 0}
+td,th{padding:9px 11px;text-align:left;border:1px solid #dae4ea;font-size:15px}
+th{background:#edf5f6}td:first-child{font-weight:bold}
+@media(max-width:660px){main{padding:10px}header,section{padding:14px}body{font-size:15px}td,th{padding:6px;font-size:13px}}
+@media print{body{background:white}main,section,header{max-width:none;margin:0;padding:8px}header{break-after:page}figure,aside,tr{break-inside:avoid}h2,h3{break-after:avoid}nav{display:none}img{max-height:70vh}}
+</style>
+</head>
+<body>
+<main>
+<header id="start">
+<nav><strong>双出口分流　·　P3D.4.3</strong><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
+<h1>第一次用，先试智能 VLESS</h1>
+<small>Windows　·　v2rayN 7.25.6　·　Xray 26.10.10　·　图中为隔离环境中的虚构示例</small>
+<p>让 v2rayN 保持正常运行。完整解压工具包后双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。无需管理员权限。按 <kbd>F1</kbd> 可再打开这份图解。</p>
+<aside>已经看到“已导入，尚未创建组合”？<a href="#create">直接点创建</a>。已绑定过？可直接<a href="#rules">改规则</a>、<a href="#verify">验证出口</a>或<a href="#history">预览存档</a>。</aside>
+<ol>
+<li><strong>确认两个出口。</strong> 工具找到 v2rayN 后，核对每个原节点属于莱卡云还是家宽，确认分组。</li>
+<li><strong>导入一份规则。</strong> 选熟悉的规则集，核对原出站和新的出口。具名出站需手动选出口。</li>
+<li><strong>创建组合。</strong> 只点一次，自动创建能配对的智能节点。三组共用同一份网站规则。</li>
+<li><strong>首次导入。</strong> 选智能 VLESS，复制导入路径。在 v2rayN 点「配置项 → 添加自定义配置 → 浏览」，把路径粘到文件名框。确认使用 Xray，保存后回工具绑定。</li>
+<li><strong>准备使用再切换。</strong> 在 v2rayN 右键这个智能节点，点「设为活动」。回工具点「检查加载」。想切回去时，把原普通节点设为活动即可。</li>
+</ol>
+<aside><b>以后改规则</b>　点「保存并更新」→ 确认更新 → 在 v2rayN 手动点一次「重启服务」→ 回工具点「检查加载」。无需反复导入。重启服务可能中断当前连接。</aside>
+</header>
+<section id="first">
+<h2>1　把原节点分到两个出口</h2>
+<p>定位成功会直接显示候选表。若出现多个目录，选择正在用的那个。若找不到，选择含 <code>v2rayN.exe</code> 的目录。安装程序、数据或核心不在一起时，到「设置与诊断 → 分别定位」。</p>
+<p>点「采用分组建议」后逐行核对。程序只按备注给建议。备注不能证明出口身份。若建议为空或不对，按住 <kbd>Ctrl</kbd> 选择多行，再点「分到莱卡云」或「分到家宽」。不打算用的选「不添加」。</p>
+<figure><img src="images/01-groups.png" alt="同一张候选表中，三个莱卡云节点和三个家宽节点已经分组"><figcaption>检查“确认分组”列。只有一对 VLESS 也能继续。请先核实原节点的身份与证书。</figcaption></figure>
+<h2>2　核对原规则来自哪里</h2>
+<p>选一份正常的原规则集，允许读取未启用的规则集。原 <code>proxy</code> 初始映射到莱卡云出口，直连和阻断按原义保留。遇到原节点名称时，核实归属后选出口并点「应用映射」。若原规则必须固定某个协议，请取消，不要猜一个出口。</p>
+<figure><img src="images/02-import.png" alt="导入表并列显示原规则名、原出站和本工具出口"><figcaption>示例第 4 条指定家宽。第 7 至 9 条测试规则在导入前就存在。工具不自动新增或删除这些行。</figcaption></figure>
+<p><strong>原规则只读。</strong> 确认导入后，工具单独保存智能节点规则。普通节点继续用 v2rayN 中原来的规则。日后在工具里删改不会回写原件，原件后来变化也不会悄悄改掉本地策略。</p>
+</section>
+<section id="create">
+<h2>3　一次创建能配对的智能节点</h2>
+<p>按协议核对每行的两个原节点，点「创建3个智能节点」。数量由可唯一配对的节点决定。若同一出口有多个同类节点，使用「自定义组合」逐个指定。工具在本机检查 Xray 语法并生成文件。它没有改变当前连接。</p>
+<figure><img src="images/03-presets.png" alt="已导入六个节点、十条规则，等待一次确认创建三个智能节点"><figcaption>关闭后再开，已确认的草稿仍在。从未保存到磁盘的旧版本输入无法找回。</figcaption></figure>
+<table>
+<thead><tr><th>在 v2rayN 选择</th><th>网站命中莱卡云</th><th>网站命中家宽</th></tr></thead>
+<tbody><tr><td>智能 VLESS</td><td>莱卡云 VLESS</td><td>家宽 VLESS</td></tr>
+<tr><td>智能 HY2</td><td>莱卡云固定 HY2</td><td>家宽固定 HY2</td></tr>
+<tr><td>智能 HY2-hop</td><td>莱卡云跳跃 HY2</td><td>家宽跳跃 HY2</td></tr></tbody></table>
+<p>直连仍走本机，阻断仍拒绝。表中列的是标准组合。如果自己改了组合，以当前行实际选择的两个节点为准。线路故障不会自动改走另一个出口。</p>
+</section>
+<section id="bind">
+<h2>4　第一次导入并绑定</h2>
+<p>点选「智能 VLESS」后点「复制导入路径」。可以只导入这一组。每组对应不同的文件名，请用刚复制的完整路径。</p>
+<figure><img src="images/04-import-guide.png" alt="首页显示三组实际线路、待导入状态、复制路径按钮和当前文件名"><figcaption>图中的文件名只属于示例。导入时使用自己页面下方的文件名。</figcaption></figure>
+<ol>
+<li>在 v2rayN 点「配置项 → 添加自定义配置」。注意另一个相似菜单「添加自定义出站」用途不同。</li>
+<li>点<b>浏览</b>。地址框只读。把路径粘到弹出窗口底部的<b>文件名</b>框，点「打开」。</li>
+<li>别名填「智能 VLESS」。Core 类型选 <b>Xray</b>。Socks 端口保持空白或 0，点「确定」。</li>
+<li>回到本工具首页，等几秒或点「重新识别」。点「绑定已导入的智能节点」，核对名称与文件尾号后确认。其余组合可按需逐组做，也能先导入再一次绑定。</li>
+</ol>
+<figure><img src="images/05-bind.png" alt="三份唯一匹配的已导入智能节点待用户确认"><figcaption>只预选能唯一对应的文件。用 Ctrl 调整选择。多个相同文件无法分辨时，先取消并在 v2rayN 查明归属。</figcaption></figure>
+<aside><b>为什么要绑定？</b> v2rayN 导入时会另存一份文件。绑定表示允许工具在你以后确认更新时修改这一份。解除绑定会保留原文件和节点。未绑定的组合只更新工具自己的本地文件。</aside>
+<p>准备切换时，在 v2rayN 右键已导入的智能节点，选「设为活动」。回工具点「检查加载」。绑定不会替你切换，显示已绑定也不保证已经加载。</p>
+</section>
+<section id="rules">
+<h2>5　先看预览，再改一份规则</h2>
+<p>「分流规则」上方切换「预览组合」。看同一行的目标出口和实际对应节点。此操作不改规则，不改 v2rayN 选择。选中一行查看原行号、原名称、映射前后出站。长文字可悬停查看。</p>
+<figure><img src="images/06-rules.png" alt="规则列表显示第 4 条会走当前预览组合中的家宽节点"><figcaption>“试匹配”只做离线判断。地理列表、进程、DNS 和入站等条件无法确认时会提示不确定。</figcaption></figure>
+<h3>只移除本工具里的测试规则</h3>
+<p>搜索「测试-」。检查结果后点表格，按 <kbd>Ctrl</kbd> + <kbd>A</kbd> 只选可见行。也可按住 Ctrl 逐项选，或 Shift 连选。点「删除」并确认一次。其他批量操作可用同样方式选行。</p>
+<figure><img src="images/07-filter.png" alt="十条里仅三条可见，三条都选中"><figcaption>注意“已选”和“可见”数量。批量移动只在可见位置之间换序。清除筛选后核对完整顺序。</figcaption></figure>
+<figure><img src="images/08-confirm.png" alt="删除前提醒涉及的阻断、直连、全匹配数量及隐藏行数"><figcaption>删除前先核对保护项。确认后在本工具保存草稿。发布前可以点「撤销」。</figcaption></figure>
+<p>规则从上到下，先匹配的生效。新增通常放在末尾全匹配规则之前，不自动跳过末尾阻断。要改进程、入站、端口或适用范围，打开「编辑 → 展开高级匹配」。要重新用原件，点「从 v2rayN 导入」，确认是替换全部本地规则还是追加。替换全部不受搜索筛选限制。</p>
+</section>
+<section id="save">
+<h2>6　保存并更新</h2>
+<p>改完后点「保存并更新」。核对受影响组合和规则数量。全部可更新的绑定默认勾选。只想更新一组时，点其他行取消勾选，然后确认一次。未勾选的已绑定文件会保留原样。</p>
+<figure><img src="images/09-publish.png" alt="共同规则从十条变七条，预览中可同时确认更新三组智能节点"><figcaption>写入前核实全部绑定并先做备份。文件有外部修改时停止，保留草稿。</figcaption></figure>
+<figure><img src="images/10-reload.png" alt="三组已更新，加载和出口仍需分别验证"><figcaption>更新后在 v2rayN 手动点一次「重启服务」。要检查哪一组，先确保 v2rayN 当前活动节点就是它，再回本工具点「检查加载」。</figcaption></figure>
+<aside class="warn">检查加载只核实本次选择、配置和主监听进程。公网出口、端到端协议、跳跃行为和整机防漏需分开验证。程序不会自动切换线路、修改系统代理或关闭防护。</aside>
+</section>
+<section id="links">
+<h2>7　添加或替换节点</h2>
+<p>首选「节点库 → 添加节点」，从本地库选。原节点更新后可用「刷新所选」。使用中的条目需先改选组合，才能移出工具节点库。移出不会删除 v2rayN 原节点。</p>
+<p>要粘贴时，在 v2rayN 只选一条原节点，右键「导出 → 导出 v2rayN 内部分享链接至剪贴板」。在本工具点「添加节点」或「替换节点」，再点「从剪贴板识别一个节点」。先看协议、别名和真实出口分组，再确认。</p>
+<figure><img src="images/11-clipboard.png" alt="工具先识别一条跳跃 HY2 标准分享并核对原生节点，再请用户确认别名和归属"><figcaption>剪贴板保存独立快照。用它替换后保留组合中的位置，解除原节点库关联，不再随原节点刷新。</figcaption></figure>
+<p>7.25.6 的标准 HY2 分享可能省略跳跃设置。缺少信息时需要本地唯一匹配，无法确认就使用内部分享或直接选择本地库。订阅地址请先在 v2rayN 导入或更新。本工具不下载订阅。不要向别人发送完整链接、节点 JSON 或未打码截图。</p>
+</section>
+<section id="verify">
+<h2>8　检查智能 VLESS 的两个出口</h2>
+<p>让 v2rayN 保持运行。进入「设置与诊断 → 可选出口验证」。在目标组合选「智能 VLESS」。只打开窗口或点「重新核对加载」会读取本机状态。联网取样要你主动点击。</p>
+<aside><b>不用开启 TUN。</b> 通过 SOCKS 下载成功说明这次请求可用。要知道两条规则分别走了哪条线路，还需对照两条原线路。示例图片是隔离 Windows 客户端的真实界面，公网回显使用模拟值。</aside>
+<h3>① 先看目标和当前活动项</h3>
+<p>目标组合是本工具要检查的配置。实际活动项取自 v2rayN 的记录。选择表格中的行不会自动切换线路。先核对目标自定义配置的别名和加载说明。</p>
+<figure><img src="images/13-ordinary.png" alt="普通家宽跳跃节点活动时可以建立独立对照，比较按钮暂不可用"><figcaption>普通节点也能建立独立对照。比较前请在 v2rayN 右键面板指定的自定义配置，选「设为活动」。</figcaption></figure>
+<details><summary>实际选了另一个智能节点，会怎样？</summary>
+<figure><img src="images/14-other.png" alt="目标智能 VLESS，另一智能节点活动，已拦截比较"><figcaption>本工具先拦截比较请求。按提示切换活动项并重新核对，或把面板的目标改为实际想验证的组合。后者需要重建对照。</figcaption></figure></details>
+<table>
+<thead><tr><th>面板状态</th><th>下一步</th></tr></thead>
+<tbody>
+<tr><td>已匹配且规则已就绪</td><td>直接取样并比较。无需重加规则、重新导入或重启服务。</td></tr>
+<tr><td>绑定文件待更新</td><td>先点「保存并更新」，勾选该组合，确认后手动重启服务并核对加载。</td></tr>
+<tr><td>已选中但运行文件未匹配</td><td>在 v2rayN 手动点一次「重启服务」，等服务稳定后点「重新核对加载」。现有连接可能会短暂中断。</td></tr>
+<tr><td>监听进程无法确认</td><td>检查所定位的安装、数据和核心目录，以及端口、当前会话和读取权限。保留原有防护。</td></tr>
+<tr><td>暂不能比较，检测规则未就绪</td><td>点「预览修复」查看规则行号、原因和拟调整项。建议先处理规则，再取样。</td></tr>
+</tbody></table>
+<h3 id="fix-rules">已匹配、两行取样成功，为什么比较按钮还是灰色？</h3>
+<p>独立对照分别走两条原线路。比较则要通过当前智能组合访问两站，必须先确认前两条有效分流分别把 <code>full:ipv4.icanhazip.com</code> 送往莱卡云、把 <code>full:api.ipify.org</code> 送往家宽。两条可交换顺序。停用和仅 DNS 的行不计入有效分流，一条混合规则可能会拆成多项。</p>
+<ol>
+<li>看「暂不能比较」后面的原因，点<b>预览修复</b>。想手动检查时，点「仅查看原规则」可清除筛选并定位已有条目。手动置顶前也要先清除筛选，否则只会在可见行里移动。</li>
+<li>如果只是顺序靠后，工具会复用已有规则。混有其他域名、IP 或进程的规则不会整条移动。没有可复用的专用规则时，工具会预览要新增的条目。原规则保留。若移动末条会改变默认 DNS，也会保留末条。</li>
+<li>确认范围后点<b>应用到草稿</b>，在分流规则页核对。可以点「撤销」。准备使用时点<b>保存并更新</b>，确认勾选了目标组合。到 v2rayN 手动点<b>重启服务</b>，等待加载后回来重新建立对照。</li>
+</ol>
+<aside class="warn">各智能组合共用规则。更新后，这两个回显域名会优先于已有的直连和阻断规则。若需要保留对其阻断，取消预览即可。无需开启 TUN 或重新导入节点。</aside>
+<figure><img src="images/18-rule-diagnosis.png" alt="已建立两条对照，界面标出顺序靠后的两条检测规则"><figcaption>这是示例行号。看自己窗口中「暂不能比较」后的原因，点右边的「预览修复」。</figcaption></figure>
+<figure><img src="images/19-rule-repair.png" alt="两条检测规则均可复用，确认后只改草稿"><figcaption>示例只需复用并置顶。若提示新增，先核对是否应允许该域名优先通行。</figcaption></figure>
+<h3>② 建立对照，再比较当前组合</h3>
+<p>点「联网建立对照」，独立核对莱卡云和家宽。等两行都显示「独立取样成功」，确认对照所属组合和剩余时间。面板会留在原处。如果两条线路无法区分，请先核实原节点。</p>
+<p>点「联网比较当前组合」。当前组合通过本机主监听访问相同的两站，各自与独立对照比较。若按钮不可用，按上方提示处理后点「重新核对加载」。工具不会代你切换线路。</p>
+<p><b>逐行核对 IP。</b>左侧「独立对照 IP」来自各线路的独立取样，右侧「当前组合实测 IP」来自本次比较。点选地址后按 Ctrl+C 可以单独复制，自行核实归属。不会自动查询第三方归属网站。重新比较会先清空旧实测值，失败的出口不会显示上次地址。</p>
+<figure><img src="images/15-compared.png" alt="两个出口逐项比较，每个出口分别与自己的独立对照一致"><figcaption>每个出口分别与自己的对照相符才通过。两个独立对照必须不同。单项失败时看对应行和下方原因。</figcaption></figure>
+<figure><img src="images/16-result.png" alt="关掉验证面板后，设置页还显示本次各出口的结果"><figcaption>关闭面板后，设置页保留本次结果和两列 IP。切换活动节点后请再核对。反馈时请用「复制脱敏结果」，其中不含 IP。请遮挡截图中的地址。</figcaption></figure>
+<h3>③ 复制脱敏结果</h3>
+<p>点「复制脱敏结果」只会复制上次核对记录，不会重新联网。出口面板重新核对后，先前的全组合诊断会清空，导出只列这次的目标。需要完整列表时，再运行「只读诊断」。工具会核实加载状态。切换节点、配置或重启进程后，重新核对会清除旧比较结果。对照过期后需要重新建立。</p>
+<p><code>checkedUTC</code> 表示核对时间，<code>comparedUTC</code> 表示有效比较的完成时间。复制内容不含别名、路径、地址或登录凭据。</p>
+<details><summary>对照为什么会失效？</summary>
+<p>对照仅在本次运行中保留 30 分钟。改选目标组合、生成新版本、编辑项目或关闭程序后，请为当前组合重新建立。出口比较只证明本次两站 IPv4 结果，无法证明协议实跑、端口跳跃、DNS、IPv6 或全机防漏。</p>
+<figure><img src="images/17-expired.png" alt="过期后提示重新建立对照，比较按钮已禁用"><figcaption>图中通过调整合成对照的起始时间模拟过期，没有向公网发出请求。</figcaption></figure></details>
+</section>
+<section id="history">
+<h2>9　先看存档占用，再决定是否清理</h2>
+<p>「设置与诊断 → 本地存档」列出可核实的完整版本、备份数、占用和可释放空间。点击「预览与清理」只做检查。保留数量默认 10，修改后点「重新预览」。图中为测试数据。</p>
+<figure><img src="images/12-history.png" alt="本地存档预览，显示受保护版本、预计清理数量和可释放空间"><figcaption>设置页显示当前策略。窗口中可以试算不同的保留数量。未确认的预览不会删文件。</figcaption></figure>
+<ul><li><b>只清理一次</b>　选「仅清理本次」，核对要删除的数量后确认。不改变以后自动清理的设置。</li>
+<li><b>自动清理</b>　初始关闭。点「确认开启自动清理」时只保存授权和保留数量。下一次有变化的发布成功且草稿处理完成后才执行。可在设置页随时关闭。</li></ul>
+<p>完整版本包括整套导入文件、项目和校验清单。备份用于恢复上次绑定文件。除了最近的版本，还保留当前和上个版本、草稿来源、每份绑定及恢复所需的整套旧版和在用备份。旧版本生成时间相同时会保留边界上的同批版本。剩余数量可能超过设定值。</p>
+<h3 id="cleanup-retry">清理中断</h3>
+<p>如果文件占用或权限不足，已发布的配置仍可使用。待清理区保留尚未处理的文件，不会让正式版本缺件。</p>
+<ol>
+<li>关闭正在使用该文件的程序，检查当前账户权限，保持防护开启。在「设置与诊断」点<b>预览与清理</b>。若还提示更新中断，先按「恢复中断的更新」处理。</li>
+<li>确认提示包含上次未完成的清理。重新核对保留数量和本次还要删除的完整版本及备份。只剩空目录或清理记录时，可释放空间可能为 0 B。</li>
+<li>点<b>仅清理本次</b>并确认。已移到待清理区的版本会继续清理。还没移走的完整版本按新预览处理。已经开启自动清理时，下一次成功发布变更并处理完草稿后也会重试。</li>
+</ol>
+<figure><img src="images/20-cleanup-stop.png" alt="测试用的项目文件被占用，Windows 暂停删除"><figcaption>文件被占用时，先解除占用。已经发布的配置继续有效。</figcaption></figure>
+<figure><img src="images/21-cleanup-retry.png" alt="重新预览时列出待续清理和本次可移除的版本"><figcaption>上次已移走的版本单独处理，请核对本次还会移除多少个完整版本。图中数量仅为测试示例。</figcaption></figure>
+<p>若提示「待清理区或清理记录不匹配」，请保留 <code>cleanup</code> 和 <code>cleanup.json</code>，不要手动补写记录。链接、未知文件或引用不明确时，工具会暂停清理。</p>
+<h3 id="partial-history">残缺版本</h3>
+<p>旧版清理中断、文件缺失或外部修改都可能导致此提示。版本编号只能定位问题，不能证明可以删除。旧版留下的残缺目录不会被自动接管。</p>
+<ol>
+<li>在本机记下提示中的版本编号。关闭工具，先将整个 <code>%LOCALAPPDATA%\VPS-P3D2</code> 私密备份到当前工具目录之外的本机安全位置。里面有明文凭据，勿上传。</li>
+<li>核实 <code>versions</code> 下同编号的目录。只有可信备份中有该编号完整原版时，才可在保留现状备份的前提下恢复这一整版，包括 <code>project.json</code>、<code>manifest.json</code> 和整套 <code>import</code>。不要挪用其他版本、改清单、删除原件或拼凑文件。</li>
+<li>重新打开工具并预览，让它重新检查引用及文件摘要。没有同编号完整备份、来源不明或仍有告警时，保持清理暂停，保留现有文件，不要反复尝试删除。</li>
+</ol>
+<aside class="warn">清理不可撤销。遇到未完成更新、损坏记录或链接路径会停止。先处理「恢复中断的更新」等提示，再重新预览。清理失败不撤回已经发布的配置。请勿手动删除版本或备份目录。</aside>
+</section>
+<section id="help">
+<h2>恢复与排错</h2>
+<details open><summary>旧版本升级后需要从头输入吗？</summary>
+<p>P3D.2 和 P3D.3 的已保存项目与绑定保存在原目录，新版会读取。旧版仅存在于内存且已经关闭的输入无法恢复。「迁移旧设置」只用于更早的 2.0。不要同时运行两个版本。新版本每次确认编辑后保存草稿，尚未确认的表单不会自动提交。</p></details>
+<details open><summary>生成失败，或出现“外部已改”怎么办？</summary>
+<p>继续使用原普通节点。按提示核对来源、版本、证书、入站与规则，改好后重试。外部变化不会被覆盖。若要保留外部文件，到「设置与诊断」选对应组合，解除绑定。若提示更新中断，先用「恢复中断的更新」。不要直接编辑数据库、运行配置或工具的备份。</p></details>
+<details open><summary>如何撤销或退回？</summary>
+<p>编辑时点「撤销」。关闭重开可撤回最后一步。发布后，「恢复上次文件」只还原一个已绑定文件，之后需手动重启服务。「回退本地生成版」只改变工具自己的版本。要同时恢复其他绑定，请重新预览、确认并检查加载。若核对失败，保持普通节点和防护，先看只读诊断。</p></details>
+<details><summary>只读检查和可选出口验证有什么区别？</summary>
+<p>只读诊断不请求公网。「设置与诊断 → 可选出口验证」才允许你主动访问两个 IPv4 回显站。确认检测规则优先级时请特别核实原有阻断。建立对照和联网比较都需要主动操作。结果只代表这两个站和本次会话，不代表所有流量的路径。</p></details>
+<aside class="warn"><strong>本地文件含明文凭据。</strong> 保护好 <code>%LOCALAPPDATA%\VPS-P3D2</code>、导入文件与备份。不要上传、同步或把原始诊断截图发给别人。需要反馈时使用「复制脱敏结果」。</aside>
+<p><a href="#start">回到最短操作路径 ↑</a></p>
+</section>
+</main>
+</body>
+</html>
