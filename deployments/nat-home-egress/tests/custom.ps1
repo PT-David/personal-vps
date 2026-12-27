@@ -26,7 +26,7 @@ public static class FixturePicker {
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr root,Visitor fn,IntPtr param);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,StringBuilder buf,int n);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd,StringBuilder buf,int n);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageTimeoutW")] private static extern IntPtr ReadText(IntPtr hwnd,uint msg,IntPtr wparam,StringBuilder buf,uint flags,uint ms,out IntPtr result);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,IntPtr wparam,string text,uint flags,uint ms,out IntPtr result);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wparam,IntPtr lparam);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
@@ -68,14 +68,15 @@ public static class FixturePicker {
         },IntPtr.Zero);
         if (fields.Count!=1 || buttons.Count!=1) return "controls "+String.Join(",",trace);
         var text=new StringBuilder(120);
-        GetWindowText(buttons[0],text,120);
+        IntPtr result;
+        ReadText(buttons[0],13,(IntPtr)text.Capacity,text,2,2000,out result);
         if (!text.ToString().Replace("&","").Equals("Open",StringComparison.OrdinalIgnoreCase)) return "not Open";
         if (!Valid(pid,fields[0]) || !Valid(pid,buttons[0])) return "not active";
-        IntPtr result;
         if (SendMessageTimeout(fields[0],12,IntPtr.Zero,path,2,2000,out result)==IntPtr.Zero ||
              result==IntPtr.Zero) throw new Exception("Native file input unavailable");
         var value=new StringBuilder(path.Length+16);
-        if (GetWindowText(fields[0],value,value.Capacity)!=path.Length || value.ToString()!=path)
+        ReadText(fields[0],13,(IntPtr)value.Capacity,value,2,2000,out result);
+        if (value.ToString()!=path)
             throw new Exception("Native file input changed");
         if (!PostMessage(buttons[0],0xF5,IntPtr.Zero,IntPtr.Zero)) throw new Exception("Native Open failed");
         return "confirmed";
@@ -131,7 +132,14 @@ Write-Host 'probe import: choose generated file'
 # The common file picker uses native Win32 controls. Bind only the verified process' unique
 # dialog with a matching file name edit and IDOK button. No global key or focus fallback.
 for ($n=0;$n -lt 48;$n++) {
-    $state=[FixturePicker]::Choose($AppId,$source.FullName)
+    try { $state=[FixturePicker]::Choose($AppId,$source.FullName) }
+    catch {
+        $cause=$_.Exception.GetBaseException()
+        $code=$cause.GetType().Name
+        if ($cause.Message -in @('Native file input unavailable','Native file input changed','Native Open failed')) { $code=$cause.Message }
+        Write-Host "probe import: native picker failed at $code"
+        throw 'Failed to operate the verified native picker'
+    }
     if ($state -eq 'confirmed') { break }
     Start-Sleep -Milliseconds 120
 }

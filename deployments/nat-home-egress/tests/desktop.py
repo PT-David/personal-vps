@@ -431,6 +431,9 @@ class Driver:
         self.click("edit")
         self.click("advanced")
         assert find(self.scope(), "process").get() == "demo.exe"
+        self.click("json")
+        assert "demo.exe" in find(self.scope(), "data").get("1.0", "end-1c")
+        self.confirm("raw_rule")
         self.confirm("rule_edit")
         assert app.p == before
         self.fill("query", "测试-")
