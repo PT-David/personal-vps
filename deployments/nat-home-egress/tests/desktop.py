@@ -313,6 +313,7 @@ class Driver:
         assert find(self.scope(), "next")["text"] == "创建3个智能节点"
         assert self.app.book.generate.instate(["disabled"])
         saved = deepcopy(self.app.p)
+        self.first = deepcopy(saved)
         self.reopen()
         assert self.app.p == saved and self.app.stage == 4
         self.snap("03-presets")
@@ -379,6 +380,43 @@ class Driver:
             flush=True,
         )
         return paths
+
+    def first_failure(self):
+        import editor
+        import publish
+
+        self.app.close()
+        self.folder = self.folder.parent / "失败后重开"
+        editor.Draft(self.folder).change(self.first)
+        self.start()
+        self.tab(2)
+        self.row(self.app.book.tree, self.app.p["rule_ids"][2])
+        self.click("edit")
+        self.click("advanced")
+        self.fill("inboundTag", "missing-inbound")
+        self.confirm("rule_edit")
+        self.tab(0)
+        assert self.app.stage == 4
+        self.click("next", fail=True)
+        assert "入站不存在" in self.app.error
+        self.confirm("error")
+        failed = deepcopy(self.app.p)
+        assert not publish.state(self.folder)["active"] and len(failed["modes"]) == 3
+        self.reopen()
+        assert self.app.p == failed and self.app.stage == 5 and self.app.draft.dirty
+        self.click("rules")
+        self.row(self.app.book.tree, self.app.p["rule_ids"][2])
+        self.click("edit")
+        self.click("advanced")
+        self.fill("inboundTag", "socks")
+        self.confirm("rule_edit")
+        self.click("save")
+        assert self.app.draft.base and len(self.app.p["modes"]) == 3 and len(self.app.p["rules"]) == 10
+        assert not publish.managed(self.folder)
+        print(
+            "UI failed first generation retained 6/10/3 across restart; corrected one rule and generated without reimport",
+            flush=True,
+        )
 
     def exercise_rules(self):
         import editor
@@ -669,6 +707,7 @@ def drive(root, files, links, evidence, importer=None):
         driver.exercise_rules()
         driver.publish(paths)
         driver.links(root, links)
+        driver.first_failure()
         after = snapshot(root)
         assert all(a == b for a, b in zip(before, after, strict=True)), [
             a == b for a, b in zip(before, after, strict=True)

@@ -1,6 +1,7 @@
 """P3D.3 Windows shell. Read-only setup, private drafts and explicit publication."""
 
 import json
+import os
 import sys
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
@@ -94,6 +95,7 @@ class App:
         self.refresh()
         self.guide()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        root.bind("<F1>", lambda e: self.help_page())
         if self.draft.warning or (self.folder / "pending.json").exists():
             self.tabs.select(3)
             self.notice(self.draft.warning or "上次更新中断。请先恢复，再继续使用原节点。")
@@ -526,9 +528,9 @@ class App:
             self.action, caption = "copy", "复制导入路径"
             msg = (
                 "① 复制路径。在 v2rayN 点「配置项 → 添加自定义配置 → 浏览」，粘贴到文件名框，点「打开」。\n"
-                "② 备注填「"
+                "② 别名填「"
                 + p["modes"][mid]["name"]
-                + "」，Core 类型选 Xray，Socks 端口留空或 0。保存后回这里绑定。可先只导入这一个。\n文件　"
+                + "」，Core 类型选 Xray，Socks 端口留空或 0。点「确定」后回来绑定。可先只导入一个。\n文件　"
                 + mid
                 + ".json"
             )
@@ -872,7 +874,7 @@ class App:
         path = publish.current(self.folder)[0] / "import" / (mid + ".json")
         self.copy(str(path))
         self.notice(
-            "已复制选中 JSON 的文件路径。请在 v2rayN 的自定义配置文件选择框按 Ctrl+V。文件内含连接资料，请勿外传。"
+            "已复制路径。请在 v2rayN 点「添加自定义配置 → 浏览」，在文件名框按 Ctrl+V。文件含连接资料，勿外传。"
         )
 
     def enroll(self):
@@ -970,7 +972,7 @@ class App:
             text(win.body, f"有 {len(issues)} 条规则需留意，可返回分流规则页查看。", "Warning")
         text(
             win.body,
-            "已勾选全部可更新的绑定。点一行可单独取消或恢复勾选。更新前自动备份，成功后请在 v2rayN 手动重载。",
+            "默认更新全部可用的绑定。点一行可取消或恢复勾选。更新前自动备份，成功后请在 v2rayN 点「重启服务」。",
             "Muted",
             wraplength=810,
         )
@@ -1052,9 +1054,19 @@ class App:
         self.paint_home(focus)
         self.notice(self.tracked or "已生成本地文件。可先选一个智能节点导入，其余按需使用。")
 
+    def help_page(self):
+        path = Path(__file__).resolve().with_name("guide.html")
+        require(path.is_file(), "缺少图文帮助，请完整解压工具包")
+        if os.name == "nt":
+            os.startfile(str(path))
+        else:
+            self.notice("请在解压目录中打开 guide.html 查看图文指南。")
+
     def settings_page(self):
         parent = self.advanced
-        text(parent, "设置与恢复", "Heading")
+        title = line(parent, space=0)
+        text(title, "设置与恢复", "Heading", "left")
+        button(title, "图文帮助 · F1", self.help_page, "Link", "help", True)
         self.path_info = tk.StringVar()
         text(parent, self.path_info, "Muted", wraplength=835)
         bar = line(parent)

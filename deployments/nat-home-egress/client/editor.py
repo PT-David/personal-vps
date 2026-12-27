@@ -315,14 +315,22 @@ def warnings(p):
             val = val.lower()
             if val.startswith("#"):
                 continue
-            if val in known:
-                other, old = known[val]
+            parent = None
+            if val.startswith(("full:", "domain:")):
+                suffix = val.partition(":")[2]
+                while suffix:
+                    found = known.get("domain:" + suffix)
+                    if found and found[0] != n:
+                        parent = found
+                        break
+                    suffix = suffix.partition(".")[2]
+            other, old = known.get(val, parent or (None, None))
+            if other and other != n:
                 if tag != old:
                     messages.append(f"与第 {other} 条同域不同出口，可能冲突")
-                elif not any(r.get(k) for k in ("protocol", "port", "network", "inboundTag")):
-                    messages.append(f"与第 {other} 条域名重复，可能遮挡")
-            else:
-                known[val] = (n, tag)
+                else:
+                    messages.append(f"第 {other} 条域名范围重叠，可能遮挡")
+            known.setdefault(val, (n, tag))
         if re.search("测试|測試|检测|核对|\\btest\\b", r.get("remarks", ""), re.I) or any(
             v in {"full:" + s for s in policy.TARGETS.values()} for v in r.get("domain", [])
         ):
@@ -348,11 +356,15 @@ def preview_domain(p, domain, port, net):
     for n, r in enumerate(p["rules"], 1):
         if not r["enabled"] or r.get("ruleType") == 2:
             continue
+        if r.get("network") and r["network"] not in ("tcp", "udp", "tcp,udp", "udp,tcp"):
+            return n, None
         if r.get("network") and net not in r["network"].split(","):
             continue
         if r.get("port"):
             try:
                 parts = [list(map(int, slot.split("-"))) for slot in r["port"].split(",")]
+                if not all(1 <= len(part) <= 2 and 0 <= part[0] <= part[-1] <= 65535 for part in parts):
+                    return n, None
                 if not any(part[0] <= port <= part[-1] for part in parts):
                     continue
             except ValueError:

@@ -306,9 +306,8 @@ class RuleBook:
             place = "放在末尾全匹配之前" if pos < len(p["rules"]) else "追加到当前末尾"
             text(win.body, f"将作为第 {pos + 1} 条，{place}。保留前面的安全规则，可在列表中移动。", "Muted")
         keys = ("ip", "process", "inboundTag", "protocol", "network", "port")
-        active = [
-            label for k, label in zip(keys, ("IP", "进程", "入站", "协议", "网络", "端口")) if old.get(k)
-        ]
+        summary = tk.StringVar()
+        basis = deepcopy(old)
         scopes = {0: "路由及 DNS", 1: "仅路由", 2: "仅 DNS"}
         scope = tk.StringVar(value=scopes[old.get("ruleType", 0)])
         advanced = ttk.Frame(win.body)
@@ -323,8 +322,10 @@ class RuleBook:
 
         tools = line(win.body)
         button(tools, "展开 / 收起高级匹配", toggle, "Link", "advanced")
-        text(tools, " · ".join([scope.get(), *active]), "Muted", "left")
-        combo(row("适用范围", advanced), scope, scopes.values(), 16, "scope")
+        text(tools, summary, "Muted", "left")
+        scope_row = row("适用范围", advanced)
+        combo(scope_row, scope, scopes.values(), 16, "scope")
+        button(scope_row, "单条规则 JSON", lambda: edit_json(), "Link", "json", True)
         for k, label in zip(keys, ("IP / 网段", "进程", "入站标签", "协议", "网络", "端口")):
             initial = old.get(k, "")
             if isinstance(initial, list):
@@ -333,28 +334,87 @@ class RuleBook:
             entry(row(label, advanced), vals[k], 38, k, True)
         text(advanced, "IP、进程、入站和协议可用空格 | 空格分隔多项。保持不动会保留原字段。", "Muted")
 
-        def save():
-            r = deepcopy(old)
+        def read_form():
+            r = deepcopy(basis)
             for key, v in (
                 ("remarks", name.get()),
                 ("enabled", enabled.get()),
                 ("outboundTag", LABELS[dest.get()]),
                 ("ruleType", next(k for k, v in scopes.items() if v == scope.get())),
             ):
-                if old.get(key, 0 if key == "ruleType" else "") != v:
+                if basis.get(key, 0 if key == "ruleType" else "") != v:
                     r[key] = v
             lines = [v.strip() for v in domains.get("1.0", "end-1c").splitlines() if v.strip()]
-            if lines != old.get("domain", []):
+            if lines != basis.get("domain", []):
                 r["domain"] = lines
             for k, var in vals.items():
                 val = var.get().strip()
                 if k in policy.ARRAYS:
-                    original = old.get(k, [])
+                    original = basis.get(k, [])
                     if val == " | ".join(original):
                         continue
                     r[k] = [v.strip() for v in val.split(" | ") if v.strip()]
-                elif old.get(k, "") != val:
+                elif basis.get(k, "") != val:
                     r[k] = val
+            return r
+
+        def describe(*_):
+            active = [
+                label
+                for k, label in zip(keys, ("IP", "进程", "入站", "协议", "网络", "端口"))
+                if vals[k].get()
+            ]
+            summary.set(" · ".join([scope.get(), *active]))
+
+        for v in [scope, *vals.values()]:
+            v.trace_add("write", describe)
+        describe()
+
+        def edit_json():
+            popup = Dialog(win, "高级 · 仅编辑这一条本地规则", "raw_rule", 740)
+            text(
+                popup.body,
+                "请保留原编号。应用后会回到普通表单，仍需保存到草稿。规则可能含私人域名，请勿外传。",
+                "Muted",
+                wraplength=665,
+            )
+            area = tk.Text(
+                popup.body,
+                name="data",
+                width=76,
+                height=16,
+                wrap="word",
+                undo=True,
+                relief="solid",
+                borderwidth=1,
+            )
+            area.insert("1.0", json.dumps(read_form(), indent=2, ensure_ascii=False))
+            area.pack(fill="both", expand=True, pady=4)
+
+            def apply():
+                nonlocal basis
+                try:
+                    parsed = decode(area.get("1.0", "end-1c"))
+                except json.JSONDecodeError as exc:
+                    raise Refused(f"第 {exc.lineno} 行第 {exc.colno} 列的 JSON 无效，请检查标点") from None
+                row = policy.normalize([parsed])[0]
+                require(row.get("id") == old.get("id"), "请保留这条规则原来的编号")
+                require(row.get("outboundTag") in EXITS, "该出口不属于本工具，请通过表单选择")
+                basis = row
+                name.set(row.get("remarks", ""))
+                enabled.set(row["enabled"])
+                dest.set(EXITS[row["outboundTag"]])
+                scope.set(scopes[row.get("ruleType", 0)])
+                domains.delete("1.0", "end")
+                domains.insert("1.0", "\n".join(row.get("domain", [])))
+                for k, v in vals.items():
+                    v.set(" | ".join(row.get(k, [])) if k in policy.ARRAYS else row.get(k, ""))
+                popup.destroy()
+
+            popup.present("应用到表单", apply)
+
+        def save():
+            r = read_form()
             require(
                 any(r.get(k) for k in (*policy.ARRAYS, "network", "port")), "请至少填写一种有效的匹配条件"
             )
@@ -362,10 +422,12 @@ class RuleBook:
             key = editor.edit_rule(draft, r, rid)
 
             def finish():
-                self.clear_filter()
                 self.app.commit(draft, "规则已保存到本地草稿。点「保存并更新」发布。", rule_ids=[key])
                 win.destroy()
-                self.tree.see(key)
+                if self.tree.exists(key):
+                    self.tree.see(key)
+                else:
+                    self.app.notice("规则已保存。该条不符合当前筛选，点「清除筛选」查看。")
 
             if rid and old != r and (old["outboundTag"] in ("block", "direct") or editor.catchall(old)):
                 confirm(
