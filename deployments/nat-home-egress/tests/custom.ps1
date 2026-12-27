@@ -16,6 +16,71 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,PresentationCore,Win
 Add-Type -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase -TypeDefinition @'
 using System.Windows.Automation;
 using System.Threading.Tasks;
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class FixturePicker {
+    private delegate bool Visitor(IntPtr hwnd,IntPtr param);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(Visitor fn,IntPtr param);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr root,Visitor fn,IntPtr param);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,StringBuilder buf,int n);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd,StringBuilder buf,int n);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,IntPtr wparam,string text,uint flags,uint ms,out IntPtr result);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wparam,IntPtr lparam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hwnd);
+    private static string ClassOf(IntPtr h) {
+        var s=new StringBuilder(120);
+        GetClassName(h,s,120);
+        return s.ToString();
+    }
+    private static bool Valid(int pid,IntPtr h) {
+        int who;
+        GetWindowThreadProcessId(h,out who);
+        return who==pid && IsWindowVisible(h) && IsWindowEnabled(h);
+    }
+    public static string Choose(int pid,string path) {
+        var trace=new List<string>();
+        var candidates=new List<IntPtr>();
+        EnumWindows((win,unused)=>{
+            if (Valid(pid,win) && ClassOf(win)=="#32770") candidates.Add(win);
+            return true;
+        },IntPtr.Zero);
+        if (candidates.Count!=1) return "native dialog count "+candidates.Count;
+        var dlg=candidates[0];
+        var fields=new List<IntPtr>();
+        var buttons=new List<IntPtr>();
+        EnumChildWindows(dlg,(h,unused)=>{
+            if (!Valid(pid,h)) return true;
+            var cls=ClassOf(h);
+            int id=GetDlgCtrlID(h);
+            var parent=GetParent(h);
+            if (cls=="Button" || cls=="Edit" || cls.StartsWith("ComboBox"))
+                trace.Add(cls+":"+id+"/"+GetDlgCtrlID(parent));
+            if (cls=="Button" && id==1) buttons.Add(h);
+            if (cls=="Edit" && (id==1001 || id==1148 || GetDlgCtrlID(parent)==1148 ||
+                GetDlgCtrlID(GetParent(parent))==1148)) fields.Add(h);
+            return true;
+        },IntPtr.Zero);
+        if (fields.Count!=1 || buttons.Count!=1) return "controls "+String.Join(",",trace);
+        var text=new StringBuilder(120);
+        GetWindowText(buttons[0],text,120);
+        if (!text.ToString().Replace("&","").Equals("Open",StringComparison.OrdinalIgnoreCase)) return "not Open";
+        if (!Valid(pid,fields[0]) || !Valid(pid,buttons[0])) return "not active";
+        IntPtr result;
+        if (SendMessageTimeout(fields[0],12,IntPtr.Zero,path,2,2000,out result)==IntPtr.Zero ||
+             result==IntPtr.Zero) throw new Exception("Native file input unavailable");
+        var value=new StringBuilder(path.Length+16);
+        if (GetWindowText(fields[0],value,value.Capacity)!=path.Length || value.ToString()!=path)
+            throw new Exception("Native file input changed");
+        if (!PostMessage(buttons[0],0xF5,IntPtr.Zero,IntPtr.Zero)) throw new Exception("Native Open failed");
+        return "confirmed";
+    }
+}
 public static class ModalAction {
     public static Task Open(InvokePattern verified) {
         return Task.Run(() => verified.Invoke());
@@ -63,44 +128,18 @@ Write-Host 'probe import: native browse'
 $browse=Get-RequiredControl 'btnBrowse' '' $types::Button
 $browseJob=[ModalAction]::Open($browse.GetCurrentPattern($invoke))
 Write-Host 'probe import: choose generated file'
-$edit=$null
-$open=$null
-for ($n=0;$n -lt 24 -and !$edit;$n++) {
-    foreach ($w in $desktop.FindAll($child,$own)) {
-        $dialogs=@($w)+@($w.FindAll($tree,[System.Windows.Automation.PropertyCondition]::new(
-            $element::ClassNameProperty,'#32770')))
-        foreach ($dlg in $dialogs) {
-            if ($dlg.Current.ClassName -ne '#32770' -or $dlg.Current.ProcessId -ne $AppId) { continue }
-            $controls=$dlg.FindAll($tree,[System.Windows.Automation.Condition]::TrueCondition)
-            foreach ($c in $controls) {
-                if ($c.Current.ProcessId -ne $AppId -or !$c.Current.IsEnabled -or $c.Current.IsOffscreen) { continue }
-                $id=$c.Current.AutomationId
-                if ($c.Current.ControlType -eq $types::Button -and $id -eq '1') { $open=$c }
-                if ($c.Current.ControlType -ne $types::Edit) { continue }
-                $owner=[System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($c)
-                if ($id -in @('1001','1148') -or $owner.Current.AutomationId -in @('1148','FileNameControlHost') -or
-                    $c.Current.Name -in @('File name:', 'File name')) { $edit=$c }
-            }
-        }
-    }
-    if (!$edit) { Start-Sleep -Milliseconds 140 }
+# The common file picker uses native Win32 controls. Bind only the verified process' unique
+# dialog with a matching file name edit and IDOK button. No global key or focus fallback.
+for ($n=0;$n -lt 48;$n++) {
+    $state=[FixturePicker]::Choose($AppId,$source.FullName)
+    if ($state -eq 'confirmed') { break }
+    Start-Sleep -Milliseconds 120
 }
-if (!$edit -or !$open) {
-    Write-Host "probe import: browse provider $($browseJob.Status), edit $([bool]$edit), button $([bool]$open)"
-    foreach ($w in $desktop.FindAll($child,$own)) {
-        $ids=@()
-        foreach ($c in $w.FindAll($tree,[System.Windows.Automation.Condition]::TrueCondition)) {
-            if ($c.Current.ControlType -in @($types::Edit,$types::ComboBox,$types::Window) -and
-                $c.Current.AutomationId -match '^[a-zA-Z0-9_]{1,32}$') { $ids+=$c.Current.AutomationId }
-        }
-        Write-Host "probe import: fixture controls $($ids -join ',')"
-    }
-    throw 'Open dialog file controls not resolved'
+if ($state -ne 'confirmed') {
+    Write-Host "probe import: native picker $state"
+    throw 'No unique native picker'
 }
 Write-Host 'probe import: verified native file name control'
-$edit.GetCurrentPattern($value).SetValue($source.FullName)
-if ($edit.GetCurrentPattern($value).Current.Value -ne $source.FullName) { throw 'File selection mismatch' }
-$openJob=[ModalAction]::Open($open.GetCurrentPattern($invoke))
 Write-Host 'probe import: verify copied GUID and Xray selection'
 for ($n=0;$n -lt 15;$n++) {
     $addr=Get-FixtureControl 'txtAddress' '' $types::Edit 3
