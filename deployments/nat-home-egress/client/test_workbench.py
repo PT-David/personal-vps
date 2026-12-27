@@ -533,3 +533,125 @@ class Workbench(unittest.TestCase):
         self.assertFalse(d.publish(d.plan(), [], True)["published"])
         self.assertEqual(snapshot(empty), before)
         self.assertEqual(editor.Draft(empty).pending(), ({b}, False))
+
+    def test_edit_to_other_sets_combination_undo_does_not_cross_sets(self):
+        d = self.pair()
+        self.edit(d, self.a, "pending.example.org", "HOME")
+        p = deepcopy(d.p)
+        p["modes"][self.bv]["name"] = "改名"
+        d.change(p)
+        d = editor.Draft(self.folder)
+        d.select(self.a)
+        d.undo()
+        self.assertEqual(d.project["modes"][self.bv]["name"], "改名")
+        self.assertEqual(d.pending(), ({self.b}, False))
+        d.select(self.b)
+        d.undo()
+        self.assertFalse(d.dirty)
+
+    def test_corrupt_preexisting_migration_copy_blocks_first_conversion(self):
+        d = self.fresh()
+        backup = self.folder / "original-v3"
+        backup.mkdir()
+        atomic(backup / "index.json", {})
+        before = snapshot(self.folder), snapshot(self.root)
+        self.assertRaises(Refused, d.rename_set, "日常")
+        self.assertEqual(before, (snapshot(self.folder), snapshot(self.root)))
+        self.assertFalse(d.dirty)
+
+    def test_shared_line_change_lists_only_actual_consumers_while_drafts_remain(self):
+        import nodes
+
+        d = self.pair()
+        self.edit(d, self.b, "pending.example.org", "block")
+        p = deepcopy(d.p)
+        nid = p["modes"][self.av]["selected"]["LC"]
+        ob = p["nodes"][nid]["outbound"]
+        ob["settings"]["port"] = 20443
+        nodes.put(p, nodes.candidate(ob, "LC", "备用"), nid, confirmed=True)
+        d.change(p)
+        d = editor.Draft(self.folder)
+        plan = d.plan(set(), shared=True)
+        self.assertEqual(set(plan["changed"]), {self.av, self.bv})
+        self.assertEqual(set(plan["node_refs"][nid]), {self.av, self.bv})
+        d.publish(plan, [self.av], True)
+        self.assertEqual(d.pending(), ({self.b}, False))
+        self.assertNotIn("pending.example", packed(publish.current(self.folder)[1]))
+        d = editor.Draft(self.folder)
+        d.select(self.b)
+        d.undo()
+        self.assertFalse(d.dirty)
+        self.assertEqual(d.plan()["backlog"], [self.bv])
+        self.assertEqual(d.p["nodes"][nid]["outbound"]["settings"]["port"], 20443)
+
+    def test_pending_b_does_not_block_first_import_and_binding_of_a(self):
+        d = self.pair()
+        publish.unbind(self.folder, [self.av], True)
+        self.edit(d, self.b, "pending.example.org", "block")
+        root, app, idle = self.open_gui()
+        app.rescan()
+        app.paint_home(self.av)
+        idle()
+        self.assertTrue(app.quick_bind.winfo_manager())
+        app.enroll()
+        idle()
+        root.grab_current().accept.invoke()
+        idle()
+        self.assertEqual(app.scanned[self.av]["status"], "bound")
+        self.assertEqual(app.draft.pending(), ({self.b}, False))
+        self.assertEqual(app.draft.token, d.token)
+
+    def test_recheck_marker_separate_from_ready_b_and_redacted_result_after_publishing_a(self):
+        self.pair()
+        self.activate(self.bv)
+        root, app, idle = self.open_gui()
+        with patch("verify_windows.listener", return_value=self.listener()):
+            app.diagnose(False)
+            idle()
+            app.tests[self.bv] = "符合预期"
+            self.edit(app.draft, self.a, "news.example.org", "HOME")
+            app.edited("已保存草稿")
+            app.generate()
+            idle()
+            win = root.grab_current()
+            if win.winfo_name() == "scope":
+                win.accept.invoke()
+                idle()
+            root.grab_current().accept.invoke()
+            idle()
+            self.assertEqual(app.modes.item(self.bv, "values")[-3:], ("已写入", "已匹配", "需重验"))
+            app.copy_report()
+            self.assertNotIn("符合预期", root.clipboard_get())
+            self.assertIsNone(app.reference)
+
+    def test_rebind_and_safe_delete_do_not_orphan_copies(self):
+        d = self.pair()
+        d.select(self.b)
+        self.assertRaises(Refused, d.drop_set)
+        p = deepcopy(d.p)
+        p["modes"][self.bv]["rule_set"] = self.a
+        d.change(p)
+        d.select(self.b)
+        d.drop_set()
+        self.assertRaises(Refused, d.plan, {self.b})
+        plan = d.plan({self.a, self.b})
+        self.assertEqual(plan["changed"], [self.bv])
+        original = publish.managed(self.folder)
+        d.publish(plan, [self.bv], True)
+        self.assertEqual(set(d.labels()), {self.a})
+        self.assertEqual(original[self.bv]["id"], publish.managed(self.folder)[self.bv]["id"])
+        self.assertEqual(publish.scan(self.folder)[self.bv]["status"], "bound")
+
+    def test_auto_cleanup_accepts_only_exact_remaining_workspace(self):
+        d = self.pair()
+        history.configure(self.folder, history.preview(self.folder, 2), True, True)
+        self.edit(d, self.b, "pending.example.org", "block")
+        self.edit(d, self.a, "news.example.org", "HOME")
+        result = d.publish(d.plan(), [self.av], True)
+        before = snapshot(self.folder)[Path("draft.json")]
+        cleaned = history.after_publish(self.folder, result)
+        self.assertNotIn("warning", cleaned)
+        self.assertEqual(before, snapshot(self.folder)[Path("draft.json")])
+        self.edit(d, self.b, "other.example.org", "LC")
+        self.assertIn("warning", history.after_publish(self.folder, result))
+        self.assertEqual(d.token, editor.Draft(self.folder).token)
