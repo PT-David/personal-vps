@@ -1,5 +1,5 @@
-# Windows CI only. Export a synthetic row via the real WPF context menu.
-param([int]$AppId,[string]$ResultDir)
+# Windows CI only. Use the official WPF context menu in a new synthetic portable instance.
+param([int]$AppId,[string]$ResultDir,[string]$Activate)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $AppId -le 0) { throw 'CI fixture required' }
 $client = Get-Process -Id $AppId
@@ -75,9 +75,17 @@ $hwnd = [IntPtr]$main.Current.NativeWindowHandle
 [void][WindowTest]::SetForegroundWindow($hwnd)
 Start-Sleep -Milliseconds 750
 Write-Host 'probe located the official profiles grid'
-foreach ($i in 1,3,5) {
-    foreach ($kind in 'standard','internal') {
-        $row=Find-Row $grid "A$i "
+$indices = @(1,3,5)
+$kinds = @('standard','internal')
+if ($Activate) {
+    if ($Activate.Length -lt 7 -or $Activate.Length -gt 32) { throw 'Invalid fixture name' }
+    $indices = @(0)
+    $kinds = @('activate')
+}
+foreach ($i in $indices) {
+    foreach ($kind in $kinds) {
+        $prefix = if ($Activate) { $Activate } else { "A$i " }
+        $row=Find-Row $grid $prefix
         if (!$row) { throw 'Synthetic row not found' }
         $pattern = $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
         $pattern.Select()
@@ -85,11 +93,18 @@ foreach ($i in 1,3,5) {
         if ($cell -and $cell.Current.IsKeyboardFocusable) { $cell.SetFocus() } else { $grid.SetFocus() }
         Start-Sleep -Milliseconds 180
         if (!$pattern.Current.IsSelected) { throw 'Selection not confirmed' }
-        [System.Windows.Clipboard]::Clear()
+        if ($Activate) {
+            $menuName='Set as active'
+            $menuId='menuSetDefaultServer'
+        } else {
+            [System.Windows.Clipboard]::Clear()
+            $menuName='Export'
+            $menuId=''
+        }
         # Use the WPF keyboard context command only on the selected grid.
         [void][WindowTest]::PostMessage($hwnd,0x100,[IntPtr]0x5d,[IntPtr]1)
         [void][WindowTest]::PostMessage($hwnd,0x101,[IntPtr]0x5d,[IntPtr](-1073741823))
-        $menu = Find-MenuEntry 'Export' ''
+        $menu = Find-MenuEntry $menuName $menuId
         if (!$menu) {
             $rect=$row.Current.BoundingRectangle
             $x=[int]($rect.X+80)
@@ -105,7 +120,7 @@ foreach ($i in 1,3,5) {
             if (!$match) { throw 'The selected fixture row is not under the cursor' }
             [WindowTest]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
             [WindowTest]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
-            $menu = Find-MenuEntry 'Export' ''
+            $menu = Find-MenuEntry $menuName $menuId
         }
         if (!$menu) {
             Write-Host "probe menu window count $(@(Get-AppWindows).Count)"
@@ -114,7 +129,14 @@ foreach ($i in 1,3,5) {
                     $element::ControlTypeProperty,[System.Windows.Automation.ControlType]::MenuItem))
                 Write-Host "probe menu entries $($entries.Count)"
             }
-            throw 'Export submenu not found'
+            throw 'Fixture context menu not found'
+        }
+        if ($Activate) {
+            if (!$menu.Current.IsEnabled -or !$pattern.Current.IsSelected -or
+                $menu.Current.AutomationId -ne 'menuSetDefaultServer') { throw 'Active command unavailable' }
+            $menu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Write-Host 'probe activated one fixture via the official context menu'
+            return
         }
         $menu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         if ($kind -eq 'internal') {

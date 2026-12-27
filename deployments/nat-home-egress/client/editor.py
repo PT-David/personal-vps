@@ -1,4 +1,4 @@
-"""Private draft and rule editing on top of the P3D.2 project. No v2rayN writes."""
+"""Independent rule-set drafts and logical route editing. No v2rayN writes."""
 
 import re
 import uuid
@@ -6,8 +6,11 @@ from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
+import books
+import migration
 import policy
 import publish
+from books import prepare
 from common import atomic, digest, file_json, require, transaction
 
 EXITS = {"LC": "莱卡云出口", "HOME": "家宽出口", "direct": "本机直连", "block": "阻断"}
@@ -19,57 +22,100 @@ def row_id():
     return uuid.uuid4().hex
 
 
-def prepare(p):
-    """Keep original v2rayN IDs intact, even when missing or duplicated."""
-    require(p["schema"] == 3, "不支持该草稿版本，请保留原目录并核对工具版本")
-    if "rule_ids" not in p:
-        p["rule_ids"] = [digest([position, row])[:32] for position, row in enumerate(p["rules"])]
-        p["origins"] = {i: {"kind": "旧版本地规则"} for i in p["rule_ids"]}
-    ids = p["rule_ids"]
-    require(
-        len(set(ids)) == len(ids) == len(p["rules"])
-        and set(ids) == set(p["origins"])
-        and all(isinstance(i, str) and re.fullmatch("[a-f0-9]{32}", i) for i in ids),
-        "草稿中的规则标识不一致，停止更新。请从上次生成版恢复",
-    )
-    return p
-
-
 class Draft:
-    """One atomic file, one durable undo point plus a bounded in-memory edit history."""
+    """One CAS-protected project file containing independent working sets and undo points."""
 
     def __init__(self, folder):
         self.folder = Path(folder)
         self.path = self.folder / "draft.json"
-        self.history = []
         self.reload()
 
+    @property
+    def p(self):
+        return books.view(self.project, self.sid)
+
+    @property
+    def history(self):
+        return self.stacks.get(self.sid, [])
+
+    def labels(self):
+        return books.labels(self.project)
+
+    def select(self, sid):
+        require(sid in self.project["rule_sets"], books.BAD)
+        self.sid = sid
+
     def reload(self, ignore_draft=False):
+        if ignore_draft:
+            # Check the version and token the user actually saw before refreshing either one.
+            return self.discard()
         self.base = publish.state(self.folder)["active"]
-        self.history = []
-        p = policy.project()
+        self.stacks = {}
+        src = policy.project()
         self.info = {}
         if self.base:
-            _, p, self.info = publish.current(self.folder)
-        self.clean = digest(prepare(p))
-        self.p = p
+            _, src, self.info = publish.current(self.folder)
+        self.saved = books.upgrade(src, self.folder)
+        self.project = deepcopy(self.saved)
+        self.sid = next(iter(self.project["rule_sets"]))
         self.token = None
         self.warning = ""
-        if self.path.exists():
-            doc = file_json(self.path)
-            self.token = digest(doc)
-            if ignore_draft:
-                self.discard()
-            elif doc["base"] == self.base:
-                self.p = prepare(doc["project"])
-                if doc.get("undo"):
-                    self.history = [prepare(doc["undo"])]
-            elif digest(doc["project"]) != self.info.get("project"):
-                self.warning = "发现与生成版不同步的草稿。请先到设置选择恢复草稿或放弃草稿。"
+        if not self.path.exists():
+            return
+        doc = file_json(self.path)
+        self.token = digest(doc)
+        if doc["base"] == self.base:
+            self.project, self.sid, self.stacks = self._decode(doc)
+        elif digest(doc["project"]) != self.info.get("project"):
+            self.warning = "发现与生成版不同步的草稿。请先到设置选择恢复草稿或放弃草稿。"
+
+    def _decode(self, doc):
+        project = books.upgrade(doc["project"], self.folder)
+        if doc["project"]["schema"] == 3:
+            sid = next(iter(project["rule_sets"]))
+            undo = doc.get("undo")
+            stacks = {sid: [books.delta(books.upgrade(undo, self.folder), project, sid)]} if undo else {}
+        else:
+            sid = doc["focus"]
+            require(doc["schema"] == 4 and sid in project["rule_sets"], books.BAD)
+            stacks = doc["undo"]
+            require(isinstance(stacks, dict) and all(isinstance(v, list) for v in stacks.values()), books.BAD)
+        return project, sid, stacks
+
+    def _encode(self, project, sid, stacks, base):
+        return dict(
+            schema=4,
+            base=base,
+            project=project,
+            utc=publish.now(),
+            focus=sid,
+            undo={k: books.undo_points(v) for k, v in stacks.items() if v and k in project["rule_sets"]},
+        )
 
     @property
     def dirty(self):
-        return digest(self.p) != self.clean
+        return self.project != self.saved
+
+    def pending(self):
+        return books.differences(self.saved, self.project)
+
+    def mode_dirty(self, mid):
+        current = self.project["modes"].get(mid)
+        saved = self.saved["modes"].get(mid)
+        if not saved or current != saved:
+            return True
+        sid = current["rule_set"]
+        return (
+            self.saved.get("location") != self.project.get("location")
+            or self.project["rule_sets"][sid] != self.saved["rule_sets"][sid]
+            or any(
+                self.saved["nodes"][nid] != self.project["nodes"][nid]
+                for nid in current["selected"].values()
+            )
+        )
+
+    def generated(self, mid):
+        return bool(self.base and not self.warning and mid in self.saved["modes"] and not self.mode_dirty(mid))
 
     def _check(self):
         publish.available(self.folder)
@@ -82,44 +128,140 @@ class Draft:
     def discard(self):
         with transaction(self.folder):
             self._check()
-            self.path.unlink(missing_ok=True)
-        self.token = None
-        self.warning = ""
-        self.history = []
+            if self.path.exists():
+                migration.preserve(self.folder)
+                self.path.unlink()
+        self.reload()
 
     def recover(self):
         require(self.warning, "没有待恢复草稿")
-        p = prepare(file_json(self.path)["project"])
-        self.change(p, recover=True)
+        project, sid, stacks = self._decode(file_json(self.path))
+        self._write(project, sid, stacks, recover=True)
         self.warning = ""
 
-    def change(self, project, undo=False, recover=False):
+    def _write(self, project, sid, stacks, recover=False):
         require(not self.warning or recover, "先在设置中处理不同步的草稿")
-        prepare(project)
-        if project == self.p and not recover:
-            return
-        history = self.history[:-1] if undo else [*self.history[-14:], self.p]
-        doc = dict(base=self.base, project=project, utc=publish.now(), undo=history[-1] if history else None)
+        books.check(project)
+        require(sid in project["rule_sets"], books.BAD)
+        doc = self._encode(project, sid, stacks, self.base)
         with transaction(self.folder):
             self._check()
+            migration.preserve(self.folder)
             atomic(self.path, doc)
         self.token = digest(doc)
-        self.history = history
-        self.p = project
+        self.project, self.sid, self.stacks = project, sid, stacks
+
+    def _edit(self, project, sid):
+        if project == self.project:
+            return
+        focus = sid if sid in self.project["rule_sets"] and self.sid in project["rule_sets"] else self.sid
+        undo = books.delta(self.project, project, focus)
+        stacks = {**self.stacks, sid: [*self.stacks.get(sid, [])[-14:], undo]}
+        self._write(project, sid, stacks)
+
+    def change(self, project):
+        updated = books.from_view(self.project, self.sid, project)
+        owners, _ = books.differences(self.project, updated)
+        # A combination can be edited on the dashboard while the rules tab still displays another set.
+        owner = next(iter(owners)) if len(owners) == 1 else self.sid
+        self._edit(updated, owner)
 
     def undo(self):
-        require(self.history, "还没有可撤销的编辑")
-        self.change(self.history[-1], undo=True)
+        require(self.history, "当前规则集没有可撤销的编辑")
+        frame = self.history[-1]
+        project = books.reverse(self.project, frame)
+        self._write(project, frame["focus"], {**self.stacks, self.sid: self.history[:-1]})
+
+    def add_set(self, name, copy=False):
+        project = deepcopy(self.project)
+        sid = row_id()
+        book = deepcopy(project["rule_sets"][self.sid]) if copy else books.fields(prepare(policy.project()))
+        if copy:
+            old = book["rule_ids"]
+            book["rule_ids"] = [row_id() for _ in old]
+            book["origins"] = {new: book["origins"][key] for new, key in zip(book["rule_ids"], old)}
+        project["rule_sets"][sid] = dict(book, name=books.name(name), revision=1)
+        self._edit(project, sid)
+        return sid
+
+    def rename_set(self, name):
+        project = deepcopy(self.project)
+        project["rule_sets"][self.sid]["name"] = books.name(name)
+        self._edit(project, self.sid)
+
+    def drop_set(self):
+        require(not books.refs(self.project, self.sid), "仍有组合使用此规则集，请先编辑组合并改绑")
+        require(len(self.project["rule_sets"]) > 1, "至少保留一套规则")
+        project = deepcopy(self.project)
+        del project["rule_sets"][self.sid]
+        self._edit(project, next(iter(project["rule_sets"])))
+
+    def candidate(self, selection, shared):
+        saved = self.saved if self.base else dict(self.saved, rule_sets={})
+        return books.candidate(saved, self.project, selection, shared)
+
+    def plan(self, selection=None, shared=None):
+        self._check()
+        require(not self.warning, "请先处理不同步的草稿")
+        selected = {self.sid} if selection is None else set(selection)
+        if shared is None:
+            shared = not self.base or self.pending()[1] and len(self.project["rule_sets"]) == 1
+        p = self.candidate(selected, shared)
+        result = publish.plan(p, self.folder)
+        require(result["base"] == self.base and result["draft"] == self.token, "草稿或版本变化，请重新预览")
+        return dict(result, selection=sorted(selected), shared=shared)
+
+    def rebase(self, plan, after, published):
+        """Return the exact preimage and remaining drafts for the publication journal."""
+        self._check()
+        before = file_json(self.path) if self.token else None
+        if after["active"] == self.base:
+            return before, before
+        work = deepcopy(self.project)
+        for sid in plan["selection"]:
+            if sid in work["rule_sets"]:
+                work["rule_sets"][sid] = deepcopy(published["rule_sets"][sid])
+        next_doc = None
+        if work != published:
+            # Keep undo only for unpublished edits. A published node cannot be reverted by undoing a rule.
+            remaining, shared = books.differences(published, work)
+            stacks = {
+                sid: [
+                    frame
+                    for frame in frames
+                    if (not frame["shared"] or shared) and remaining.issuperset(frame["owners"])
+                ]
+                for sid, frames in self.stacks.items()
+            }
+            next_doc = self._encode(work, self.sid, stacks, after["active"])
+        return before, next_doc
+
+    def publish(self, plan, mids, confirm=False, *, refresh=True):
+        p = self.candidate(plan["selection"], plan["shared"])
+        result = publish.update(p, self.folder, plan, mids, confirm, workspace=self)
+        if refresh:
+            self.after_publish()
+        return result
 
     def after_publish(self):
-        # A crash here is benign: a matching newly published draft is recognised at startup.
-        with transaction(self.folder):
-            require(
-                not self.path.exists() or digest(file_json(self.path)) == self.token,
-                "其他窗口已有新草稿，请重新打开工具核对",
-            )
-            self.path.unlink(missing_ok=True)
+        # The previous API left a matching v3 draft until this hook. Never discard a
+        # rebased draft or an edit written by a second window.
+        if self.token and self.path.exists():
+            with transaction(self.folder):
+                publish.available(self.folder)
+                if self.path.exists():
+                    doc = file_json(self.path)
+                    if (
+                        doc["project"]["schema"] == 3
+                        and self.token == digest(doc)
+                        and publish.state(self.folder)["active"]
+                    ):
+                        if digest(doc["project"]) == publish.current(self.folder)[2]["project"]:
+                            self.path.unlink()
+        focus = self.sid
         self.reload()
+        if focus in self.project["rule_sets"]:
+            self.select(focus)
 
 
 def label(p, mode, tag):
@@ -138,10 +280,24 @@ def display_modes(p):
     )
 
 
-def templates(p):
+def templates(p, sid=None, name=None):
     sample = deepcopy(p)
+    if sid:
+        sample["modes"] = {}
     added = policy.presets(sample)
-    return [m for mid, m in display_modes(sample) if mid in added]
+    suggestions = []
+    for mid, m in display_modes(sample):
+        if mid not in added:
+            continue
+        if sid and any(
+            old.get("rule_set") == sid and old["selected"] == m["selected"] for old in p["modes"].values()
+        ):
+            continue
+        if name:
+            m["name"] = "智能｜" + name + "｜" + m["name"].split(" ", 1)[1]
+        if not any(v["name"].casefold() == m["name"].casefold() for v in p["modes"].values()):
+            suggestions.append(m)
+    return suggestions
 
 
 def propose(alias):

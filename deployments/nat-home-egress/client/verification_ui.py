@@ -6,6 +6,7 @@ import re
 import tkinter as tk
 from tkinter import ttk
 
+import books
 import editor
 import policy
 import publish
@@ -105,7 +106,7 @@ def redacted(app):
         result["lastError"] = "上一步未完成，请在本机查看原因"
     result["network"] = "未执行"
     if data:
-        target = sorted(app.p["modes"]).index(data["mid"]) + 1
+        target = sorted(app.draft.saved["modes"]).index(data["mid"]) + 1
         code = data["code"]
         ref = app.reference
         valid = bool(
@@ -144,7 +145,8 @@ class Panel(Dialog):
     def __init__(self, app):
         self.app = app
         app.draft._check()
-        require(not app.draft.dirty and app.draft.base, "请先保存生成，再进行出口验证")
+        ready = [name for name, mid in app.mode_choices.items() if app.draft.generated(mid)]
+        require(app.pick.get() in ready, "请先保存生成所选组合，再进行出口验证")
         expire(app)
         super().__init__(app.root, "双出口验证", "network", 870, 580)
         self.timer = None
@@ -163,7 +165,7 @@ class Panel(Dialog):
         self.ips = {group: {tag: tk.StringVar() for tag in policy.EXITS} for group in self.values}
         row = line(self.body)
         text(row, "目标组合", "Strong", "left")
-        self.picker = combo(row, self.selection, list(app.mode_choices), 21, "target_mode", self.changed)
+        self.picker = combo(row, self.selection, ready, 21, "target_mode", self.changed)
         self.local_btn = button(row, "重新核对加载", lambda: self.run("inspect"), key="recheck")
         self.tun = tk.StringVar()
         text(row, self.tun, "Muted", "right")
@@ -289,7 +291,9 @@ class Panel(Dialog):
             self.rules.set("两条检测规则已就绪，无需再添加。")
             self.rule_btn.configure(text="规则已就绪")
         else:
-            checks = editor.probe_checks(self.app.p, info["rule_positions"])
+            checks = editor.probe_checks(
+                books.for_mode(self.app.draft.saved, info["mid"]), info["rule_positions"]
+            )
             labels = []
             for tag, check in checks.items():
                 row = f"第 {check['number']} 条" if check["number"] else ""
@@ -381,11 +385,16 @@ class Panel(Dialog):
         if app.busy or not info or info["rules_ok"]:
             return
         app.draft._check()
-        require(info["version"] == app.draft.base and not app.draft.dirty, "配置已变化，请重新核对加载")
-        checks = editor.probe_checks(app.p, info["rule_positions"])
-        draft, selected = editor.probe_draft(app.p, checks, info["rule_inbounds"])
+        require(
+            info["version"] == app.draft.base and app.draft.generated(info["mid"]),
+            "配置已变化，请重新核对加载",
+        )
+        sid = app.draft.saved["modes"][info["mid"]]["rule_set"]
+        selected_view = books.view(app.draft.project, sid)
+        checks = editor.probe_checks(selected_view, info["rule_positions"])
+        draft, selected = editor.probe_draft(selected_view, checks, info["rule_inbounds"])
         numbers = sorted({n for check in checks.values() for n in check["matches"]})
-        original = [app.p["rule_ids"][n - 1] for n in numbers]
+        original = [selected_view["rule_ids"][n - 1] for n in numbers]
         preview = Dialog(self, "修复检测规则", "repair_rules", 690)
         text(
             preview.body,
@@ -405,7 +414,7 @@ class Panel(Dialog):
         ttk.Separator(preview.body).pack(fill="x", pady=8)
         text(
             preview.body,
-            "各智能组合共用分流规则。更新后，这两个域名将优先于已有的直连和阻断规则。请确认符合你的预期。",
+            f"仅修改「{app.draft.labels()[sid]}」，共 {len(books.refs(app.draft.project, sid))} 个组合引用。两个域名将优先于已有直连和阻断规则。",
             "Warning",
             wraplength=640,
         )
@@ -420,13 +429,13 @@ class Panel(Dialog):
             preview.destroy()
             self.destroy()
             app.tabs.select(2)
-            app.book.mid = info["mid"]
-            app.book.clear_filter()
+            app.book.choose(sid, info["mid"])
             app.book.refresh(ids)
             if ids:
                 app.book.tree.see(ids[0])
 
         def apply():
+            app.draft.select(sid)
             app.commit(
                 draft,
                 "检测规则已写入草稿，可撤销。核对后点「保存并更新」，再到 v2rayN 重启服务，重新建立对照。",
@@ -526,6 +535,7 @@ class Panel(Dialog):
                     )
                     state["outcome"] = "通过" if ok else "不一致"
                     state["comparedUTC"] = publish.now()
+                    app.recheck.discard(mid)
                     app.tests[mid] = "符合预期" if ok else "不一致"
                 elif state["outcome"] == "未完成":
                     state.update(summary="已重新核对本机状态。", detail="", outcome="未比较")

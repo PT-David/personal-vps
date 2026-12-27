@@ -1,4 +1,4 @@
-"""P3D.4.3 Windows shell. Read-only setup, private drafts and explicit publication."""
+"""工作台 · 阶段 1 Windows shell. Read-only setup, private drafts and explicit publication."""
 
 import gc
 import json
@@ -19,6 +19,7 @@ import publish
 import sources
 import verification_ui
 import verify_windows as verify
+import workbench_ui
 from common import DEFAULT, reason, require
 from rules_ui import RuleBook
 from setup_ui import EXITS, KINDS, Importer, NodePicker
@@ -59,6 +60,7 @@ class App:
         self.loaded = {}
         self.report = {}
         self.tests = {}
+        self.recheck = set()
         verification_ui.clear(self)
         self.stage = 0
         self.tracked = None
@@ -68,7 +70,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("双出口分流  ·  P3D.4.3")
+        root.title("智能节点工作台　·　多规则集　·　阶段 1")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -78,8 +80,8 @@ class App:
         shell = ttk.Frame(root, style="Bg.TFrame", padding=(16, 10, 16, 8))
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 9))
-        text(header, "双出口分流", "Title", "left")
-        text(header, "P3D.4.3", "Hint", "left")
+        text(header, "智能节点工作台", "Title", "left")
+        text(header, "多规则集 · 阶段 1", "Hint", "left")
         self.meta = tk.StringVar()
         self.status = tk.StringVar()
         text(header, self.meta, "Status", "right")
@@ -107,7 +109,7 @@ class App:
             self.notice(self.draft.warning or "上次更新中断。请先恢复，再继续使用原节点。")
         elif not self.p.get("location") and auto:
             root.after(60, self.discover)
-        elif self.draft.base and not self.draft.dirty:
+        elif self.draft.base:
             self.rescan()
         if auto:
             root.after(3200, self.watch)
@@ -208,7 +210,7 @@ class App:
         loc = "已定位 v2rayN" if p.get("location") else "待定位"
         saved = "草稿已保存" if self.draft.dirty else ("本地已生成" if self.draft.base else "首次设置")
         self.meta.set(
-            f"{loc}    ·    {len(p['nodes'])} 个原节点    ·    {len(p['rules'])} 条规则    ·    {saved}"
+            f"{loc}    ·    {len(p['nodes'])} 个原节点    ·    {len(self.draft.project['rule_sets'])} 套规则    ·    {saved}"
         )
         self.draw_nodes(node_ids)
         self.book.refresh(rule_ids)
@@ -220,17 +222,19 @@ class App:
 
     def commit(self, project, message, node_ids=None, rule_ids=None):
         self.draft.change(project)
+        self.edited(message, node_ids, rule_ids)
+
+    def edited(self, message, node_ids=None, rule_ids=None):
+        self.recheck.update(self.tests)
         verification_ui.clear(self, "草稿已更改。发布后请为当前版本重新建立对照。")
-        self.loaded, self.tests, self.report = {}, {}, {}
+        self.report = {}
+        self.tracked = None
         self.refresh(node_ids, rule_ids)
         self.notice(message)
 
     def undo(self):
         self.draft.undo()
-        verification_ui.clear(self, "已撤销编辑。请为当前版本重新建立对照。")
-        self.loaded, self.tests, self.report = {}, {}, {}
-        self.refresh()
-        self.notice("已撤销上一步本地编辑。v2rayN 原有规则和节点未改动。")
+        self.edited("已撤销上一步本地编辑。v2rayN 原有规则和节点未改动。")
 
     def needed(self):
         p = self.p
@@ -238,7 +242,7 @@ class App:
             return 1
         if set(n["exit"] for n in p["nodes"].values()) != set(policy.EXITS):
             return 2
-        if not p["rules"]:
+        if not p["rules"] and not p["modes"]:
             return 3
         if not p["modes"]:
             return 4
@@ -369,8 +373,13 @@ class App:
         self.commit(draft, "已定位 v2rayN。下一步请确认节点的出口分组。")
         self.guide()
 
+    def suggestions(self):
+        d = self.draft
+        name = d.project["rule_sets"][d.sid]["name"] if len(d.labels()) > 1 else None
+        return editor.templates(self.p, d.sid, name)
+
     def preset_page(self, parent, dialog=None):
-        self.suggested = editor.templates(self.p)
+        self.suggested = self.suggestions()
         n = len(self.suggested)
         if self.p["modes"]:
             text(parent, "按现有原节点补充标准组合", "Heading")
@@ -387,23 +396,47 @@ class App:
             return
         text(
             parent,
-            "同一份网站规则分别使用下列两条线路。只有选到跳跃 HY2 时，对应出口才会跳跃。",
+            "规则集「"
+            + self.draft.labels()[self.draft.sid]
+            + "」。点行选择要创建的组合，只创建打勾的项目。",
             "Body",
             wraplength=870,
         )
         choices = grid(
             parent,
-            [("智能节点", 169), ("莱卡云出口 · 使用节点", 298), ("家宽出口 · 使用节点", 298)],
+            [("创建", 60), ("智能节点", 187), ("莱卡云出口 · 使用节点", 279), ("家宽出口 · 使用节点", 279)],
             key="templates",
             height=4,
         )
-        sync(
-            choices,
-            [
-                (str(j), (m["name"], editor.label(self.p, m, "LC"), editor.label(self.p, m, "HOME")), "")
-                for j, m in enumerate(self.suggested)
-            ],
-        )
+        selected = set(range(n)) if len(self.draft.labels()) == 1 else set()
+
+        def draw():
+            sync(
+                choices,
+                [
+                    (
+                        str(j),
+                        (
+                            "✓" if j in selected else "□",
+                            m["name"],
+                            editor.label(self.p, m, "LC"),
+                            editor.label(self.p, m, "HOME"),
+                        ),
+                        "good" if j in selected else "",
+                    )
+                    for j, m in enumerate(self.suggested)
+                ],
+            )
+            action.configure(text=f"创建{len(selected)}个智能节点")
+            enable(action, selected)
+
+        def toggle(key):
+            if key:
+                selected.symmetric_difference_update([int(key)])
+                draw()
+
+        choices.bind("<ButtonRelease-1>", lambda e: toggle(choices.identify_row(e.y)))
+        choices.bind("<space>", lambda e: toggle(choices.focus()))
         text(
             parent,
             "命中家宽规则时，预览智能 VLESS 就使用家宽 VLESS，预览智能 HY2 就使用家宽 HY2。切换预览不会切换真实节点。",
@@ -413,8 +446,9 @@ class App:
 
         def create():
             draft = deepcopy(self.p)
-            for m in self.suggested:
-                policy.put_mode(draft, m["name"], m["selected"])
+            for i in sorted(selected):
+                m = self.suggested[i]
+                policy.put_mode(draft, m["name"], m["selected"], rule_set=self.draft.sid)
             self.commit(draft, "组合已保存到草稿。")
             if dialog:
                 dialog.destroy()
@@ -425,11 +459,20 @@ class App:
         caption = f"创建{n}个智能节点"
         if dialog:
             dialog.present(caption, create)
+            action = dialog.accept
         else:
             bottom = line(parent)
-            button(bottom, caption, create, "Primary", "next")
+            action = button(bottom, caption, create, "Primary", "next")
             button(bottom, "自定义组合", lambda: self.mode("new"), "Link", "custom")
             text(parent, "先在本机生成，不会改动 v2rayN。生成后可以只导入一个，其余按需导入。", "Muted")
+
+        draw()
+
+    def open_rules(self):
+        mid = self.mode_id()
+        if mid:
+            self.book.choose(self.p["modes"][mid]["rule_set"], mid)
+        self.tabs.select(2)
 
     def dashboard(self):
         self.head = tk.StringVar()
@@ -437,13 +480,14 @@ class App:
         self.progress = tk.StringVar()
         self.instructions = tk.StringVar()
         self.foot = tk.StringVar()
+        self.pair = tk.StringVar()
         top = line(self.home)
         text(top, self.head, "Heading", "left", fill="x")
         self.primary = button(top, "保存并更新", self.primary_action, "Primary", "primary", True)
         self.check = button(top, "检查加载", self.diagnose_here, key="check", right=True)
         text(self.home, self.message, "Body", wraplength=865)
         bar = line(self.home)
-        self.rule_btn = button(bar, "编辑分流规则", lambda: self.tabs.select(2), key="rules")
+        self.rule_btn = button(bar, "编辑分流规则", self.open_rules, key="rules")
         self.edit_mode = button(bar, "编辑组合", lambda: self.mode("edit"), key="edit")
         button(bar, "新建组合", lambda: self.mode("new"), key="new")
         self.duplicate = button(bar, "复制", lambda: self.mode("copy"), key="duplicate")
@@ -452,7 +496,8 @@ class App:
         text(self.home, self.progress, "Muted")
         bottom = ttk.Frame(self.home, style="Bar.TFrame", padding=(13, 10))
         bottom.pack(side="bottom", fill="x", pady=(6, 2))
-        text(bottom, self.instructions, "Bar", wraplength=825)
+        text(bottom, self.pair, "Strong", wraplength=925)
+        text(bottom, self.instructions, "Bar", wraplength=900)
         self.quick = line(self.home, side="bottom", space=3)
         self.quick_path = button(self.quick, "复制导入路径", self.show_file, key="copy_path")
         self.quick_bind = button(self.quick, "绑定已导入的智能节点", self.enroll, key="bind")
@@ -461,12 +506,14 @@ class App:
         self.modes = grid(
             self.home,
             [
-                ("智能节点", 137),
-                ("莱卡云出口", 196),
-                ("家宽出口", 196),
-                ("导入状态", 120),
-                ("加载核对", 108),
-                ("出口检测", 102),
+                ("智能组合", 180),
+                ("规则集", 129),
+                ("两侧协议", 130),
+                ("草稿", 69),
+                ("已生成", 68),
+                ("副本写入", 98),
+                ("当前加载", 94),
+                ("联网验证", 95),
             ],
             key="modes",
             height=5,
@@ -488,18 +535,26 @@ class App:
         rows = []
         for mid, m in editor.display_modes(p):
             state = self.scanned.get(mid, {}).get("status")
-            status = "草稿" if self.draft.dirty else STATES.get(state, "识别中")
+            status = STATES.get(state, "识别中" if mid in self.draft.saved["modes"] else "未导入")
             loaded = self.loaded.get(mid, "未核对")
+            prior = self.draft.saved["modes"].get(mid) if self.draft.base else None
+            rev = "v" + str(self.draft.saved["rule_sets"][prior["rule_set"]]["revision"]) if prior else "—"
+            if prior and prior["rule_set"] != m["rule_set"]:
+                rev = "原 " + rev
             rows.append(
                 (
                     mid,
                     (
                         m["name"],
-                        editor.label(p, m, "LC"),
-                        editor.label(p, m, "HOME"),
-                        status,
+                        self.draft.labels()[m["rule_set"]],
+                        " / ".join(
+                            dict.fromkeys(KINDS[p["nodes"][m["selected"][g]]["kind"]] for g in policy.EXITS)
+                        ),
+                        "有变更" if self.draft.mode_dirty(mid) else "—",
+                        rev,
+                        "已写入" if status == "已绑定" else status,
                         loaded,
-                        self.tests.get(mid, "待验证"),
+                        self.tests.get(mid, "需重验" if mid in self.recheck else "待验证"),
                     ),
                     "warn" if state == "drift" else "good" if loaded == "已匹配" else "",
                 )
@@ -516,24 +571,34 @@ class App:
         dirty = self.draft.dirty
         saved = bool(self.draft.base and not dirty)
         status = self.scanned.get(mid, {}).get("status")
-        found = sum(v["status"] == "found" for v in self.scanned.values())
+        found = len(self.bindable())
         bound = sum(v["status"] in ("bound", "outdated") for v in self.scanned.values())
         update = any(v["status"] == "outdated" for v in self.scanned.values())
         changed = any(v["status"] == "drift" for v in self.scanned.values())
         enable(self.edit_mode, mid)
         enable(self.duplicate, mid)
         enable(self.delete_mode, mid)
-        enable(self.more, editor.templates(p))
-        enable(self.check, saved)
+        enable(self.more, self.suggestions())
+        enable(self.check, self.draft.base)
         self.head.set("智能节点 · 草稿已保存" if dirty else f"智能节点　{len(p['modes'])} 个")
-        self.message.set("规则决定出口，组合决定节点和协议。v2rayN 原规则只读，修改仅用于智能节点。")
+        self.message.set(
+            "首次分别导入并绑定。日常切换只需在 v2rayN 将目标 Custom 设为活动，工作台可以关闭。"
+        )
+        sid = p["modes"][mid]["rule_set"] if mid else self.draft.sid
+        book = self.draft.project["rule_sets"][sid]
         self.progress.set(
-            f"已识别导入 {bound + found} / {len(p['modes'])}　 ·　 已绑定 {bound}　 ·　 "
-            f"已启用规则 {sum(bool(r['enabled']) for r in p['rules'])}　 ·　 默认{EXITS[p['default']]}"
+            f"已绑定 {bound} / {len(p['modes'])}　 ·　 {self.draft.labels()[sid]}　 ·　 "
+            f"启用 {sum(bool(r['enabled']) for r in book['rules'])} 条　 ·　 默认{EXITS[book['default']]}　 ·　 加载仅核对已生成版本"
         )
         self.action = "save"
         caption = "保存并更新" if self.draft.base else "保存并生成"
         msg = "确认组合和分流规则后保存。先核对变更范围，再一次更新已绑定的智能节点。未绑定的文件只在本机生成。"
+        if dirty:
+            msg = (
+                "当前编辑「"
+                + self.draft.labels()[self.draft.sid]
+                + "」。保存时可核对发布范围和待补写的旧副本，其他草稿继续保留。"
+            )
         if saved and not self.scanned:
             self.action, caption = "scan", "识别已导入节点"
             msg = "请等待检查或点「识别已导入节点」。每个智能节点只需首次手动导入一次。"
@@ -562,14 +627,19 @@ class App:
         self.primary.configure(text=caption)
         enable(self.primary, mid or self.action in ("settings", "scan", "bind", "save"))
         for w, visible in (
-            (self.quick_path, saved and status == "new" and self.action != "copy"),
-            (self.quick_bind, saved and found and self.action != "bind"),
-            (self.quick_refresh, saved and self.action != "scan"),
+            (self.quick_path, self.draft.generated(mid) and status == "new" and self.action != "copy"),
+            (self.quick_bind, found and self.action != "bind"),
+            (self.quick_refresh, self.draft.base and self.action != "scan"),
         ):
             if visible:
                 w.pack(side="left", padx=(0, 6))
             else:
                 w.pack_forget()
+        self.pair.set(
+            "　　 ".join(EXITS[g] + "　" + editor.label(p, p["modes"][mid], g) for g in policy.EXITS)
+            if mid
+            else ""
+        )
         self.instructions.set(msg if mid else "请选中一个智能节点以查看对应文件和下一步。")
         self.foot.set(
             ("上次生成　" + self.draft.info["utc"][:19].replace("T", " ") + " UTC")
@@ -613,9 +683,22 @@ class App:
             wraplength=580,
         )
         name = tk.StringVar(value=old.get("name", "") + (" 副本" if action == "copy" else ""))
+        labels = self.draft.labels()
+        sets = {label: sid for sid, label in labels.items()}
+        ref = tk.StringVar(value=labels[old.get("rule_set", self.draft.sid)])
+        bar = line(win.body)
+        text(bar, "引用规则集", "Text", "left", width=13)
+        combo(bar, ref, sets, 46, "rule_set")
         bar = line(win.body)
         text(bar, "组合名称", "Text", "left", width=13)
         entry(bar, name, 40, "name", True)
+        if action == "new":
+            text(
+                win.body,
+                "名称可留空，自动使用规则集名称与协议。共享规则集的组合会共同收到更新。",
+                "Muted",
+                wraplength=580,
+            )
         sel = {}
         for g in policy.EXITS:
             nid = old.get("selected", {}).get(g)
@@ -633,18 +716,21 @@ class App:
 
         def finish():
             draft = deepcopy(self.p)
+            sid = sets[ref.get()]
+            nodes_chosen = {g: opts[g].get(v.get()) for g, v in sel.items()}
+            title = name.get().strip()
+            if not title and action == "new":
+                require(all(nodes_chosen.values()), "请为两个出口分别选择基础节点")
+                kinds = list(dict.fromkeys(draft["nodes"][nid]["kind"] for nid in nodes_chosen.values()))
+                title = "智能｜" + self.draft.project["rule_sets"][sid]["name"] + "｜" + " + ".join(kinds)
             focus = policy.put_mode(
-                draft,
-                name.get(),
-                {g: opts[g].get(v.get()) for g, v in sel.items()},
-                mid if action == "edit" else None,
+                draft, title, nodes_chosen, mid if action == "edit" else None, rule_set=sid
             )
             self.commit(draft, "已保存组合草稿。请保存并更新后手动重载。")
             win.destroy()
             self.guide()
             self.paint_home(focus)
-            self.book.mid = focus
-            self.book.refresh()
+            self.book.choose(sid, focus)
 
         win.present("确认组合", finish)
 
@@ -843,7 +929,7 @@ class App:
         )
 
     def rescan(self):
-        if not self.draft.base or self.draft.dirty:
+        if not self.draft.base:
             self.notice("当前是草稿，请先生成本地版本。")
             return
         self.scanned = publish.scan(self.folder)
@@ -889,7 +975,7 @@ class App:
     def show_file(self):
         mid = self.mode_id()
         self.draft._check()
-        require(mid and not self.draft.dirty, "先保存并生成，避免误用旧文件")
+        require(self.draft.generated(mid), "请先保存并生成这个组合，避免误用旧文件")
         self.rescan()
         require(self.scanned[mid]["status"] == "new", "已找到导入或绑定记录，请核对后继续，避免重复添加")
         path = publish.current(self.folder)[0] / "import" / (mid + ".json")
@@ -898,10 +984,14 @@ class App:
             "已复制路径。请在 v2rayN 点「添加自定义配置 → 浏览」，在文件名框按 Ctrl+V。文件含连接资料，勿外传。"
         )
 
+    def bindable(self):
+        return [k for k, v in self.scanned.items() if v["status"] == "found" and self.draft.generated(k)]
+
     def enroll(self):
+        self.draft._check()
         self.rescan()
-        ids = [k for k, v in self.scanned.items() if v["status"] == "found"]
-        require(ids and not self.draft.dirty, "未找到匹配的自定义配置，请先完成首次手动导入")
+        ids = self.bindable()
+        require(ids, "未找到匹配的自定义配置，请先保存目标组合并完成首次手动导入")
         win = Dialog(self.root, "绑定已导入的智能节点", "bind", 815, 490)
         text(
             win.body,
@@ -909,7 +999,11 @@ class App:
             "Body",
             wraplength=760,
         )
-        text(win.body, "已选中唯一匹配的文件，可用 Ctrl 调整。多个相同文件请只选正确的一个。", "Muted")
+        text(
+            win.body,
+            "仅预选无歧义的独立副本。内容相同或候选不唯一时，请核对组合与文件尾号，用 Ctrl 逐个选择。",
+            "Muted",
+        )
         choices = grid(
             win.body,
             [("本工具组合", 182), ("v2rayN 自定义节点", 236), ("导入文件尾号", 144), ("匹配结果", 130)],
@@ -921,14 +1015,14 @@ class App:
         items = []
         counts = {}
         for k in ids:
-            for x in self.scanned[k]["matches"]:
+            for x in self.scanned[k]["available"]:
                 counts[x["IndexId"]] = counts.get(x["IndexId"], 0) + 1
         pick = []
         for k in ids:
-            for item in self.scanned[k]["matches"]:
+            for item in self.scanned[k]["available"]:
                 i = str(len(lookup))
                 lookup[i] = (k, item["IndexId"])
-                single = len(self.scanned[k]["matches"]) == 1 and counts[item["IndexId"]] == 1
+                single = not self.scanned[k]["ambiguous"] and counts[item["IndexId"]] == 1
                 items.append(
                     (
                         i,
@@ -946,6 +1040,7 @@ class App:
         sync(choices, items, pick)
 
         def bind():
+            self.draft._check()
             selected = choices.selection()
             mapping = dict(lookup[k] for k in selected)
             require(
@@ -966,99 +1061,24 @@ class App:
     def generate(self):
         require(self.needed() == 5, "请在首页选择原节点，导入规则并创建至少一个组合")
         self.draft._check()
-        p = deepcopy(self.p)
-        if not self.draft.base:
-            self.later("首次生成智能节点", lambda: publish.save(p, self.folder), self.published)
-            return
-        self.later("检查规则、节点和绑定文件", lambda: publish.plan(p, self.folder), self.review)
+        workbench_ui.scope(self)
+
+    def preview_scope(self, selection, shared):
+        def show(plan):
+            if not self.draft.base and len(self.draft.project["rule_sets"]) == 1:
+                self.write_plan(plan, [])
+            else:
+                self.review(plan)
+
+        self.later("核对规则集、节点和绑定文件", lambda: self.draft.plan(selection, shared), show)
 
     def review(self, plan):
-        win = Dialog(self.root, "保存并更新智能节点", "publish", 895, 575)
-        text(
-            win.body,
-            "v2rayN 原规则和普通节点保持只读。本工具规则仅用于智能节点，未绑定时只生成本地文件。",
-            "Body",
-            wraplength=820,
+        workbench_ui.Review(self, plan)
+
+    def write_plan(self, plan, mids):
+        self.later(
+            "备份并保存更新", lambda: self.draft.publish(plan, mids, True, refresh=False), self.published
         )
-        diff = plan["rules"]
-        bound = publish.managed(self.folder)
-        text(
-            win.body,
-            f"规则 {diff['before']} → {diff['after']} 条　 ·　 默认{EXITS[self.p['default']]}　 ·　 移除组合 {len(plan['removed'])} 个",
-            "Muted",
-        )
-        risk = "、".join(EXITS[k] for k in diff["removed_protection"])
-        if risk:
-            text(win.body, "原有保护类别已全部停用或移除　" + risk + "。请核实防漏策略。", "Warning")
-        issues = editor.warnings(self.p)
-        if issues:
-            text(win.body, f"有 {len(issues)} 条规则需留意，可返回分流规则页查看。", "Warning")
-        text(
-            win.body,
-            "默认更新全部可用的绑定。点一行可取消或恢复勾选。更新前自动备份，成功后请在 v2rayN 点「重启服务」。",
-            "Muted",
-            wraplength=810,
-        )
-        selected = set(plan["eligible"])
-        table = grid(
-            win.body,
-            [
-                ("更新", 65),
-                ("智能节点", 160),
-                ("本工具文件", 130),
-                ("v2rayN 智能节点", 215),
-                ("绑定文件尾号", 145),
-            ],
-            "changes",
-        )
-
-        def render():
-            rows = []
-            for mid, m in editor.display_modes(self.p):
-                allowed = mid in plan["eligible"]
-                label = (
-                    "更新已绑定文件"
-                    if mid in selected
-                    else ("仅生成本地文件" if allowed or mid not in bound else "已一致，无需写入")
-                )
-                rows.append(
-                    (
-                        mid,
-                        (
-                            "✓" if mid in selected else "□" if allowed else "—",
-                            m["name"],
-                            "有变更" if mid in plan["changed"] else "配置不变",
-                            label,
-                            bound[mid]["file"][-13:] if mid in bound else "未绑定",
-                        ),
-                        "good" if mid in selected else "",
-                    )
-                )
-            sync(table, rows)
-            win.accept.configure(
-                text=f"确认更新 {len(selected)} 个智能节点" if selected else "确认保存本地版本"
-            )
-
-        def toggle(mid):
-            if mid in plan["eligible"]:
-                selected.symmetric_difference_update([mid])
-                render()
-
-        table.bind("<ButtonRelease-1>", lambda e: toggle(table.identify_row(e.y)))
-        table.bind("<space>", lambda e: toggle(table.focus()))
-
-        def approve():
-            self.draft._check()
-            p = deepcopy(self.p)
-            win.destroy()
-            self.later(
-                "备份并保存更新",
-                lambda: publish.update(p, self.folder, plan, list(selected), True),
-                self.published,
-            )
-
-        win.present("确认保存", approve)
-        render()
 
     def published(self, result):
         focus = self.mode_id()
@@ -1070,11 +1090,13 @@ class App:
         )
 
     def finished_publication(self, result, focus, cleanup):
+        checked = "已匹配" in self.loaded.values()
+        self.recheck.update(self.tests)
         self.tests, self.report, self.loaded, self.scanned = {}, {}, {}, {}
         verification_ui.clear(self, "已保存。请为当前组合和版本建立对照。")
         count = len(result.get("updated", []))
         self.tracked = (
-            f"已更新 {count} 个已绑定的智能节点。请在 v2rayN 手动点一次「重启服务」，再回这里「检查加载」。原普通节点不变。"
+            f"已更新 {count} 个已绑定的智能节点。若包含活动项，请在 v2rayN 手动「重启服务」，再「检查加载」。"
             if count
             else None
         )
@@ -1082,7 +1104,14 @@ class App:
         self.guide()
         self.rescan()
         self.paint_home(focus)
-        msg = self.tracked or "已生成本地文件。可先选一个智能节点导入，其余按需使用。"
+        if count:
+            msg = self.tracked
+        elif result.get("published"):
+            msg = "已保存本地版本。未勾选的副本保持原样，首次导入可在首页复制路径。"
+        else:
+            msg = "本次范围内生成内容无变化，未新增版本或写入副本。"
+        if self.draft.dirty:
+            msg += " 其他未发布的草稿仍保留。"
         if cleanup and (cleanup.get("freed") or cleanup.get("warning")):
             detail = archive_ui.result_text(cleanup)
             self.archive.status.set(detail)
@@ -1091,6 +1120,8 @@ class App:
                 self.tracked = msg
                 self.paint_home(focus)
         self.notice(msg)
+        if checked:
+            self.diagnose(False)
 
     def help_page(self):
         path = Path(__file__).resolve().with_name("guide.html")
@@ -1168,11 +1199,11 @@ class App:
         enable(self.release, item)
         enable(self.restore_btn, item and item.get("backup") and clean)
         enable(self.which, self.mode_choices)
-        enable(self.rollback_btn, publish.state(self.folder)["previous"] and not self.draft.dirty)
+        enable(self.rollback_btn, publish.state(self.folder)["previous"] and clean and not self.draft.warning)
         enable(self.revert, self.draft.dirty or self.draft.warning)
         enable(self.recover, (self.folder / "pending.json").exists())
         enable(self.recover_draft, self.draft.warning)
-        enable(self.advanced_test, clean)
+        enable(self.advanced_test, self.draft.generated(self.mode_choices.get(self.pick.get())))
         if self.draft.warning:
             self.log_text(self.draft.warning)
         elif not self.report and not self.validation:
@@ -1198,7 +1229,7 @@ class App:
         verification_ui.clear(self, "本地版本或绑定状态已变化，请重新建立对照。")
         self.refresh()
         self.guide()
-        if self.draft.base and not self.draft.dirty:
+        if self.draft.base:
             self.rescan()
         self.notice(msg)
 
@@ -1206,7 +1237,7 @@ class App:
         confirm(
             self.root,
             "放弃尚未生成的编辑",
-            "退回上次本地生成版。首次生成前会清空本工具的初始化草稿，原节点和原规则不变。",
+            "将放弃所有规则集、组合与共享节点的未发布编辑。只撤销当前套的一步，请取消并在分流规则页点「撤销」。",
             "确认放弃",
             lambda: self.reload("已放弃本地草稿。", True),
             True,
@@ -1243,8 +1274,8 @@ class App:
         def go():
             self.later(
                 "验证上次生成版",
-                lambda: publish.rollback(self.folder),
-                lambda _: self.reload("已回退本地版本。绑定文件未修改，需另行保存并更新。", True),
+                lambda: publish.rollback(self.folder, workspace=self.draft),
+                lambda _: self.reload("已回退本地版本。未改副本，新版独有的绑定随原版本保留。"),
             )
 
         confirm(
@@ -1285,8 +1316,7 @@ class App:
             self.scanned = {}
             self.loaded = {}
             self.settings_state()
-            if not self.draft.dirty:
-                self.rescan()
+            self.rescan()
             self.notice("已解除绑定，保留 v2rayN 已导入文件和普通节点。")
 
         confirm(
@@ -1346,7 +1376,8 @@ class App:
         self.diagnose(False)
 
     def diagnose(self, show=True):
-        loc = self.p.get("location")
+        source = self.draft.saved if self.draft.base else self.draft.project
+        loc = source.get("location")
 
         def done(observation):
             report, runtime = observation
@@ -1355,27 +1386,27 @@ class App:
             if not report["modes"] and self.validation:
                 verification_ui.invalidate(self, "未能确认当前加载，请重新核对出口。")
             if self.draft.dirty:
-                report["modes"] = []
-                report["draft"] = "当前草稿尚未生成，不参与加载检查"
+                report["draft"] = "仅核对上次生成版，未发布的编辑不参与加载检查"
             if self.error:
                 report["lastError"] = self.error
             self.report = report
             self.loaded = {
                 k: "已匹配" if row["loaded"] else "未匹配"
-                for k, row in zip(sorted(self.p["modes"]), report["modes"])
+                for k, row in zip(sorted(source["modes"]), report["modes"])
             }
-            if not self.draft.dirty and self.draft.base:
+            if self.draft.base:
                 self.rescan()
             info = []
-            for k, row in zip(sorted(self.p["modes"]), report["modes"]):
+            for k, row in zip(sorted(source["modes"]), report["modes"]):
                 if self.validation.get("mid") == k:
                     verification_ui.observe_activity(
                         self, row.get("code", "unknown"), runtime, report["checkedUTC"]
                     )
-                label = self.p["modes"][k]["name"]
+                label = source["modes"][k]["name"]
                 code = verification_ui.REASONS.get(row.get("code"), self.loaded[k])
+                egress = self.tests.get(k, "需重验" if k in self.recheck else "待验证")
                 info.append(
-                    f"组合 {row['number']} · {label}　{code}　·　绑定 {row['managed']}　·　出口 {self.tests.get(k, '待验证')}"
+                    f"组合 {row['number']} · {label}　{code}　·　绑定 {row['managed']}　·　出口 {egress}"
                 )
             if self.validation:
                 info.insert(0, self.validation["summary"])
@@ -1383,7 +1414,7 @@ class App:
             self.log_text("\n".join(info))
             if show:
                 self.tabs.select(3)
-            found = [self.p["modes"][k]["name"] for k, v in self.loaded.items() if v == "已匹配"]
+            found = [source["modes"][k]["name"] for k, v in self.loaded.items() if v == "已匹配"]
             self.tracked = (
                 "加载核对匹配「"
                 + "、".join(found)
