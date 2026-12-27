@@ -15,7 +15,7 @@ test_modes.py test_editor.py verify_windows.py example-rules.json""".split()
 SHOTS = """01-groups 02-import 03-presets 04-import-guide 05-bind 06-rules
 07-filter 08-confirm 09-publish 10-reload 11-clipboard
 12-history 13-ordinary 14-other 15-compared 16-result 17-expired
-18-rule-diagnosis 19-rule-repair""".split()
+18-rule-diagnosis 19-rule-repair 20-cleanup-stop 21-cleanup-retry""".split()
 MEMBERS = sorted(FILES + ["images/" + s + ".png" for s in SHOTS])
 
 

@@ -170,6 +170,8 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <li>确认提示包含上次未完成的清理。重新核对保留数量和本次还要删除的完整版本及备份。只剩空目录或清理记录时，可释放空间可能为 0 B。</li>
 <li>点<b>仅清理本次</b>并确认。已移到待清理区的版本会继续清理。还没移走的完整版本按新预览处理。已经开启自动清理时，下一次成功发布变更并处理完草稿后也会重试。</li>
 </ol>
+<figure><img src="images/20-cleanup-stop.png" alt="测试用的项目文件被占用，Windows 暂停删除"><figcaption>文件被占用时，先解除占用。已经发布的配置继续有效。</figcaption></figure>
+<figure><img src="images/21-cleanup-retry.png" alt="重新预览时列出待续清理和本次可移除的版本"><figcaption>上次已移走的版本单独处理，请核对本次还会移除多少个完整版本。图中数量仅为测试示例。</figcaption></figure>
 <p>若提示「待清理区或清理记录不匹配」，请保留 <code>cleanup</code> 和 <code>cleanup.json</code>，不要手动补写记录。链接、未知文件或引用不明确时，工具会暂停清理。</p>
 <h3 id="partial-history">残缺版本</h3>
 <p>旧版清理中断、文件缺失或外部修改都可能导致此提示。版本编号只能定位问题，不能证明可以删除。旧版留下的残缺目录不会被自动接管。</p>
