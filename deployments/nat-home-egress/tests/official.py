@@ -208,6 +208,23 @@ def run(root, port, observe):
                 app.wait(8)
 
 
+def verify_outbound(official, actual):
+    assert official["protocol"] == actual["protocol"]
+    for key, value in actual["settings"].items():
+        assert official["settings"].get(key) == value, ("settings", key)
+    for key, value in actual["mux"].items():
+        assert official["mux"].get(key) == value, ("mux", key)
+    for key, value in actual["streamSettings"].items():
+        source = official["streamSettings"].get(key)
+        if key == "network" and value == "raw":
+            assert source in ("raw", "tcp")
+        elif isinstance(value, dict):
+            for prop, setting in value.items():
+                assert source.get(prop) == setting, (key, prop)
+        else:
+            assert source == value, key
+
+
 def matrix():
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.name == "nt"
     original = Path(os.environ["P3_CORE"]).resolve().parents[2]
@@ -283,20 +300,7 @@ def matrix():
                     official = live["outbounds"][0]
                     donor = next(n for n in p["nodes"].values() if n["source"] == index)
                     actual = donor["outbound"]
-                    assert official["protocol"] == actual["protocol"]
-                    for key, value in actual["settings"].items():
-                        assert official["settings"].get(key) == value, ("settings", key)
-                    for key, value in actual["mux"].items():
-                        assert official["mux"].get(key) == value, ("mux", key)
-                    for key, value in actual["streamSettings"].items():
-                        source = official["streamSettings"].get(key)
-                        if key == "network" and value == "raw":
-                            assert source in ("raw", "tcp")
-                        elif isinstance(value, dict):
-                            for prop, setting in value.items():
-                                assert source.get(prop) == setting, (key, prop)
-                        else:
-                            assert source == value, key
+                    verify_outbound(official, actual)
                     print("confirmed adapter protocol, transport, trust, mask and MUX fields", flush=True)
                     assert any(
                         r.get("domain") == ["full:other.example"] for r in live["routing"]["rules"]

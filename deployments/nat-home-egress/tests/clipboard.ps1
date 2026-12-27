@@ -77,7 +77,7 @@ Start-Sleep -Milliseconds 750
 Write-Host 'probe located the official profiles grid'
 foreach ($i in 1,3,5) {
     foreach ($kind in 'standard','internal') {
-        $row=Find-Row $grid "Fixture$i "
+        $row=Find-Row $grid "A$i "
         if (!$row) { throw 'Synthetic row not found' }
         $pattern = $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
         $pattern.Select()

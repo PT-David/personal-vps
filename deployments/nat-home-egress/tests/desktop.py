@@ -23,7 +23,7 @@ def demo_rules():
         ("限制 UDP", "block", dict(network="udp", port="22340")),
         ("内部网络", "direct", dict(ip=["192.0.2.0/24"], port="53")),
         ("常用网站", "proxy", dict(domain=["full:docs.example"])),
-        ("常用网站", "Fixture2 家宽", dict(domain=["domain:media.example"])),
+        ("常用网站", "A2 家宽", dict(domain=["domain:media.example"])),
         (
             "限定应用",
             "proxy",
@@ -57,9 +57,12 @@ def prepare_synthetic(root):
     files = [first]
     with closing(sqlite3.connect(root / "guiConfigs/guiNDB.db")) as db:
         for i in range(1, 7):
-            note = "莱卡云 +%23 #测试" if i % 2 else "家宽"
-            db.execute("UPDATE ProfileItem SET Remarks=? WHERE IndexId=?", (f"Fixture{i} {note}", str(i)))
+            note = "莱卡云+%23#" if i % 2 else "家宽"
+            db.execute("UPDATE ProfileItem SET Remarks=? WHERE IndexId=?", (f"A{i} {note}", str(i)))
         db.execute("UPDATE ProfileItem SET Password=Password||? WHERE ConfigType=7", ("+/&:%3A?#@=",))
+        from http.client import HTTPS_PORT
+
+        db.execute("UPDATE ProfileItem SET Port=? WHERE IndexId='3'", (HTTPS_PORT,))
         if os.name == "nt":
             # Remove the matrix placeholder BEFORE first start. The UI alone adds the three custom profiles.
             db.execute("DELETE FROM ProfileItem WHERE IndexId='7'")
@@ -403,7 +406,7 @@ class Driver:
                 assert line[6] == "v2rayN"
         assert before == app.p and not app.draft.dirty
         self.row(tree, ids[3])
-        assert "Fixture2 家宽" in app.book.detail.get()
+        assert "A2 家宽" in app.book.detail.get()
         self.snap("06-rules")
         self.click("match")
         self.fill("domain", "media.example")

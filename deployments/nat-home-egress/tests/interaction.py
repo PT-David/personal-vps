@@ -66,7 +66,7 @@ def copy_links(tmp, app_id):
             ]
             u = urlsplit(standard)
             assert u.scheme in ("vless", "hy2", "hysteria2")
-            assert unquote(u.fragment).startswith(f"Fixture{i} ")
+            assert unquote(u.fragment).startswith(f"A{i} ")
             v = urlsplit(inner)
             assert v.scheme == "v2rayn"
             encoded = v.path[1:]
@@ -129,9 +129,39 @@ def main():
     sys.path.insert(0, str(tmp / "中文 双出口 P3D"))
     root, port, files = prepare(tmp)
 
+    # Prepare exact duplicate sample identities before first use, in separate portable roots.
+    # Only a native launch can tell us the actual Xray outbound for each special-character profile.
+    from http.client import HTTPS_PORT
+
+    import nodes
+    import sources
+
+    native = {}
+    for index in (3, 5):
+        with tempfile.TemporaryDirectory(dir=tmp) as space:
+            sample = Path(space) / "原生 样例"
+            shutil.copytree(root, sample)
+            settings = sources.app_settings(sample)
+            settings["IndexId"] = str(index)
+            settings["Inbound"][0]["LocalPort"] = other = official.free()
+            official.write(sample / "guiConfigs/guiNConfig.json", settings)
+            native[index] = official.run(sample, other, lambda live, pid: None)["outbounds"][0]
+
     def run(live, pid):
+        native[1] = live["outbounds"][0]
         links = copy_links(tmp, pid)
         assert len(links) == 3
+        for index, pair in links.items():
+            for value in pair:
+                official.verify_outbound(
+                    native[index], nodes.from_text(value, sources.app_settings(root), root)
+                )
+            print("confirmed real clipboard and matching native Xray fields", index, flush=True)
+        parsed = urlsplit(links[3][0])
+        assert parsed.port in (None, HTTPS_PORT)
+        missing = parsed._replace(netloc=parsed.netloc.removesuffix(":" + str(HTTPS_PORT))).geturl()
+        official.verify_outbound(native[3], nodes.from_text(missing, sources.app_settings(root), root))
+        print("confirmed fixed HY2 default port in URI without explicit port", flush=True)
         desktop.drive(root, files, links, tmp / "evidence", lambda src, label: import_file(pid, src, label))
 
     official.run(root, port, run)

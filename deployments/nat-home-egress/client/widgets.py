@@ -103,7 +103,7 @@ def theme(root):
     style.configure("TCheckbutton", background=PAPER)
     style.configure(
         "Treeview",
-        rowheight=31,
+        rowheight=28,
         background=PAPER,
         fieldbackground=PAPER,
         bordercolor=BORDER,
