@@ -334,7 +334,7 @@ def same_settings(before, after, step, native=False):
         extra = current.keys() - values.keys()
         changed = {key for key, value in values.items() if key not in current or current[key] != value}
         if extra or changed:
-            print("stage1 settings", step, group, "added", sorted(extra), "changed", sorted(changed), flush=True)
+            print("stage1 settings", step, group, "defaults added", len(extra), "changed", len(changed), flush=True)
         assert not changed and (native or not extra)
 
 
@@ -397,6 +397,7 @@ def run(root, files, pid):
         local = old_files(folder)
         client_files = [publish.bound_file(folder, mid).read_bytes() for mid in (av, bv, ah)]
         last = None
+        prior = bound
         for mid, key, label in ((av, "av", AV), (bv, "bv", BV), (av, "av", AV), (bv, "bv", BV)):
             activate(pid, label)
             evidence_run = observe(folder, mid)
@@ -407,7 +408,9 @@ def run(root, files, pid):
                 == publish.current(folder)[2]["files"][mid]
             )
             identity = evidence_run["pid"], evidence_run["stamp"]
-            same_settings(bound, protected(root), "native switch " + key, native=True)
+            current = protected(root)
+            same_settings(prior, current, "native switch " + key, native=last is None)
+            prior = current
             assert identity != last
             last = identity
             assert files == [] and old_files(folder) == local
@@ -424,7 +427,8 @@ def run(root, files, pid):
     same_settings(active, protected(root), "scoped publications")
     assert len(sources.custom_files(root)) == 3
     print(
-        "stage1 6 native rows, original routing, proxy/TUN/DNS settings unchanged; no external echo or example-site checks",
+        "stage1 6 native rows, routing and all seeded proxy/TUN/DNS fields unchanged, "
+        "workbench preserves full settings, no external echo or example-site checks",
         flush=True,
     )
 

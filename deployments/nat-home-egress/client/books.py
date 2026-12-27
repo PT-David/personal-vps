@@ -215,7 +215,21 @@ def delta(before, after, focus):
         for key in old.keys() | new.keys():
             if old.get(key) != new.get(key):
                 edits.append([field, key, old.get(key), digest(new.get(key))])
-    return dict(focus=focus, edits=edits)
+    owners, shared = differences(before, after)
+    return dict(focus=focus, edits=edits, owners=sorted(owners), shared=shared)
+
+
+def undo_points(frames):
+    """Keep the last independent policy and shared edit, in original undo order."""
+    kept, covered = [], set()
+    for frame in reversed(frames):
+        areas = set(frame["owners"])
+        if frame["shared"]:
+            areas.add("shared")
+        if areas - covered:
+            kept.append(frame)
+            covered.update(areas)
+    return list(reversed(kept))
 
 
 def reverse(project, frame):

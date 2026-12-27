@@ -77,7 +77,8 @@ class Draft:
         else:
             sid = doc["focus"]
             require(doc["schema"] == 4 and sid in project["rule_sets"], books.BAD)
-            stacks = {k: [frame] for k, frame in doc["undo"].items()}
+            stacks = doc["undo"]
+            require(isinstance(stacks, dict) and all(isinstance(v, list) for v in stacks.values()), books.BAD)
         return project, sid, stacks
 
     def _encode(self, project, sid, stacks, base):
@@ -87,7 +88,7 @@ class Draft:
             project=project,
             utc=publish.now(),
             focus=sid,
-            undo={k: v[-1] for k, v in stacks.items() if v and k in project["rule_sets"]},
+            undo={k: books.undo_points(v) for k, v in stacks.items() if v and k in project["rule_sets"]},
         )
 
     @property
@@ -111,6 +112,9 @@ class Draft:
                 for nid in current["selected"].values()
             )
         )
+
+    def generated(self, mid):
+        return bool(self.base and not self.warning and mid in self.saved["modes"] and not self.mode_dirty(mid))
 
     def _check(self):
         publish.available(self.folder)
@@ -149,12 +153,17 @@ class Draft:
     def _edit(self, project, sid):
         if project == self.project:
             return
-        undo = books.delta(self.project, project, self.sid)
+        focus = sid if sid in self.project["rule_sets"] and self.sid in project["rule_sets"] else self.sid
+        undo = books.delta(self.project, project, focus)
         stacks = {**self.stacks, sid: [*self.stacks.get(sid, [])[-14:], undo]}
         self._write(project, sid, stacks)
 
     def change(self, project):
-        self._edit(books.from_view(self.project, self.sid, project), self.sid)
+        updated = books.from_view(self.project, self.sid, project)
+        owners, _ = books.differences(self.project, updated)
+        # A combination can be edited on the dashboard while the rules tab still displays another set.
+        owner = next(iter(owners)) if len(owners) == 1 else self.sid
+        self._edit(updated, owner)
 
     def undo(self):
         require(self.history, "当前规则集没有可撤销的编辑")
@@ -214,14 +223,15 @@ class Draft:
         next_doc = None
         if work != published:
             # Keep undo only for unpublished edits. A published node cannot be reverted by undoing a rule.
-            stacks = {}
-            for sid, frames in self.stacks.items():
-                if sid in plan["selection"] or not frames:
-                    continue
-                frame = frames[-1]
-                if plan["shared"] and any(row[0] in books.COMMON for row in frame["edits"]):
-                    continue
-                stacks[sid] = [frame]
+            remaining, shared = books.differences(published, work)
+            stacks = {
+                sid: [
+                    frame
+                    for frame in frames
+                    if (not frame["shared"] or shared) and remaining.issuperset(frame["owners"])
+                ]
+                for sid, frames in self.stacks.items()
+            }
             next_doc = self._encode(work, self.sid, stacks, after["active"])
         return before, next_doc
 

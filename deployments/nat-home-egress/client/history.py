@@ -276,10 +276,13 @@ def _inventory(folder, keep):
                 and isinstance(draft["undo"], dict),
                 BROKEN,
             )
-            for frame in draft["undo"].values():
-                for field, key, value, expected in frame["edits"]:
-                    if field == "location" and value:
-                        _separate(folder, value)
+            for sid, frames in draft["undo"].items():
+                require(sid in draft["project"]["rule_sets"] and isinstance(frames, list), BROKEN)
+                for frame in frames:
+                    require(isinstance(frame["owners"], list) and type(frame["shared"]) is bool, BROKEN)
+                    for field, key, value, expected in frame["edits"]:
+                        if field == "location" and value:
+                            _separate(folder, value)
         elif draft["undo"] is not None:
             _document(folder, draft["undo"])
         if draft["base"] is not None:
@@ -556,9 +559,17 @@ def after_publish(folder, result):
         if not preferences(folder)["enabled"]:
             return None
         with _lock(folder) as folder:
-            require(not _exists(folder / "draft.json"), "草稿尚未处理，跳过自动清理")
+            active = result.get("version", result.get("base"))
+            require(publish.state(folder)["active"] == active, CHANGED)
             plan = _inventory(folder, None)
-            require(publish.state(folder)["active"] == result.get("version", result.get("base")), CHANGED)
+            if _exists(folder / "draft.json"):
+                doc = file_json(folder / "draft.json")
+                require(
+                    doc.get("schema") == 4
+                    and doc["base"] == active
+                    and digest(doc) == result.get("remaining_draft"),
+                    "草稿尚未处理，跳过自动清理",
+                )
             if plan[0]["enabled"]:
                 return _clear(folder, plan)
     except Exception as exc:

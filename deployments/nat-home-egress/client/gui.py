@@ -571,7 +571,7 @@ class App:
         dirty = self.draft.dirty
         saved = bool(self.draft.base and not dirty)
         status = self.scanned.get(mid, {}).get("status")
-        found = sum(v["status"] == "found" for v in self.scanned.values())
+        found = len(self.bindable())
         bound = sum(v["status"] in ("bound", "outdated") for v in self.scanned.values())
         update = any(v["status"] == "outdated" for v in self.scanned.values())
         changed = any(v["status"] == "drift" for v in self.scanned.values())
@@ -627,9 +627,9 @@ class App:
         self.primary.configure(text=caption)
         enable(self.primary, mid or self.action in ("settings", "scan", "bind", "save"))
         for w, visible in (
-            (self.quick_path, saved and status == "new" and self.action != "copy"),
-            (self.quick_bind, saved and found and self.action != "bind"),
-            (self.quick_refresh, saved and self.action != "scan"),
+            (self.quick_path, self.draft.generated(mid) and status == "new" and self.action != "copy"),
+            (self.quick_bind, found and self.action != "bind"),
+            (self.quick_refresh, self.draft.base and self.action != "scan"),
         ):
             if visible:
                 w.pack(side="left", padx=(0, 6))
@@ -975,7 +975,7 @@ class App:
     def show_file(self):
         mid = self.mode_id()
         self.draft._check()
-        require(mid and not self.draft.dirty, "先保存并生成，避免误用旧文件")
+        require(self.draft.generated(mid), "请先保存并生成这个组合，避免误用旧文件")
         self.rescan()
         require(self.scanned[mid]["status"] == "new", "已找到导入或绑定记录，请核对后继续，避免重复添加")
         path = publish.current(self.folder)[0] / "import" / (mid + ".json")
@@ -984,10 +984,14 @@ class App:
             "已复制路径。请在 v2rayN 点「添加自定义配置 → 浏览」，在文件名框按 Ctrl+V。文件含连接资料，勿外传。"
         )
 
+    def bindable(self):
+        return [k for k, v in self.scanned.items() if v["status"] == "found" and self.draft.generated(k)]
+
     def enroll(self):
+        self.draft._check()
         self.rescan()
-        ids = [k for k, v in self.scanned.items() if v["status"] == "found"]
-        require(ids and not self.draft.dirty, "未找到匹配的自定义配置，请先完成首次手动导入")
+        ids = self.bindable()
+        require(ids, "未找到匹配的自定义配置，请先保存目标组合并完成首次手动导入")
         win = Dialog(self.root, "绑定已导入的智能节点", "bind", 815, 490)
         text(
             win.body,
@@ -1036,6 +1040,7 @@ class App:
         sync(choices, items, pick)
 
         def bind():
+            self.draft._check()
             selected = choices.selection()
             mapping = dict(lookup[k] for k in selected)
             require(
@@ -1191,7 +1196,7 @@ class App:
         enable(self.revert, self.draft.dirty or self.draft.warning)
         enable(self.recover, (self.folder / "pending.json").exists())
         enable(self.recover_draft, self.draft.warning)
-        enable(self.advanced_test, clean)
+        enable(self.advanced_test, self.draft.generated(self.mode_choices.get(self.pick.get())))
         if self.draft.warning:
             self.log_text(self.draft.warning)
         elif not self.report and not self.validation:
@@ -1393,8 +1398,9 @@ class App:
                     )
                 label = source["modes"][k]["name"]
                 code = verification_ui.REASONS.get(row.get("code"), self.loaded[k])
+                egress = self.tests.get(k, "需重验" if k in self.recheck else "待验证")
                 info.append(
-                    f"组合 {row['number']} · {label}　{code}　·　绑定 {row['managed']}　·　出口 {self.tests.get(k, '待验证')}"
+                    f"组合 {row['number']} · {label}　{code}　·　绑定 {row['managed']}　·　出口 {egress}"
                 )
             if self.validation:
                 info.insert(0, self.validation["summary"])

@@ -106,7 +106,7 @@ def redacted(app):
         result["lastError"] = "上一步未完成，请在本机查看原因"
     result["network"] = "未执行"
     if data:
-        target = sorted(app.p["modes"]).index(data["mid"]) + 1
+        target = sorted(app.draft.saved["modes"]).index(data["mid"]) + 1
         code = data["code"]
         ref = app.reference
         valid = bool(
@@ -145,7 +145,8 @@ class Panel(Dialog):
     def __init__(self, app):
         self.app = app
         app.draft._check()
-        require(not app.draft.dirty and app.draft.base, "请先保存生成，再进行出口验证")
+        ready = [name for name, mid in app.mode_choices.items() if app.draft.generated(mid)]
+        require(app.pick.get() in ready, "请先保存生成所选组合，再进行出口验证")
         expire(app)
         super().__init__(app.root, "双出口验证", "network", 870, 580)
         self.timer = None
@@ -164,7 +165,7 @@ class Panel(Dialog):
         self.ips = {group: {tag: tk.StringVar() for tag in policy.EXITS} for group in self.values}
         row = line(self.body)
         text(row, "目标组合", "Strong", "left")
-        self.picker = combo(row, self.selection, list(app.mode_choices), 21, "target_mode", self.changed)
+        self.picker = combo(row, self.selection, ready, 21, "target_mode", self.changed)
         self.local_btn = button(row, "重新核对加载", lambda: self.run("inspect"), key="recheck")
         self.tun = tk.StringVar()
         text(row, self.tun, "Muted", "right")
@@ -384,7 +385,10 @@ class Panel(Dialog):
         if app.busy or not info or info["rules_ok"]:
             return
         app.draft._check()
-        require(info["version"] == app.draft.base and not app.draft.dirty, "配置已变化，请重新核对加载")
+        require(
+            info["version"] == app.draft.base and app.draft.generated(info["mid"]),
+            "配置已变化，请重新核对加载",
+        )
         sid = app.draft.saved["modes"][info["mid"]]["rule_set"]
         selected_view = books.view(app.draft.project, sid)
         checks = editor.probe_checks(selected_view, info["rule_positions"])

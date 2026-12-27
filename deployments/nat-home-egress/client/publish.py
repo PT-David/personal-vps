@@ -525,6 +525,8 @@ def update(p, folder, expected, mids, confirm=False, *, workspace=None):
                 migration.preserve(folder)
                 drafts = pair
         _commit(folder, after, updates, drafts)
+        if workspace is not None and pair[1] is not None:
+            diff["remaining_draft"] = digest(pair[1])
         return dict(diff, updated=list(updates))
 
 
