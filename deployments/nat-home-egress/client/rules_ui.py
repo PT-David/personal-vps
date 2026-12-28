@@ -5,7 +5,10 @@ import tkinter as tk
 from copy import deepcopy
 from tkinter import ttk
 
+import compare_ui
 import editor
+import impact_ui
+import matcher
 import policy
 import workbench_ui
 from common import Refused, decode, require
@@ -18,6 +21,7 @@ from widgets import (
     enable,
     entry,
     grid,
+    hint,
     line,
     sync,
     text,
@@ -103,7 +107,11 @@ class RuleBook:
         bar = line(panel, space=1)
         text(bar, "预览组合", "Text", "left")
         self.modes = combo(bar, self.mode, (), 15, "mode", self.set_mode)
-        button(bar, "试匹配", self.match, key="match")
+        hint(button(bar, "试匹配", self.match, key="match"), "输入域名或 IP，离线查看哪个条件会先命中。")
+        hint(
+            button(bar, "比较规则 / 组合", self.compare, key="compare"),
+            "并排核对两套规则或两个组合，比较同一目标的预计出口与线路。",
+        )
         text(bar, "搜索", "Text", "left")
         entry(bar, self.query, 13, "query", True)
         combo(bar, self.group, ("全部出口", *EXITS.values(), "需留意"), 11, "filter")
@@ -399,37 +407,47 @@ class RuleBook:
         self.app.undo()
         self.paint([k for k in getattr(self, "last", []) if k in self.position])
 
+    def _impact_button(self, win, before, propose):
+        """Read form controls on demand. Never expose the pending save to the preview."""
+
+        def preview():
+            after, key = propose()
+            impact_ui.show(self, parent=win, before=deepcopy(before), after=deepcopy(after), focus_id=key)
+
+        hint(
+            button(win.actions, "试匹配前后", preview, key="preview_impact"),
+            "离线比较本次修改前后同一目标的预计去向。关闭后可继续编辑，草稿保持原样。",
+        )
+
     def batch(self, action):
         visible = self.tree.get_children()
         ids = visible if action == "clear" else self.tree.selection()
         require(ids, "请先选择可见规则")
-        draft = deepcopy(self.app.p)
+        p = self.app.p
+        draft = deepcopy(p)
         target = LABELS.get(self.destination.get())
         self.destination.set("批量改出口")
         editor.batch(draft, ids, visible, "delete" if action == "clear" else action, target)
-        if draft == self.app.p:
+        if draft == p:
             self.app.notice("所选规则未发生变化。")
             return
         move = action in ("top", "bottom", "up", "down")
 
         def apply():
+            require(p == self.app.p, "规则已变化，请返回列表重新核对。")
             self.last = list(ids)
             self.app.commit(draft, "已保存本地草稿，原规则未修改。可点撤销。", rule_ids=ids)
             if move and self.tree.selection():
                 self.tree.see(self.tree.selection()[0])
 
-        effects = editor.impact(self.app.p, ids)
-        rows = [self.app.p["rules"][self.position[rid]] for rid in ids]
+        effects = editor.impact(p, ids)
+        rows = [p["rules"][self.position[rid]] for rid in ids]
         prior = {r["outboundTag"] for r in rows}
         full = any(map(editor.catchall, rows))
         protected = bool(prior & {"block", "direct"} or full)
-        if (
-            move
-            and not protected
-            and not any(r["enabled"] and r["outboundTag"] == "block" for r in draft["rules"])
-        ):
-            apply()
-            return
+        moving_past_block = move and any(
+            r["enabled"] and r["outboundTag"] == "block" for r in draft["rules"]
+        )
         verb = {
             "delete": "删除",
             "clear": "清空可见范围",
@@ -442,12 +460,12 @@ class RuleBook:
             "down": "下移",
         }[action]
         msg = (
-            f"仅对当前规则集的 {len(ids)} 条可见规则执行「{verb}」。隐藏的 {len(self.app.p['rule_ids']) - len(visible)} 条不参与。\n"
+            f"仅对当前规则集的 {len(ids)} 条可见规则执行「{verb}」。隐藏的 {len(p['rule_ids']) - len(visible)} 条不参与。\n"
             + effects
         )
         if target == "direct":
             msg += "\n命中所选条件的流量将绕过代理。请确认只包含允许本机直连的目标。"
-        if "block" in prior or move:
+        if "block" in prior or moving_past_block:
             msg += "\n如果其他规则先匹配，阻断可能失效。请核对阻断范围和顺序。"
         if "direct" in prior and target != "direct":
             msg += "\n本机直连范围可能变化。请核对哪些目标仍需直连。"
@@ -456,7 +474,10 @@ class RuleBook:
         if any("full:" + host in r.get("domain", []) for host in policy.TARGETS.values() for r in rows):
             msg += "\n所选条件含对照域名。若更改其出口或优先级，内置对照可能不可用。"
         msg += "\n本次仅修改本地草稿，可撤销。"
-        confirm(self.app.root, "确认批量操作", msg, "确认" + verb, apply, protected or move)
+        dialog = confirm(
+            self.app.root, "确认批量操作", msg, "确认" + verb, apply, protected or moving_past_block
+        )
+        self._impact_button(dialog, p, lambda: (draft, ids[0] if len(ids) == 1 else None))
 
     @staticmethod
     def _neighbors(rows, index, short=False):
@@ -556,6 +577,7 @@ class RuleBook:
             preview.destroy()
             finish()
 
+        self._impact_button(preview, p, lambda: (draft, key))
         preview.present("确认移动" if moving else "确认插入", accept)
 
     def _store_edit(self, win, p, draft, key):
@@ -588,13 +610,18 @@ class RuleBook:
         )
         position = self._position(win, p, rid)
 
-        def save():
+        def propose():
             index, _ = position()
             require(index != old, "已在此位置，请更改序号或取消。")
             draft = deepcopy(p)
             editor.move_rule(draft, rid, index)
+            return draft, rid
+
+        def save():
+            draft, _ = propose()
             self._review_position(win, p, draft, rid, lambda: self._store_edit(win, p, draft, rid), True)
 
+        self._impact_button(win, p, propose)
         win.present("预览移动", save)
 
     def edit(self, existing=False):
@@ -617,7 +644,7 @@ class RuleBook:
         ttk.Checkbutton(main, text="启用", variable=enabled, name="enabled").pack(side="left")
         text(
             win.body,
-            "每行填写一个目标。完整域名用 full:example.org，包含子域用 domain:example.org。",
+            "每行一个域名。精确匹配用 full:example.org，包含子域用 domain:example.org。",
             "Muted",
         )
         domains = tk.Text(
@@ -633,6 +660,7 @@ class RuleBook:
         )
         domains.insert("1.0", "\n".join(old.get("domain", [])))
         domains.pack(fill="x", pady=4)
+        ip_row = row("IP / 网段")
         position = None if rid else self._position(win, p)
         keys = ("ip", "process", "inboundTag", "protocol", "network", "port")
         summary = tk.StringVar()
@@ -662,7 +690,10 @@ class RuleBook:
             if isinstance(initial, list):
                 initial = " | ".join(initial)
             vals[k] = tk.StringVar(value=initial)
-            entry(row(label, advanced), vals[k], 38, k, True)
+            field = entry(ip_row if k == "ip" else row(label, advanced), vals[k], 30, k, True)
+            if k == "ip":
+                hint(field, "可填 IPv4、IPv6 或 CIDR 网段。域名、IP 和进程分别匹配，共用端口和网络限制。")
+        text(ip_row, "多项用 空格 | 空格 分隔", "Muted", "left")
         transport = row("网络", advanced)
         vals["network"] = tk.StringVar(value=old.get("network", ""))
         vals["port"] = tk.StringVar(value=old.get("port", ""))
@@ -750,14 +781,20 @@ class RuleBook:
 
             popup.present("应用到表单", apply)
 
-        def save():
+        def propose():
             r = read_form()
+            if old.get("ip") != r.get("ip"):
+                matcher.validate_ips(r.get("ip", []))
             require(
                 any(r.get(k) for k in (*policy.ARRAYS, "network", "port")), "请至少填写一种有效的匹配条件"
             )
             draft = deepcopy(p)
             index, manual = position() if position else (None, False)
             key = editor.edit_rule(draft, r, rid, index=index)
+            return draft, key, manual
+
+        def save():
+            draft, key, manual = propose()
 
             def finish():
                 self._store_edit(win, p, draft, key)
@@ -765,7 +802,8 @@ class RuleBook:
             if not rid:
                 self._review_position(win, p, draft, key, finish, manual)
                 return
-            if rid and old != r and (old["outboundTag"] in ("block", "direct") or editor.catchall(old)):
+            r = draft["rules"][self.position[rid]]
+            if old != r and (old["outboundTag"] in ("block", "direct") or editor.catchall(old)):
                 tag = old["outboundTag"]
                 if tag == "block":
                     note = "原先阻断的连接可能被放行。请核对修改后的阻断范围。"
@@ -773,7 +811,7 @@ class RuleBook:
                     note = "命中直连的流量会绕过代理。请核对哪些目标仍需直连。"
                 else:
                     note = "原先的全匹配规则影响其余未命中的流量。请核对例外规则和默认出口。"
-                confirm(
+                dialog = confirm(
                     win,
                     "核对保护规则",
                     f"第 {self.position[rid] + 1} 条原出口为{EXITS[tag]}。{note}本次仅修改本地草稿。",
@@ -781,9 +819,11 @@ class RuleBook:
                     finish,
                     True,
                 )
+                self._impact_button(dialog, p, lambda: (draft, key))
             else:
                 finish()
 
+        self._impact_button(win, p, lambda: propose()[:2])
         win.present("保存到草稿", save)
 
     def import_rules(self, clipboard=False):
@@ -805,10 +845,10 @@ class RuleBook:
         self.app.notice("已复制全部规则与默认策略，不含节点。规则可能含私人域名，请勿公开。")
 
     def defaults(self):
-        draft = deepcopy(self.app.p)
+        p = self.app.p
         win = Dialog(self.app.root, "默认出口和域名策略", "defaults")
-        d = tk.StringVar(value=EXITS[draft["default"]])
-        s = tk.StringVar(value=draft["domainStrategy"])
+        d = tk.StringVar(value=EXITS[p["default"]])
+        s = tk.StringVar(value=p["domainStrategy"])
         text(
             win.body,
             "规则从上往下匹配，均未命中时才走默认出口。全匹配规则可能遮挡默认出口。",
@@ -823,41 +863,22 @@ class RuleBook:
         text(win.body, notes, "Muted", wraplength=555)
         text(win.body, "本机直连会绕过代理。请先核对阻断、直连和防漏要求。", "Warning")
 
-        def done():
+        def propose():
+            draft = deepcopy(p)
             draft.update(default=LABELS[d.get()], domainStrategy=s.get())
+            return draft, None
+
+        def done():
+            require(p == self.app.p, "规则已变化，请返回列表重新核对。")
+            draft, _ = propose()
             self.app.commit(draft, "已修改本工具的默认出口和域名策略。")
             win.destroy()
 
+        self._impact_button(win, p, propose)
         win.present("确认保存到草稿", done)
 
     def match(self):
-        win = Dialog(self.app.root, "离线试匹配", "match")
-        text(
-            win.body,
-            "仅预览当前组合的域名、网络和目标端口。地理列表、进程和实际 DNS 等条件可能使结果不确定。",
-            "Body",
-            wraplength=580,
-        )
-        name = tk.StringVar()
-        port = tk.StringVar()
-        net = tk.StringVar(value="tcp")
-        bar = line(win.body)
-        text(bar, "域名", "Text", "left")
-        entry(bar, name, 20, "domain", True)
-        text(bar, "端口", "Text", "left")
-        entry(bar, port, 6, "port")
-        combo(bar, net, ("tcp", "udp"), 7, "net")
-        result = tk.StringVar()
-        text(win.body, result, "Accent", wraplength=580)
-        for value in (name, port, net):
-            value.trace_add("write", lambda *_: result.set(""))
+        impact_ui.show(self)
 
-        def preview():
-            p = self.app.p
-            require(port.get().isdigit(), "请填写目标端口")
-            result.set(
-                editor.preview_message(p, p["modes"].get(self.mid), name.get(), int(port.get()), net.get())
-            )
-            win.fit()
-
-        win.present("预览结果", preview)
+    def compare(self):
+        compare_ui.show(self)
