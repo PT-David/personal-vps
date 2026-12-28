@@ -232,12 +232,19 @@ def record_backups(folder, records, *, staged=False):
         return
 
 
-def _choices(names, active, draft):
+def _choices(names, active, draft, orphans, resume):
     choices = {}
     taken = {"全部存档"}
     counts = Counter(name.casefold() for name in names.values())
     for mid, name in sorted(names.items()):
-        suffix = "" if mid in active else "（仅草稿）" if mid in draft else "（已移除）"
+        flags = []
+        if mid not in active:
+            flags.append("仅草稿" if mid in draft else "已移除")
+        if mid in orphans:
+            flags.append("旧绑定")
+        if mid == resume:
+            flags.append("待续")
+        suffix = "（" + "、".join(flags) + "）" if flags else ""
         base = label = name + suffix
         if counts[name.casefold()] > 1 or label in taken:
             label = base + " [" + mid[:8] + "]"
@@ -252,6 +259,13 @@ def _choices(names, active, draft):
 
 def remaining(plan):
     parts = []
+    mid = plan["mid"]
+    if mid in plan["removed"]:
+        parts.append("它已从当前项目移除。")
+    elif mid in plan["draft_only"]:
+        parts.append("它仅存在于草稿。清理不会删除草稿。")
+    if mid in plan["old_bindings"]:
+        parts.append("旧绑定仍在保护历史。请先在设置中逐项核对原授权。")
     if plan["current"]:
         parts.append("当前版仍含此组合。")
     if plan["previous"]:
@@ -263,17 +277,19 @@ def remaining(plan):
     if plan["protected"]:
         parts.append(f"共保护 {plan['protected']} 版、{plan['held']} 份备份。")
     if plan["mixed"]:
-        parts.append(f"含其他组合或规则集的混合快照 {plan['mixed']} 版，可能同时受保护。筛查时不拆分。")
+        parts.append(f"还有 {plan['mixed']} 版混合快照含其他组合或规则集，不能单独删除，可能同时受保护。")
     if plan["recent"]:
         parts.append(f"另有 {plan['recent']} 个独有版本在保留范围。")
     if plan["unknown"]:
         parts.append(f"全库有 {plan['unknown']} 份备份无法确认归属，保留原件。")
     if plan["ignored"]:
         parts.append(f"全库另有 {plan['ignored']} 个未识别项，保留原件。")
-    if plan["previous"] or plan["mixed"]:
+    if plan["recent"] or plan["previous"] or plan["mixed"]:
         parts.append(
             "待日常更新后不再用于恢复且超出保留范围，可在「全部存档」核对整版清理。其他组合的该版历史也会失去。无需专门发布。"
         )
+    if mid in plan["removed"]:
+        parts.append("历史、授权引用和待续清理都处理完后，此项下次打开列表时自动消失。")
     return "".join(parts) or "此范围没有其他需保留的已核实存档。"
 
 
@@ -570,9 +586,11 @@ def _inventory(folder, keep, mid=None, *, allow_empty=False):
     names.update(active)
     draft_modes = draft["project"]["modes"] if draft else {}
     names.update({key: item["name"] for key, item in draft_modes.items()})
-    if record and record.get("scope"):
-        names.setdefault(record["scope"], "待续清理")
-    choices = _choices(names, active, draft_modes)
+    resume = record.get("scope") if record else None
+    if resume:
+        names.setdefault(resume, "待续清理")
+    orphans = managed.keys() - active.keys()
+    choices = _choices(names, active, draft_modes, orphans, resume)
     unknown = len(files.keys() - owners.keys())
     if scope:
         require(scope in names or allow_empty, "相关存档已变化。请关闭窗口并重新预览。")
@@ -605,6 +623,9 @@ def _inventory(folder, keep, mid=None, *, allow_empty=False):
         enabled=pref["enabled"],
         mid=scope,
         choices=choices,
+        removed=sorted(names.keys() - active.keys() - draft_modes.keys()),
+        old_bindings=sorted(orphans),
+        draft_only=sorted(draft_modes.keys() - active.keys()),
         current=cur["active"] in owned,
         previous=cur["previous"] in owned,
         draft_source=bool(draft and draft["base"] in owned),
@@ -638,7 +659,8 @@ def summary(folder):
     require(not _exists(folder / "publishing.lock"), "可能正在保存，请稍后点「预览与清理」核对")
     plan = _inventory(folder, None)[0]
     plan.pop("token")
-    plan.pop("choices")
+    for k in ("choices", "removed", "old_bindings", "draft_only"):
+        plan.pop(k)
     return plan
 
 

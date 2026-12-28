@@ -164,6 +164,7 @@ class ArchiveScope(unittest.TestCase):
         bar = SimpleNamespace(app=app, completed=done.append)
         current = history.preview(self.folder)
         win = archive_ui.HistoryDialog(bar, current)
+        win.toggle.invoke()
         win.scope.set(current["choices"][self.b])
         self.assertTrue(win.accept.instate(["disabled"]))
         win.preview_btn.invoke()
@@ -187,6 +188,7 @@ class ArchiveScope(unittest.TestCase):
 
     def test_draft_base_and_unrelated_rule_set_protect_a_single_mode(self):
         import copy
+
         from common import file_json
 
         draft = file_json(self.versions / self.original / "project.json")

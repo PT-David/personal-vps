@@ -299,7 +299,7 @@ def simulate_selection(root, record):
     sources.live_path(root).write_bytes((root / "guiConfigs" / record["Address"]).read_bytes())
 
 
-def replay(tmp):
+def replay(tmp, exercise=exercise):
     assert os.name != "nt"
     os.environ["RUNNER_TEMP"] = str(tmp)
     root = tmp / "v2rayN 测试"

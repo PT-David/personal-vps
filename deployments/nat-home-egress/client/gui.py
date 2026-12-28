@@ -12,6 +12,7 @@ from tkinter import filedialog, ttk
 
 import archive_ui
 import editor
+import grants
 import history
 import nodes
 import policy
@@ -1200,7 +1201,12 @@ class App:
         button(bar, "迁移旧设置", self.migrate, key="migrate")
         self.revert = button(bar, "放弃草稿", self.discard, "Danger", "discard", True)
         self.recover = button(bar, "恢复中断的更新", self.repair, key="repair", right=True)
-        text(parent, "智能节点管理　　解除绑定会保留节点和文件。", "Strong")
+        grants_bar = line(parent, space=0)
+        text(grants_bar, "智能节点管理　　解除绑定会保留节点和文件。", "Strong", "left")
+        self.old_bindings_btn = button(
+            grants_bar, "核对旧绑定", self.open_old_bindings, key="old_bindings", right=True
+        )
+        self.old_bindings_btn.pack_forget()
         bar = line(parent)
         self.pick = tk.StringVar()
         self.which = combo(bar, self.pick, (), 20, "mode", self.change_target)
@@ -1248,6 +1254,12 @@ class App:
         if self.pick.get() not in self.mode_choices:
             self.pick.set(next(iter(self.mode_choices), ""))
         self.managed = publish.managed(self.folder)
+        old = len(self.managed.keys() - self.draft.saved["modes"].keys())
+        if old:
+            self.old_bindings_btn.configure(text=f"有 {old} 份旧绑定需要核对")
+            self.old_bindings_btn.pack(side="right")
+        else:
+            self.old_bindings_btn.pack_forget()
         item = self.managed.get(self.mode_choices.get(self.pick.get()))
         clean = not self.draft.dirty and self.draft.base
         enable(self.release, item)
@@ -1363,7 +1375,8 @@ class App:
     def rollback(self):
         state = publish.state(self.folder)
         _, prior, manifest = publish.revision(self.folder, state["previous"])
-        expected = digest([state, manifest])
+        records = publish.managed(self.folder)
+        expected = digest([state, manifest, records])
 
         def go():
             self.later(
@@ -1375,7 +1388,9 @@ class App:
         self.confirm_restore(
             "回退本地生成版",
             "验证完整性、节点和防护后切换到前一本地版本。已导入的智能节点保持原样，已解除的授权不会自动恢复。\n\n"
-            + removal.restoring(self.draft, prior),
+            + removal.restoring(self.draft, prior)
+            + "\n"
+            + grants.rollback_summary(self.draft, prior, records),
             "回退本地版本",
             go,
         )
@@ -1399,6 +1414,23 @@ class App:
             True,
         )
 
+    def open_old_bindings(self):
+        self.later(
+            "核对旧授权和外部文件",
+            lambda: grants.list_old(self.draft),
+            lambda items: grants.show(self, items),
+        )
+
+    def grant_changed(self, message):
+        self.report = {}
+        verification_ui.clear(self, "绑定状态已变化，请重新建立对照。")
+        self.scanned = {}
+        self.clear_loading()
+        self.settings_state()
+        if self.draft.base:
+            self.rescan()
+        self.notice(message)
+
     def unbind(self, mid=None):
         mid = mid or self.mode_choices.get(self.pick.get())
         self.draft._check()
@@ -1408,13 +1440,7 @@ class App:
         def done():
             self.draft._check()
             publish.unbind(self.folder, [mid], True, expected=known)
-            self.report = {}
-            verification_ui.clear(self, "绑定状态已变化，请重新建立对照。")
-            self.scanned = {}
-            self.loaded = {}
-            self.settings_state()
-            self.rescan()
-            self.notice("已解除绑定，保留 v2rayN 已导入文件和普通节点。")
+            self.grant_changed("已解除绑定，保留 v2rayN 已导入文件和普通节点。")
 
         confirm(
             self.root,
