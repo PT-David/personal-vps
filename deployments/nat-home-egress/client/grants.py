@@ -10,7 +10,7 @@ import migration
 import publish
 import sources
 from common import decode, digest, require, transaction
-from widgets import Dialog, confirm, enable, grid, sync, text
+from widgets import Dialog, button, confirm, enable, grid, sync, text
 
 CHANGED = "项目、旧绑定或外部副本有变化。请关闭清单，重新核对。"
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error, RuntimeError)
@@ -201,6 +201,7 @@ def show(app, items):
             True,
         )
 
+    button(win.actions, "常见问题", lambda: app.open_faq("核对旧绑定", parent=win), "Link", "grant_faq")
     win.present("核对并解除这一条", review)
     tree.bind("<<TreeviewSelect>>", select)
     select()

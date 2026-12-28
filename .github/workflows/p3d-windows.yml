@@ -1,7 +1,7 @@
 name: P3D Windows
 on:
   push:
-    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1, codex/workbench-revision2, codex/workbench-removal]
+    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1, codex/workbench-revision2, codex/workbench-removal, codex/workbench-revision4]
     paths:
       - deployments/nat-home-egress/client/**
       - deployments/nat-home-egress/tests/**
@@ -61,6 +61,9 @@ jobs:
       - name: Exercise project-only removal, active profile guards and protected history with WPF
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/removal.py
+      - name: Verify issue 12 divergent rollback, individual grants, R3 upgrade and recovery
+        shell: pwsh
+        run: python -B -X utf8 deployments/nat-home-egress/tests/legacy_grants.py
       - name: Run client regression suite
         shell: pwsh
         run: |

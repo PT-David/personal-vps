@@ -153,6 +153,23 @@ def exercise(root, pid, files):
     running_b = switch(bv, external)
     ui = desktop.Driver(folder, evidence)
     try:
+        select_b(ui)
+        ui.click("check")
+
+        def state(mid):
+            return ui.app.modes.item(mid, "values")[6]
+
+        assert state(bv) == "正在使用，配置一致"
+        assert all(state(k) == "未选用" for k in keep)
+        assert "最后核对" in ui.app.message.get() and "v2rayN 当前选中" in ui.app.message.get()
+        ui.row(ui.app.modes, av)
+        assert state(bv) == "正在使用，配置一致" and state(av) == "未选用"
+        assert verify_windows.running(folder, bv) == running_b
+        guards()
+        print(
+            "activity: selected unbound B matches running file and Xray listener; three bound rows unused, selecting A in workbench did not switch client",
+            flush=True,
+        )
         cancel_preview(ui, "possible", False)
         ui.click("bind")
         ui.confirm("bind")

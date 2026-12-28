@@ -85,6 +85,7 @@ class RuleBook:
         self.destination = tk.StringVar(value="批量改出口")
         self.mid = None
         self.issues = {}
+        self.reveal = None
         top = line(panel, space=1)
         self.generate = button(top, "保存并更新", app.generate, "Primary", "save", True)
         text(top, "规则集", "Strong", "left")
@@ -110,6 +111,7 @@ class RuleBook:
         actions = line(panel, space=1)
         self.add_btn = button(actions, "新增规则", self.edit, key="add")
         self.edit_btn = button(actions, "编辑", lambda: self.edit(True), key="edit")
+        self.move_btn = button(actions, "移动到第 N 条", self.move_to, key="move_to")
         self.undo_btn = button(actions, "撤销", self.undo, key="undo")
         self.import_btn = button(actions, "从 v2rayN 导入", self.import_rules, key="import")
         self.clip_btn = button(actions, "剪贴板导入", lambda: self.import_rules(True), key="paste")
@@ -180,6 +182,7 @@ class RuleBook:
     def reset_scope(self):
         self.mid = None
         self.last = []
+        self.reveal = None
         self.position = {}
 
     def choose(self, sid, mid=None):
@@ -193,6 +196,11 @@ class RuleBook:
     def clear_filter(self):
         self.query.set("")
         self.group.set("全部出口")
+        if self.reveal and self.tree.exists(self.reveal):
+            self.tree.selection_set(self.reveal)
+            self.tree.focus(self.reveal)
+            self.tree.see(self.reveal)
+        self.reveal = None
 
     def set_mode(self):
         self.mid = self.options.get(self.mode.get())
@@ -260,6 +268,7 @@ class RuleBook:
         enable(self.more_btn, visible)
         enable(self.select_all, visible)
         enable(self.edit_btn, len(ids) == 1)
+        enable(self.move_btn, len(ids) == 1)
         enable(self.detail_btn, len(ids) == 1)
         for w in self.batch_buttons + [self.exit_box]:
             enable(w, ids)
@@ -449,6 +458,145 @@ class RuleBook:
         msg += "\n本次仅修改本地草稿，可撤销。"
         confirm(self.app.root, "确认批量操作", msg, "确认" + verb, apply, protected or move)
 
+    @staticmethod
+    def _neighbors(rows, index, short=False):
+        def label(i):
+            row = rows[i]
+            name = row.get("remarks") or "未命名"
+            if short:
+                name = _short(name.replace("\n", " "), 10)
+            # In the final table the following row has moved down one place.
+            number = i + 1 + (i >= index)
+            return f"第 {number} 条「{name}」"
+
+        prev = label(index - 1) if index else "表头"
+        following = label(index) if index < len(rows) else "表尾"
+        return f"前面　{prev}　　后面　{following}"
+
+    def _position(self, win, p, rid=None):
+        rows = list(p["rules"])
+        selected = self.tree.selection()
+        if rid:
+            start = self.position[rid]
+            rows.pop(start)
+        else:
+            start = editor.insertion(p)
+        limit = len(rows) + 1
+        linebar = line(win.body, space=0)
+        text(linebar, "移动到" if rid else "插入位置", "Strong", "left")
+        number = tk.StringVar(win, value=str(start + 1))
+        auto = f"自动推荐（第 {start + 1} 条）"
+        choice = tk.StringVar(win, value="指定序号" if rid else auto)
+        options = {auto: start, "指定序号": None}
+        if not rid and len(selected) == 1:
+            anchor = self.position[selected[0]]
+            options.update({"所选规则之前": anchor, "所选规则之后": anchor + 1})
+
+        def chosen():
+            index = options[choice.get()]
+            if index is not None:
+                number.set(str(index + 1))
+            else:
+                field.focus_set()
+                field.selection_range(0, "end")
+
+        if not rid:
+            combo(linebar, choice, options, 21, "position_mode", chosen)
+        text(linebar, "第", "Text", "left")
+        field = entry(linebar, number, 6, "position")
+        hint = "条。按全表计数，含停用和隐藏行。"
+        if not rid and len(selected) > 1:
+            hint = "条。多选时按全表编号，不设锚点。"
+        text(linebar, hint, "Muted", "left")
+        win.neighbors = tk.StringVar(win)
+        detail = text(win.body, win.neighbors, "Muted")
+
+        def update(*_):
+            if not rid and choice.get() != "指定序号" and number.get() != str(options[choice.get()] + 1):
+                choice.set("指定序号")
+            try:
+                index = editor.position_index(number.get(), limit)
+            except Refused as exc:
+                win.neighbors.set(str(exc))
+                detail.configure(style="Warning.TLabel")
+                return
+            win.neighbors.set(self._neighbors(rows, index, True))
+            detail.configure(style="Muted.TLabel")
+
+        number.trace_add("write", update)
+        update()
+
+        def position():
+            return editor.position_index(number.get(), limit), choice.get() != auto
+
+        return position
+
+    def _review_position(self, win, p, draft, key, finish, manual):
+        notes = editor.position_notes(p, draft, key)
+        moving = key in p["rule_ids"]
+        rows = list(draft["rules"])
+        index = draft["rule_ids"].index(key)
+        row = rows.pop(index)
+        neighbors = self._neighbors(rows, index)
+        if not manual and not notes and neighbors == self._neighbors(rows, index, True):
+            finish()
+            return
+        source = f"原第 {self.position[key] + 1} 条" if moving else "新增规则"
+        lines = [
+            f"{source}「{row.get('remarks') or '未命名'}」排在完整规则集第 {index + 1} 条。",
+            neighbors,
+            "编号包含停用和隐藏的行。其余规则的相对顺序保持不变。",
+            *notes,
+            "只写入这套规则的本地草稿。可撤销，不会更新外部副本。",
+        ]
+        preview = Dialog(win, "核对规则位置", "position_preview", 680, 425)
+        self.app.read_list(preview, "\n\n".join(lines))
+
+        def accept():
+            preview.destroy()
+            finish()
+
+        preview.present("确认移动" if moving else "确认插入", accept)
+
+    def _store_edit(self, win, p, draft, key):
+        require(p == self.app.p, "规则已变化，请返回列表重新核对。")
+        self.last = [key]
+        self.reveal = None
+        self.app.commit(draft, "规则已保存到本地草稿。可在本页右上角预览并确认更新。", rule_ids=[key])
+        win.destroy()
+        if self.tree.exists(key):
+            self.tree.see(key)
+            self.tree.focus(key)
+        else:
+            self.reveal = key
+            self.app.notice(
+                f"已保存为第 {self.position[key] + 1} 条。该条不符合当前筛选，点「清除筛选」可定位。"
+            )
+
+    def move_to(self):
+        ids = self.tree.selection()
+        require(len(ids) == 1, "请先选中一条规则。")
+        rid = ids[0]
+        p = self.app.p
+        win = Dialog(self.app.root, "移动到第 N 条", "move_rule", 700)
+        old = self.position[rid]
+        text(
+            win.body,
+            f"原第 {old + 1} 条「{_short(p['rules'][old].get('remarks') or '未命名', 32)}」。输入移动后的最终编号。",
+            "Body",
+            wraplength=640,
+        )
+        position = self._position(win, p, rid)
+
+        def save():
+            index, _ = position()
+            require(index != old, "已在此位置，请更改序号或取消。")
+            draft = deepcopy(p)
+            editor.move_rule(draft, rid, index)
+            self._review_position(win, p, draft, rid, lambda: self._store_edit(win, p, draft, rid), True)
+
+        win.present("预览移动", save)
+
     def edit(self, existing=False):
         p = self.app.p
         rid = self.tree.selection()[0] if existing else None
@@ -456,7 +604,7 @@ class RuleBook:
         win = Dialog(self.app.root, "编辑本工具规则" if rid else "新增本工具规则", "rule_edit", width=700)
 
         def row(label, in_panel=None):
-            bar = line(in_panel or win.body, space=1)
+            bar = line(in_panel or win.body, space=0)
             text(bar, label, "Text", "left", width=15)
             return bar
 
@@ -485,10 +633,7 @@ class RuleBook:
         )
         domains.insert("1.0", "\n".join(old.get("domain", [])))
         domains.pack(fill="x", pady=4)
-        pos = self.position[rid] if rid else editor.insertion(p)
-        if not rid:
-            place = "放在末尾全匹配之前" if pos < len(p["rules"]) else "追加到当前末尾"
-            text(win.body, f"将作为第 {pos + 1} 条，{place}。保留前面的安全规则，可在列表中移动。", "Muted")
+        position = None if rid else self._position(win, p)
         keys = ("ip", "process", "inboundTag", "protocol", "network", "port")
         summary = tk.StringVar()
         basis = deepcopy(old)
@@ -503,7 +648,7 @@ class RuleBook:
                 domains.configure(height=3)
             else:
                 advanced.pack(fill="x")
-                domains.configure(height=2)
+                domains.configure(height=2 if rid else 1)
             win.fit()
 
         tools = line(win.body, space=1)
@@ -611,18 +756,15 @@ class RuleBook:
                 any(r.get(k) for k in (*policy.ARRAYS, "network", "port")), "请至少填写一种有效的匹配条件"
             )
             draft = deepcopy(p)
-            key = editor.edit_rule(draft, r, rid)
+            index, manual = position() if position else (None, False)
+            key = editor.edit_rule(draft, r, rid, index=index)
 
             def finish():
-                self.app.commit(
-                    draft, "规则已保存到本地草稿。可在本页右上角预览并确认更新。", rule_ids=[key]
-                )
-                win.destroy()
-                if self.tree.exists(key):
-                    self.tree.see(key)
-                else:
-                    self.app.notice("规则已保存。该条不符合当前筛选，点「清除筛选」查看。")
+                self._store_edit(win, p, draft, key)
 
+            if not rid:
+                self._review_position(win, p, draft, key, finish, manual)
+                return
             if rid and old != r and (old["outboundTag"] in ("block", "direct") or editor.catchall(old)):
                 tag = old["outboundTag"]
                 if tag == "block":

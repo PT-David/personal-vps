@@ -381,6 +381,81 @@ def insertion(p):
     return len(rows)
 
 
+def position_index(value, limit):
+    """Convert a displayed 1-based final position. Hidden and disabled rows still count."""
+    token = str(value).strip()
+    message = f"请填写 1 到 {limit} 之间的整数，按完整规则集编号。"
+    require(token.isdecimal() and len(token) <= 10, message)
+    number = int(token)
+    require(1 <= number <= limit, message)
+    return number - 1
+
+
+def move_rule(p, rid, index):
+    require(rid in p["rule_ids"], "所选规则已变化，请重新选择。")
+    require(type(index) is int and 0 <= index < len(p["rules"]), "移动位置超出完整规则集。")
+    start = p["rule_ids"].index(rid)
+    for field in ("rules", "rule_ids"):
+        p[field].insert(index, p[field].pop(start))
+
+
+def position_notes(before, after, rid):
+    """Report actual changes in priority, without assuming overlapping traffic."""
+    dest = after["rule_ids"].index(rid)
+    row = after["rules"][dest]
+    moving = rid in before["rule_ids"]
+    start = before["rule_ids"].index(rid) if moving else insertion(before)
+    notes = []
+    if before["rules"] and policy.direct_dns_fallback(before["rules"][-1]) != policy.direct_dns_fallback(
+        after["rules"][-1]
+    ):
+        notes.append("末条变化会改变简易 DNS 的默认处理。请核对原先的直连范围。")
+    if not row["enabled"] or row.get("ruleType") == 2:
+        return notes
+    probe = {"full:" + v for v in policy.TARGETS.values()}
+
+    def counts(r):
+        return r["enabled"] and r.get("ruleType") != 2
+
+    def special(r):
+        tags = []
+        if r["outboundTag"] in ("block", "direct"):
+            tags.append(EXITS[r["outboundTag"]])
+        if probe.intersection(r.get("domain", [])):
+            tags.append("出口检测")
+        if catchall(r):
+            tags.append("全匹配")
+        return tags
+
+    def explain(tags):
+        if "出口检测" in tags:
+            return "请检查两条检测规则是否仍占前两个路由分支，否则内置对照受限。"
+        return "若条件重叠，先匹配的规则决定出口。请核对保护范围。"
+
+    # Compare existing moves to the original order, insertions to the automatic slot.
+    # Removing the moving row gives both placements the same coordinate system.
+    others = after["rules"][:dest] + after["rules"][dest + 1 :]
+    lo, hi = sorted((start, dest))
+    crossed = [(i, r) for i, r in enumerate(others[lo:hi], lo) if counts(r)]
+    for i, r in crossed:
+        tags = special(r)
+        if tags:
+            relation = "先于" if dest < start else "晚于"
+            number = i + 1 + (dest <= i)
+            notes.append(f"调整后，本条{relation}第 {number} 条（{'、'.join(tags)}）。" + explain(tags))
+    tags = special(row)
+    if tags and crossed:
+        notes.append(
+            "本条涉及" + "、".join(tags) + f"，与 {len(crossed)} 条已启用路由的顺序改变。" + explain(tags)
+        )
+    for i, r in enumerate(others[:dest], 1):
+        if catchall(r):
+            impact = "匹配 IP 时可能先被它截获。" if r.get("ip") else "本条路由不会先于它命中。"
+            notes.append(f"前面第 {i} 条全匹配规则走{EXITS[r['outboundTag']]}。" + impact)
+            break
+    return notes
+
+
 def edit_rule(p, row, rid=None, kind="本地新增", index=None):
     require(row.get("outboundTag") in EXITS, "请先选择目标出口")
     row = policy.normalize([row])[0]
@@ -391,6 +466,7 @@ def edit_rule(p, row, rid=None, kind="本地新增", index=None):
         p["rules"][index] = row
     else:
         index = insertion(p) if index is None else index
+        require(type(index) is int and 0 <= index <= len(p["rules"]), "插入位置超出完整规则集。")
         rid = row_id()
         p["origins"][rid] = origin(kind, row, row["outboundTag"])
         p["rule_ids"].insert(index, rid)
