@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 from contextlib import closing
@@ -32,7 +33,23 @@ def whitelist():
     url = (
         "https://raw.githubusercontent.com/2dust/v2rayN/7.25.6/v2rayN/ServiceLib/Sample/custom_routing_white"
     )
-    raw = urllib.request.urlopen(url, timeout=25).read()
+    # Retry only transport errors, never invalid content. Both GitHub URLs
+    # point to the same pinned tag and must satisfy the same byte digest.
+    api = urllib.request.Request(
+        "https://api.github.com/repos/2dust/v2rayN/contents/v2rayN/ServiceLib/Sample/custom_routing_white?ref=7.25.6",
+        headers={"Accept": "application/vnd.github.raw+json"},
+    )
+    for attempt, request in enumerate((url, url, api, url)):
+        if attempt:
+            time.sleep(2 ** attempt)
+        try:
+            with urllib.request.urlopen(request, timeout=25) as response:
+                raw = response.read()
+            break
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if attempt == 3 or (isinstance(exc, urllib.error.HTTPError)
+                                and exc.code not in (408, 429, 500, 502, 503, 504)):
+                raise
     expected = "ca2b9d02b2c1fdff704b54f3d557efd3" + "fc3a289cfb77c53104877941006b0cd0"
     assert hashlib.sha256(raw).hexdigest() == expected
     return [dict(r, enabled=True) for r in json.loads(raw)]
