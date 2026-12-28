@@ -5,8 +5,8 @@ import base64
 import hashlib
 import re
 import shutil
+import sys
 from pathlib import Path
-
 
 CLIENT = Path(__file__).resolve().parents[1] / "client"
 FAQ = CLIENT / "faq.html"
@@ -14,6 +14,16 @@ GUIDE = CLIENT / "guide.html"
 
 # Keep the UI wording and common searches discoverable together.
 QUERIES = {
+    "检查 v2rayN 当前节点": "inspect",
+    "核对旧绑定": "orphan",
+    "有 N 份旧绑定需要核对": "orphan",
+    "查看已移除组合（30）": "filtered",
+    "插入位置": "position",
+    "移动到第 N 条": "position",
+    "新增规则": "position",
+    "未选用": "inspect",
+    "已选中，待重载": "inspect",
+    "正在使用，配置一致": "inspect",
     "解除绑定": "unbind",
     "解绑": "unbind",
     "断开关联": "unbind",
@@ -91,6 +101,19 @@ QUERIES = {
     "original-v3": "upgrade",
     "升级回退": "upgrade",
 }
+
+
+def check_native():
+    sys.path.insert(0, str(CLIENT))
+    try:
+        import faq_ui
+
+        items = faq_ui.topics()
+        for query, section in QUERIES.items():
+            assert faq_ui.lookup(items, query)[:1] == [section], query
+        print(f"Native FAQ search passed. {len(QUERIES)} top results from {len(items)} questions.")
+    finally:
+        sys.path.pop(0)
 
 
 def check_files():
@@ -174,5 +197,6 @@ if __name__ == "__main__":
     parser.add_argument("--browser", action="store_true")
     args = parser.parse_args()
     check_files()
+    check_native()
     if args.browser:
         check_search()

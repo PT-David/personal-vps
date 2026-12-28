@@ -199,7 +199,10 @@ def rollback(folder=DEFAULT, *, workspace=None, expected=None):
                 drafts = (file_json(folder / "draft.json"), None)
         s = state(folder)
         root, project, manifest = revision(folder, s["previous"])
-        require(expected is None or expected == digest([s, manifest]), "历史已改变，请重新查看回退清单。")
+        require(
+            expected is None or expected == digest([s, manifest, managed(folder)]),
+            "历史已改变，请重新查看回退清单。",
+        )
         sources.check_version(project["location"])
         require(
             (not project["modes"] and project["schema"] == 4)
@@ -376,12 +379,16 @@ def unbind(folder, mids, confirm=False, *, expected=None):
         require(mids and set(mids) <= set(known), "绑定关系已改变，请重新检查")
         if expected is not None:
             require(len(mids) == 1 and known[mids[0]] == expected, "绑定关系已改变，请重新检查")
-        import history
+        _detach_locked(folder, known, mids)
 
-        history.record_backups(folder, known)
-        for mid in set(mids):
-            del known[mid]
-        atomic(folder / "managed.json", known)
+
+def _detach_locked(folder, known, mids):
+    import history
+
+    history.record_backups(folder, known)
+    for mid in set(mids):
+        del known[mid]
+    atomic(folder / "managed.json", known)
 
 
 def resolve_file(entry, root, items):

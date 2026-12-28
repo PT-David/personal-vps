@@ -16,19 +16,19 @@ from widgets import Dialog, button, combo, enable, line, text
 
 OK = "两个出口均符合各自预期"
 REASONS = {
-    "ordinary": "普通节点活动",
-    "other": "另一组合活动",
+    "ordinary": "未选用",
+    "other": "未选用",
     "outdated": "文件待更新",
     "process": "进程未确认",
-    "reload": "待重载",
-    "drift": "绑定文件已改变",
+    "reload": "已选中，待重载",
+    "drift": "绑定异常",
     "wrong_copy": "活动文件不符",
     "missing": "未找到副本",
     "unverified": "归属未确认",
-    "ambiguous": "请确认绑定",
+    "ambiguous": "多个候选待核对",
     "unknown": "活动项未确认",
     "config": "本机核对失败",
-    "ready": "已匹配",
+    "ready": "正在使用，配置一致",
 }
 
 IDLE = "请先建立独立对照。可保持普通节点活动，无需开启 TUN。"
@@ -281,12 +281,18 @@ class Panel(Dialog):
     def display_local(self, info):
         self.state_info = info
         state = self.model()
-        observe_activity(self.app, info["code"], info["runtime"], publish.now(), info["rules_ok"])
+        stamp = publish.now()
+        observe_activity(self.app, info["code"], info["runtime"], stamp, info["rules_ok"])
+        self.app.local_status(info, stamp, {info["mid"]: info["code"]})
         self.activity.set(
-            f"v2rayN 活动项　{info['kind']}　{info['active']}　　目标自定义配置　{info['target']}"
+            f"v2rayN 当前选中　{info['kind']}「{info['active']}」　核对目标「{info['target']}」"
         )
         self.tun.set("TUN 已启用" if info["tun"] else "TUN 未开启，无需开启")
-        self.loading.set(info["detail"])
+        self.loading.set(
+            REASONS.get(info["code"], "未核对")
+            + "。"
+            + ("已核对运行文件和监听进程。" if info["code"] == "ready" else info["detail"])
+        )
         self.rule_note.configure(style="Muted.TLabel" if info["rules_ok"] else "Warning.TLabel")
         if info["rules_ok"]:
             self.rules.set("两条检测规则已就绪，无需再添加。")

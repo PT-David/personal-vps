@@ -7,7 +7,7 @@ import books
 import editor
 import publish
 from common import require
-from widgets import Dialog, button, confirm, entry, grid, line, sync, text
+from widgets import Dialog, button, confirm, entry, grid, hint, line, sync, text
 
 
 def references(app):
@@ -302,6 +302,10 @@ class Review(Dialog):
                 ("先前进度", 88),
             ],
             "changes",
+        )
+        hint(
+            self.changes,
+            "点行或按空格勾选。待补写的副本默认不选，确认后在首页核对，活动副本需在 v2rayN 手动重启服务。",
         )
         self.changes.bind("<ButtonRelease-1>", lambda e: self.toggle(self.changes.identify_row(e.y)))
         self.changes.bind("<space>", lambda e: self.toggle(self.changes.focus()))

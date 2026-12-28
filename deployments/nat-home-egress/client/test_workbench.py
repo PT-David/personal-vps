@@ -619,7 +619,7 @@ class Workbench(unittest.TestCase):
                 idle()
             root.grab_current().accept.invoke()
             idle()
-            self.assertEqual(app.modes.item(self.bv, "values")[-3:], ("已写入", "已匹配", "需重验"))
+            self.assertEqual(app.modes.item(self.bv, "values")[-3:], ("已写入", "正在使用，配置一致", "需重验"))
             app.copy_report()
             self.assertNotIn("符合预期", root.clipboard_get())
             self.assertIsNone(app.reference)

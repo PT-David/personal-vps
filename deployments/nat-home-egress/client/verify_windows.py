@@ -118,7 +118,7 @@ def diagnose(folder=DEFAULT, loc=None):
     return inspect_all(folder, loc)[0]
 
 
-def inspect_all(folder, loc):
+def inspect_all(folder, loc, *, local=None):
     """Return the diagnostic and a separate, memory-only identity for the observed runtime."""
     runtime = None
     report = dict(schema=3, steps={}, modes=[], network="未请求网络")
@@ -150,7 +150,20 @@ def inspect_all(folder, loc):
         report["strictRequested"] = bool(tun.get("EnableTun") and tun.get("StrictRoute", True))
     check("只读节点库", lambda: sources.profiles(root))
     check("全局入站与防护", lambda: compose.baseline(root, sources.app_settings(root)))
-    seen = check("主 mixed 与进程归属", lambda: observe(loc))
+    process_code = "process"
+
+    def observed():
+        nonlocal process_code
+        try:
+            return observe(loc)
+        except Gate as exc:
+            process_code = exc.code
+            raise
+
+    seen = check("主 mixed 与进程归属", observed)
+    profile = check("读取活动项", lambda: _profile(root))
+    if profile and local is not None:
+        local.update(kind=profile[2], active=profile[1])
     if snapshot and loc == snapshot[1]["location"]:
         directory, p, manifest = snapshot
         if seen:
@@ -158,7 +171,6 @@ def inspect_all(folder, loc):
         report["generatedUTC"] = manifest["utc"]
         check("节点及基线与生成版一致", lambda: identical(p, manifest))
         records = check("绑定记录", lambda: publish.managed(folder))
-        profile = check("读取活动项", lambda: _profile(root))
         for n, (mid, h) in enumerate(manifest["files"].items(), 1):
             copies = check(f"组合 {n} 副本", lambda: publish.copies(folder, mid))
             if report["steps"]["程序与核心版本"] == "通过":
@@ -186,8 +198,10 @@ def inspect_all(folder, loc):
                 and any(x["IndexId"] == seen["index"] for x in copies)
             )
             if code == "selected":
-                if not seen or seen["index"] != profile[0]:
-                    code = "process"
+                if not seen:
+                    code = process_code
+                elif seen["index"] != profile[0]:
+                    code = "unknown"
                 elif seen["file"] != h:
                     code = "reload"
                 else:
@@ -203,6 +217,13 @@ def inspect_all(folder, loc):
                 )
             )
     return report, runtime
+
+
+def inspect_desktop(folder, loc):
+    """Keep the local profile label out of diagnostic and export objects."""
+    local = {}
+    report, runtime = inspect_all(folder, loc, local=local)
+    return report, runtime, local
 
 
 def identical(project, manifest):
@@ -306,6 +327,8 @@ def _selection(folder, p, info, mid, index, kind):
         return target, "unverified", "无法确认现有副本。请保留原件，按不同别名导入新版，核实后再绑定。"
     if not matches:
         return target, "missing", "尚未找到目标文件。请按首页提示导入对应的 Xray 自定义配置，再确认绑定"
+    if not rec and (len(matches) != 1 or list(info["files"].values()).count(info["files"][mid]) > 1):
+        return target, "ambiguous", "有多份内容相同的自定义配置。请先在首页核对并确认绑定。"
     if kind != "自定义配置":
         return target, "ordinary", "当前是普通节点。" + choose
     if any(k != mid and r["id"] == index for k, r in records.items()) or any(
@@ -317,8 +340,6 @@ def _selection(folder, p, info, mid, index, kind):
         return target, "other", "当前是另一个智能节点。" + choose
     if rec and rec["id"] != index:
         return target, "wrong_copy", "当前自定义配置不是已绑定的那一份。" + choose
-    if not rec and (len(matches) != 1 or list(info["files"].values()).count(info["files"][mid]) > 1):
-        return target, "ambiguous", "有多份内容相同的自定义配置。请先在首页确认绑定，再选择已绑定的那一份"
     if not any(x["IndexId"] == index for x in matches):
         return target, "wrong_copy", "当前自定义文件与目标不符。" + choose
     return target, "selected", ""
