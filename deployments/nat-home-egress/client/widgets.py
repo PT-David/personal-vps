@@ -387,6 +387,7 @@ def cell_hint(table):
         active = key
         tips.schedule(table, key if all(key) and key[1] != "#0" else None)
 
+    table.bind("<Enter>", hover, add="+")
     table.bind("<Motion>", hover, add="+")
 
 

@@ -1,5 +1,6 @@
 """Tk affordances, pending callbacks and menu grabs on disposable windows."""
 
+import os
 import time
 import tkinter as tk
 import unittest
@@ -131,9 +132,19 @@ class Hints(unittest.TestCase):
         self.pause()
         self.assertIn("补写", self.visible()[0]["text"])
         x, y, w, h = table.bbox("row", "#1")
-        table.event_generate("<Motion>", x=x + w // 2, y=y + h // 2)
-        self.pause()
-        self.assertIn("很长的组合名称", self.visible()[0]["text"])
+        cx, cy = x + w // 2, y + h // 2
+        self.assertEqual((table.identify_row(cy), table.identify_column(cx)), ("row", "#1"))
+        # On a disposable Windows desktop keep the system pointer over the target,
+        # so a real Leave event cannot cancel a synthetic hover.
+        move = os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
+        seen = []
+        for event in ("<Enter>", "<Motion>", "<Leave>", "<FocusOut>"):
+            table.bind(event, lambda e, name=event: seen.append(name), add="+")
+        table.event_generate("<Motion>", x=cx, y=cy, warp=move)
+        self.pause(0.85)
+        if move:
+            self.assertEqual(table.winfo_containing(*table.winfo_pointerxy()), table)
+        self.assertEqual([w["text"] for w in self.visible()], ["很长的组合名称" * 8], seen[-8:])
         widgets.sync(table, [])
         self.root.update()
         self.assertFalse(self.visible())
