@@ -219,7 +219,7 @@ class Editing(unittest.TestCase):
         )
         self.assertEqual(p["rule_ids"].index(rid), 4)
         self.assertEqual(p["rule_ids"][:4], self.ids[:4])
-        self.assertIn("测试", editor.warnings(p)[5])
+        self.assertNotIn("测试", editor.warnings(p)[5])
         self.assertIn("不同出口", editor.warnings(p)[5])
         editor.batch(p, [self.ids[-1]], p["rule_ids"], "top")
         issues = editor.warnings(p)
@@ -227,6 +227,123 @@ class Editing(unittest.TestCase):
         self.assertIn("遮挡", issues[2])
         p["rules"][-1] = dict(enabled=True, outboundTag="block", port="1-65535")
         self.assertEqual(editor.insertion(p), len(p["rules"]))
+
+    def test_rule_names_never_determine_risk_or_filter_count(self):
+        p = deepcopy(self.p)
+        for name in ("临时出口测试", "出口检测", "出口核对", "出口查询", "測試", "test"):
+            with self.subTest(name=name):
+                p["rules"][2]["remarks"] = name
+                self.assertEqual(editor.warnings(p), {})
+
+    def test_probe_messages_describe_comparison_without_changing_custom_rule(self):
+        first, second = [
+            dict(enabled=True, domain=["full:" + host], outboundTag=tag)
+            for tag, host in policy.TARGETS.items()
+        ]
+        p = dict(self.p, rules=[first, second, *self.p["rules"]])
+        self.assertFalse(editor.warnings(p))
+        for change, cause in [
+            (dict(port="20443"), "端口"),
+            (dict(outboundTag="LC"), "莱卡云"),
+            (dict(network="tcp"), "网络"),
+            (dict(protocol=["tls"]), "协议"),
+            (dict(inboundTag=["demo"]), "入站"),
+        ]:
+            with self.subTest(cause=cause):
+                p["rules"][1] = dict(second, **change)
+                original = deepcopy(p)
+                warning = editor.warnings(p)[2]
+                for label in ("内置", "对照", "家宽", cause, "可选出口验证"):
+                    self.assertIn(label, warning)
+                self.assertNotIn("不安全", warning)
+                self.assertEqual(p, original)
+        mixed = dict(second, ip=["geoip:private"])
+        p["rules"] = [first, mixed, *self.p["rules"]]
+        self.assertEqual(policy.target_positions(p, set()), {"LC": 1, "HOME": 2})
+        self.assertFalse(editor.warnings(p))
+        p["rules"] = [mixed, first, *self.p["rules"]]
+        self.assertIn("IP", editor.warnings(p)[1])
+        p["rules"] = [self.p["rules"][0], first, second]
+        self.assertIn("优先级", editor.warnings(p)[3])
+
+    def test_shadow_hints_distinguish_shared_conditions_and_fallback(self):
+        domain = dict(enabled=True, domain=["domain:media.example"], outboundTag="block")
+        child = dict(enabled=True, domain=["full:www.media.example"], outboundTag="HOME")
+        p = dict(self.p, rules=[domain, child])
+        issue = editor.warnings(p)[2]
+        for part in ["第 1 条", "遮挡", "阻断", "顺序"]:
+            self.assertIn(part, issue)
+        p["rules"] = [dict(domain, network="udp"), dict(child, network="tcp")]
+        self.assertFalse(editor.warnings(p))
+        p["rules"] = [dict(domain, port="53"), dict(child, port="80-100")]
+        self.assertFalse(editor.warnings(p))
+        p["rules"] = [dict(domain, protocol=["tls"]), child]
+        self.assertIn("可能", editor.warnings(p)[2])
+        p["rules"] = [dict(domain, enabled=False), child, dict(self.rows[-1], outboundTag="LC")]
+        p["default"] = "HOME"
+        self.assertEqual(set(editor.warnings(p)), {3})
+        for part in ["默认", "家宽", "莱卡云", "端口"]:
+            self.assertIn(part, editor.warnings(p)[3])
+        p["rules"] = [dict(enabled=True, ip=["0.0.0.0/0", "::/0"], outboundTag="LC"), child]
+        self.assertIn("可能", editor.warnings(p)[2])
+
+    def test_rule_page_details_more_and_filtered_clear_confirmation(self):
+        import gui
+
+        name = "规则名" * 55
+        row = self.p["rules"][3]
+        row.update(remarks=name, protocol=["tls"], inboundTag=["demo"], port="8000-8010", network="tcp")
+        root = gui.tk.Tk()
+        app = gui.App(root, self.folder, auto=False)
+        self.addCleanup(app.close)
+        app.commit(deepcopy(self.p), "已保存草稿")
+        app.tabs.select(2)
+        root.geometry("910x590")
+        root.update()
+        book = app.book
+        self.assertGreaterEqual(book.tree.winfo_height(), 90)
+        for control in (book.generate, book.add_btn, book.delete_btn, book.more_btn):
+            self.assertTrue(control.winfo_ismapped())
+            self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth())
+        self.assertFalse(book.issues)
+        self.assertIn("未匹配时走", book.msg.get())
+        self.assertNotIn("AsIs", book.msg.get())
+        self.assertNotIn("UTC", book.msg.get())
+        book.query.set(name)
+        book.tree.selection_set(self.ids[3])
+        root.update()
+        self.assertEqual(book.tree.get_children(), (self.ids[3],))
+        self.assertEqual(book.delete_btn.cget("text"), "删除所选规则（1）")
+        self.assertNotIn("→", book.detail.get())
+        self.assertIn("预计", book.tree.heading("5")["text"])
+        book.detail_btn.invoke()
+        root.update()
+        win = root.grab_current()
+        content = win.contents.get("1.0", "end-1c")
+        for label in (name, "full:docs.example", "editor.exe", "tls", "demo", "8000-8010", "tcp", "原规则"):
+            self.assertIn(label, content)
+        self.assertIn("disabled", win.contents.cget("state"))
+        win.destroy()
+        before = app.draft.token
+        for confirm in (False, True):
+            book.more_btn.invoke()
+            root.update()
+            win = root.grab_current()
+            self.assertEqual(win.clear_btn.cget("text"), "清空可见规则（1）")
+            win.clear_btn.invoke()
+            root.update()
+            prompt = root.grab_current()
+            self.assertEqual(prompt.winfo_name(), "confirm")
+            self.assertEqual(before, app.draft.token)
+            if confirm:
+                prompt.accept.invoke()
+            else:
+                prompt.destroy()
+            root.update()
+        self.assertEqual(app.p["rule_ids"], self.ids[:3] + self.ids[4:])
+        book.undo()
+        self.assertEqual(app.p["rule_ids"], self.ids)
+        self.assertFalse(app.error)
 
     def test_offline_preview_is_conservative(self):
         p = self.p

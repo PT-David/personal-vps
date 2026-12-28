@@ -302,6 +302,8 @@ def _selection(folder, p, info, mid, index, kind):
         return target, "outdated", "绑定文件待更新。请点「保存并更新」，勾选目标组合，更新后重启服务"
     if kind == "未知":
         return target, "unknown", "活动项记录缺失或有歧义。请确认定位的安装目录和数据目录，等待 v2rayN 保存"
+    if status == "unverified":
+        return target, "unverified", "无法确认现有副本。请保留原件，按不同别名导入新版，核实后再绑定。"
     if not matches:
         return target, "missing", "尚未找到目标文件。请按首页提示导入对应的 Xray 自定义配置，再确认绑定"
     if kind != "自定义配置":

@@ -1,7 +1,7 @@
 name: P3D Windows
 on:
   push:
-    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1]
+    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1, codex/workbench-revision2]
     paths:
       - deployments/nat-home-egress/client/**
       - deployments/nat-home-egress/tests/**
@@ -14,7 +14,7 @@ permissions:
 jobs:
   launcher:
     runs-on: windows-2022
-    timeout-minutes: 16
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,6 +49,12 @@ jobs:
       - name: Verify issue 6 legacy migration, WPF switches and independent updates
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/independent.py
+      - name: Check offline FAQ, search index and guide links
+        shell: pwsh
+        run: python -B -X utf8 deployments/nat-home-egress/tests/faq_check.py
+      - name: Verify issue 8 isolated A and B imports, stale copy protection and selected writes
+        shell: pwsh
+        run: python -B -X utf8 deployments/nat-home-egress/tests/revision.py
       - name: Run client regression suite
         shell: pwsh
         run: |

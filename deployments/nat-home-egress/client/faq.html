@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-A73t3DbTGN8TmWUd+bVpW80rJV2UZ1oIAEuCy9OgNjU='; base-uri 'none'; form-action 'none'">
+<title>常见问题　智能节点工作台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eff4f5;color:#163348;font:16px/1.7 "Microsoft YaHei UI","Noto Sans CJK SC",sans-serif}
+main{max-width:890px;margin:auto;padding:28px 24px 56px}
+header,section{background:#fff;padding:22px 32px;border:1px solid #d7e3e6;border-radius:12px}
+header{border-top:5px solid #007163}
+nav,.search,.shortcuts{display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap}
+nav{justify-content:space-between;font-weight:bold}
+a{color:#006b60;text-underline-offset:4px}
+a:hover,summary:hover{color:#8f410a}
+:focus-visible{outline:3px solid #ba560f;outline-offset:3px}
+h1,h2,summary{line-height:1.45}
+h1{font-size:clamp(26px,4.7vw,36px);margin:20px 0 8px}
+h2{font-size:20px;margin:0 0 8px}
+h2 span,small,footer,#status{color:#53697a;font-size:14px;font-weight:400}
+h2 span{margin-right:14px}
+input,button{border-radius:7px;font:inherit}
+input{flex:1;min-width:9em;padding:9px 12px;border:1px solid #729297;color:#163348}
+button{background:#eaf6f2;border:1px solid #c4e4da;color:#00584c;cursor:pointer;padding:6px 13px}
+button:hover{background:#d3ede6}
+#reset{background:#006b60;color:white;padding:9px 17px;border-color:#006b60}
+#reset:hover{background:#034f48}
+.shortcuts{margin:14px 0;gap:8px;font-size:14px}
+#status{margin:14px 0 0}
+section{margin-top:16px}
+details{border-top:1px solid #e2ebed;scroll-margin-top:16px;overflow-wrap:anywhere}
+summary{padding:14px 0;color:#134a4e;cursor:pointer;font-weight:600}
+details[open] summary{color:#006b60}
+details[open] summary::marker{color:#007163}
+details:last-child:not([open]) summary{padding-bottom:0}
+details p{margin:0 0 10px 20px}
+details p:last-child{margin-bottom:20px}
+details p:last-child b{color:#874619}
+b{color:#006b60}
+kbd,code{font:.93em Consolas,monospace;background:#f3f6f8;padding:2px 5px;border-radius:4px}
+footer{margin-top:18px}
+footer a{margin-right:16px}
+@media(max-width:570px){main{padding:10px}header,section{padding:16px}body{font-size:15px}.search{gap:8px}input{min-width:7em}#reset{padding:9px 11px}details p{margin-left:0}}
+@media print{body{background:white}main{padding:0}header,section{border:none;padding:0}.search,.shortcuts,#status,footer{display:none}details{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+<header id="top">
+<nav><strong>智能节点工作台</strong><a href="guide.html">查看 F1 完整操作图解</a></nav>
+<h1>常见问题</h1>
+<label for="q">按按钮名称或常用说法查找</label>
+<div class="search">
+<input type="search" id="q" placeholder="例如「解绑」或「只补写」" autocomplete="off" spellcheck="false" maxlength="100">
+<button id="reset" type="button">清除</button>
+</div>
+<div class="shortcuts" aria-label="常用问题">
+<button type="button" data-find="解绑">在哪解绑？</button>
+<button type="button" data-find="未绑定后再修改">改完没生效？</button>
+<button type="button" data-find="按范围保存">只更新一套</button>
+<button type="button" data-find="核对加载">查看当前线路</button>
+</div>
+<small>本页只查离线帮助。请勿粘贴节点链接或密码。按 <kbd>Enter</kbd> 打开首个匹配，按 <kbd>Esc</kbd> 清除。</small>
+<noscript><p>浏览器已关闭脚本。可按 Ctrl+F 查找问题标题，点击标题展开答案。</p></noscript>
+<p role="status" id="status" aria-live="polite"></p>
+</header>
+<section id="empty" hidden>
+<h2>没找到匹配的问题</h2>
+改用按钮上的几个字，或打开<a href="guide.html">完整图解</a>核对操作顺序。
+</section>
+
+<section class="group">
+<h2><span>01</span>导入与绑定</h2>
+<details id="unbind" open data-terms="解绑 绑定与解绑 解绑按钮 解除绑定 断开关联 取消绑定 取消授权 解除关联 停止更新 找不到解绑按钮">
+<summary>「解除绑定」在哪里？会删掉节点吗？</summary>
+<p>想停止工作台对某份配置的更新时，在首页选中已绑定的组合，点<b>解除绑定</b>。也可在「设置与诊断」的智能节点管理区选中该组合，再点同名按钮。</p>
+<p>核对组合名后确认。只解除这一份的更新授权。v2rayN 里的节点、文件和当前连接保留。解除后旧备份不再受这条绑定保护，也不能通过它恢复旧文件。</p>
+<p><b>如何确认</b>　回首页点「重新识别」。原文件内容相同，仍可能被找到，但需要重新确认才能写入。按钮不可用时先看所选组合是否已有绑定。已导入、未绑定的节点无需解绑。</p>
+</details>
+<details id="bind" data-terms="绑定已导入节点 绑定操作 绑定已导入的智能节点 确认绑定所选节点 绑定 认领 允许更新 授权 重新绑定 同名 同内容">
+<summary>已能使用的节点，为什么还提示我绑定？</summary>
+<p>首次导入后，v2rayN 会另存一份自定义配置。想让它以后跟着工作台更新，回首页点「重新识别」，再点「绑定已导入节点」。</p>
+<p>核对对应的组合和导入记录，确认后授权工作台以后按你的选择写入。绑定不会切换线路。回首页核对副本状态。</p>
+<p><b>有多个候选时</b>　同名不等于同一份文件。核对详情和文件尾号，逐项手选。每份只可绑定一次。无法确认就取消，别按名称猜。<a href="guide.html#bind">看导入与绑定图解</a></p>
+</details>
+<details id="scan" data-terms="重新识别 重新扫描 刷新 扫描副本 再次识别 查找副本 识别已导入节点">
+<summary>什么时候要点「重新识别」？</summary>
+<p>在 v2rayN 导入、移除或调整自定义配置后，用它重新查看哪些副本能与当前生成文件对应。它只读取本机记录和文件，不会绑定、写入或切换节点。</p>
+<p><b>找不到时</b>　先确认已在 v2rayN 点「确定」，两个程序用的是同一份数据。回首页看识别结果。若内容已变，请先<a href="#outdated">分清新旧副本</a>。</p>
+</details>
+<details id="import" data-terms="复制导入路径 导入新版 新增自定义配置 添加自定义配置 浏览 文件名 首次导入 Custom">
+<summary>「复制导入路径」后，在哪里粘贴？</summary>
+<p>首次使用新组合时，先保存并生成，选中它并复制导入路径。在 v2rayN 点「配置项」中的「添加自定义配置」，点「浏览」，粘贴到文件选择窗口的<b>文件名</b>框。选 Xray，前置 Socks 留空或 0。</p>
+<p>确认后，v2rayN 才会创建独立副本。回工作台重新识别并核对绑定。</p>
+<p><b>如果路径不能复制</b>　检查组合是否仍有未生成的编辑，或是否已经找到相同内容的副本。先核对现有项，避免重复导入。</p>
+</details>
+<details id="outdated" data-terms="未绑定后再修改 新旧版本 已导入未绑定 新旧副本 旧副本 旧版 新版 改完没生效 不一致 保存未更新 待导入 无法确认现有副本是否最新">
+<summary>已导入但没绑定，后来改了规则，旧节点会跟着变吗？</summary>
+<p>不会。保存后，工作台有了新版本，未绑定的旧副本仍保留原内容。即使名字相同，也无法据此认定归属或直接覆盖。</p>
+<p>先重新识别。若内容已不同，保留旧项，复制新生成的导入路径，在 v2rayN 用能区分新旧的别名导入新版。回工作台核对并绑定新项。</p>
+<p><b>验证后再处理旧项</b>　在 v2rayN 把新版设为活动，回首页点「检查加载」。核对通过后，若确定不再使用旧项，再在 v2rayN 手动移除旧项。分不清时保留两项，先核准文件归属。</p>
+</details>
+<details id="drift" data-terms="异常绑定 异常锁定 核对异常绑定 文件漂移 外部已改 文件丢失 找不到文件 已删除 修改过 写入被阻止">
+<summary>已绑定文件丢失或被手改，为什么不能继续写入？</summary>
+<p>工作台无法核准上次授权的副本，会停止更新，保留你的编辑。先在 v2rayN 确认是否换过目录、删除或改过这一项，然后点「重新识别」。</p>
+<p><b>仍异常时</b>　保留原文件和私密备份。核准组合身份后，只解除这一个组合的绑定。按<a href="#outdated">新旧副本步骤</a>重新导入并验证。不要手改数据库、替换运行文件或批量解绑。</p>
+</details>
+</section>
+
+<section class="group">
+<h2><span>02</span>保存与加载</h2>
+<details id="scope" data-terms="保存并更新 选择本次保存范围 仅生成 保存并生成 按范围保存 发布范围 保存范围 只发布一套 草稿 变更预览 取消">
+<summary>首页选了日常，刚才编辑的是社交，怎样只保存一套？</summary>
+<p>首页选中一项、规则页正在编辑一套规则、v2rayN 当前使用一条线路，这三件事相互独立。两页都可点「保存并更新」。第一次用时可能显示「保存并生成」。</p>
+<p>先核对本次采纳哪些规则集和共享节点变更，再核对哪些已绑定的副本会实际写入。只改社交时，只选社交相关的草稿和目标副本。未选的草稿保留。未绑定的组合只在工作台生成。</p>
+<p><b>范围不对时</b>　先取消，检查「查看引用」和共享节点，再重新预览。确认后看首页对应组合的生成与副本状态。想实际切换仍需在 v2rayN 操作。<a href="guide.html#save">看保存图解</a></p>
+</details>
+<details id="backlog" data-terms="只补写 此前待更新 以前待补写 此前待补写 已绑定待写入 没有变更 无变更 保存旧项 不新增版本">
+<summary>没有新变更，如何补写上次漏选的副本？</summary>
+<p>工作台已生成新版，已绑定副本仍沿用上次内容时，再点「保存并更新」。若有别的草稿，先取消对这些草稿的勾选。旧的待补写项默认不选，需主动勾选要写的那份，再确认。</p>
+<p>只补写副本不会新增生成版本。回首页核对待写入状态是否消失。若更新了活动项，再手动重启服务并检查加载。</p>
+<p><b>没有可勾选项时</b>　确认副本是否已一致、尚未绑定或出现异常。没有内容变化也没有待补写时，无需重复保存。</p>
+</details>
+<details id="inspect" data-terms="检查加载 检查加载/核对加载 核对加载 重新核对加载 只读诊断 加载校验 已核对加载 活动项 设为活动 当前线路">
+<summary>「检查加载」「核对加载」和「只读诊断」能看出什么？</summary>
+<p>想知道服务当前用的是哪份配置，可在首页点「检查加载」。设置页的「只读诊断」可核对各组合。验证窗口的「重新核对加载」针对目标组合。它们只查本机，不发起公网请求，不会切换节点。</p>
+<p>先看结论，必要时展开详情。活动记录、运行文件和监听进程都相符，才能确认本次加载。</p>
+<p><b>不匹配时</b>　若当前是另一个节点，要使用目标组合时，请在 v2rayN 将它设为活动。已选中目标但服务仍用旧配置时，请<a href="#reload">重启服务</a>。若无法核实进程，先核对安装位置和当前会话。</p>
+</details>
+<details id="reload" data-terms="重启服务 重载服务 重载 重新加载 已写入待重载 服务仍用旧配置 更新没有生效">
+<summary>写入后一定要「重启服务」吗？</summary>
+<p>只更新了其他组合，当前活动副本没变，可以继续使用。若更新了当前活动副本，等写入完成后，在 v2rayN 手动点「重启服务」。这可能短暂中断连接。</p>
+<p><b>重启后</b>　等服务启动，回首页检查加载。仍不匹配时，先核对目标是否设为活动、是否漏选副本或选了同名旧项。不要反复重启。</p>
+</details>
+<details id="network" data-terms="联网验证 可选出口验证 双出口验证 联网建立对照 联网比较当前组合 对照过期 出口地址 查看IP 复制脱敏结果 灰色">
+<summary>如何联网验证出口？为什么比较按钮是灰色的？</summary>
+<p>在「设置与诊断」选目标组合，打开「可选出口验证」。打开窗口只检查本机。主动点击「联网建立对照」和「联网比较当前组合」才会请求两个地址回显站，无需开启 TUN。</p>
+<p>看两个出口的对照地址和实测地址。每行相同且两个出口可区分时，说明本次比较符合预期。新版本、换组合或对照过期后需重建。反馈时请用「复制脱敏结果」，不要分享含地址的截图。</p>
+<p><b>无法比较时</b>　先看是否加载目标配置，再核对专用检测规则及对照是否有效。若有意让两个检测站走相同出口，可以保留规则，内置比较受限。仅凭此检查不能确定所有程序、域名解析或其他协议的路径。<a href="guide.html#fix-rules">看规则核对图解</a></p>
+</details>
+</section>
+
+<section class="group">
+<h2><span>03</span>规则、组合与存档</h2>
+<details id="refs" data-terms="查看引用 规则集引用 规则集详情 独立复制 共用 共享 基础节点 新建规则集 编辑组合 改名 重名">
+<summary>怎样知道一套规则会影响谁？「独立复制」会复制线路吗？</summary>
+<p>在「分流规则」选中规则集，点「查看引用」。这里只展示使用它的组合。共用同一套时，修改规则会让这些组合一起重新计算。若只想单独改一项，先独立复制，再到首页编辑组合，选用新的规则集。</p>
+<p>独立复制会保留规则、顺序、来源和默认出口。基础节点仍可共用，改动共享节点可能同时影响两套。改规则集名称不会改动 v2rayN 里的别名或改变线路。</p>
+<p><b>引用与预期不同</b>　同名时核对名称后的短编号。检查组合所选的规则集和两侧基础节点，再看保存预览。<a href="guide.html#sets">看两条线路的配对示例</a></p>
+</details>
+<details id="preview" data-terms="试匹配 离线预览 预览组合 规则详情 新增规则 默认出口和策略 AsIs 不确定 预计线路 完全遮挡 检测规则 出口查询">
+<summary>试匹配显示「待核对」，能说明实际走了哪条线吗？</summary>
+<p>「试匹配」只按当前输入推算。它不联网，不改规则，不切换节点。缺少目标地址、域名库、进程或其他运行条件时，相关行可能先命中。后面的出口只是这些行都不匹配时的预计结果。</p>
+<p><b>需要排查时</b>　先核对域名、端口和网络类型，清除筛选后按原顺序查看「规则详情」。完整遮挡可能使后面的规则没机会生效。请先确认阻断或直连的用途，再决定是否调整顺序。<a href="guide.html#rules">看预览图解</a></p>
+</details>
+<details id="rows" data-terms="删除所选规则 清空可见规则 清空筛选 更多 批量删除 清除筛选 全选可见 撤销">
+<summary>怎样只删选中的规则，保留被筛选隐藏的行？</summary>
+<p>筛选只改变显示。核对当前规则集，在表格中选中需要移除的行，点「删除所选规则」，确认数量再继续。表格内 Ctrl+A 只选可见行。</p>
+<p>「更多」里的「清空可见规则」会移除整个当前筛选结果。没有筛选时就是该套的全部行。请核对数量，尤其是直连和阻断规则。</p>
+<p><b>删错时</b>　尚未确认就取消。已写入草稿时可在当前套撤销。清除筛选，核对余下的规则和顺序，再决定是否保存并更新。</p>
+</details>
+<details id="remove" data-terms="删除组合 删除规则集 删除智能节点 删除节点 删除测试组合 手动移除 自定义配置">
+<summary>删除组合和删除规则集，各会移除什么？</summary>
+<p>不再需要某个组合时，先查看它使用的规则集和基础节点。若它正在运行，请先在 v2rayN 切换到保留项。确认不再需要通过旧绑定恢复文件后，再解除这一项的绑定。回首页选中对应组合，核准后删除并保存。</p>
+<p>要删除整套规则，在「分流规则」先点「查看引用」。还有组合使用时，先在首页改绑这些组合。至少保留一套规则。工作台不会替你删除 v2rayN 的自定义节点或文件。</p>
+<p><b>仍看到旧内容时</b>　分别核对首页、v2rayN 和本地存档。确认对应关系后，外部旧项需自己到 v2rayN 处理。无法分辨时先保留。历史版本仍可能含有旧内容。</p>
+</details>
+<details id="history" data-terms="本地存档 预览与清理 仅清理本次 自动清理 关闭自动清理 保留数量 占用 可释放空间 清理中断">
+<summary>怎样清理存档？为什么还有旧版本？</summary>
+<p>想腾出空间时，到「设置与诊断」点「预览与清理」。预览不会删除文件。核实范围后选「仅清理本次」并确认。这会删除可释放的历史，不能撤销，不改变自动清理授权。</p>
+<p>看完成后的清理数和剩余空间。当前版、上版、草稿及绑定恢复所需的记录仍受保护。不要为腾空间反复发布。</p>
+<p><b>清理中断时</b>　先处理文件占用或中断的更新，再重新预览。无法核实、版本残缺时保留现场，不要手工删目录。<a href="guide.html#cleanup-retry">看清理及重试步骤</a></p>
+</details>
+<details id="restore" data-terms="恢复上次文件 回退本地生成版 恢复中断的更新 放弃草稿 备份 还原 回滚">
+<summary>只恢复一份文件，还是回退整个生成版本？</summary>
+<p>有更新中断提示时，先在「设置与诊断」点「恢复中断的更新」。需要恢复一份已绑定的副本时，选择该组合并核对「恢复上次文件」。只想切回上一份项目时，用「回退本地生成版」，再核对需要补写的副本。</p>
+<p>回退前先处理草稿。「放弃草稿」会同时丢弃所有未发布编辑。回退后核对组合列表、绑定和副本状态。若更新了活动副本，手动重启服务再检查加载。</p>
+<p><b>恢复受阻时</b>　先保留私密备份，核实旧版所需的基础节点和文件是否可用。不要改运行文件或拼凑备份。<a href="guide.html#help">看恢复与排错</a></p>
+</details>
+</section>
+<footer><a href="#top">回到搜索</a><a href="guide.html">完整图解</a>只在本机使用。保管好配置和备份。</footer>
+</main>
+<script>
+"use strict";
+const q = document.querySelector("#q");
+const rows = Array.from(document.querySelectorAll("details"));
+const groups = document.querySelectorAll(".group");
+const normalize = text => text.normalize("NFKC").toLowerCase().replace(/\(\s*(?:\d+|数量)\s*\)/g, "").trim();
+const terms = rows.map(row => normalize(row.dataset.terms + " " + row.textContent));
+const statusLine = document.querySelector("#status");
+function search() {
+  const words = normalize(q.value).split(/[\s、，,→「」]+/).filter(Boolean);
+  let count = 0;
+  rows.forEach((row, i) => {
+    row.hidden = !words.every(word => terms[i].includes(word));
+    row.open = !row.hidden && (words.length > 0 || row.id === "unbind");
+    if (!row.hidden) count++;
+  });
+  groups.forEach(group => { group.hidden = !group.querySelector("details:not([hidden])"); });
+  document.querySelector("#empty").hidden = count !== 0;
+  statusLine.textContent = words.length ? "找到 " + count + " 个问题" : "共 " + count + " 个问题，点标题可展开或收起。";
+}
+function fill(value) {
+  q.value = value;
+  search();
+  q.focus();
+}
+function reveal() {
+  const target = rows.find(row => "#" + row.id === location.hash);
+  if (!target && location.hash !== "#top") return;
+  fill("");
+  if (target) {
+    target.open = true;
+    target.querySelector("summary").focus();
+    target.scrollIntoView();
+  }
+}
+document.querySelectorAll("[data-find]").forEach(button => {
+  button.addEventListener("click", () => fill(button.dataset.find));
+});
+document.querySelector("#reset").addEventListener("click", () => fill(""));
+q.addEventListener("input", search);
+q.addEventListener("keydown", event => {
+  if (event.isComposing) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    const first = rows.find(row => !row.hidden);
+    if (first) {
+      first.open = true;
+      first.querySelector("summary").focus();
+      first.scrollIntoView();
+    }
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !event.isComposing) fill("");
+});
+window.addEventListener("hashchange", reveal);
+search();
+reveal();
+</script>
+</body>
+</html>
