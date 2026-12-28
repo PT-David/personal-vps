@@ -46,7 +46,7 @@ jobs:
           Set-Location -LiteralPath $target
           & '.\start.cmd' --smoke
           if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
-          python -B -X utf8 -m unittest -v test_widgets.Hints.test_keyboard_table_hint_and_actual_cell
+          python -B -X utf8 -m unittest -v test_widgets test_widgets.Hints.test_keyboard_table_hint_and_actual_cell
       - name: Verify issue 6 legacy migration, WPF switches and independent updates
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/independent.py

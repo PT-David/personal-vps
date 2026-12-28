@@ -218,7 +218,7 @@ class _Hints:
             if (
                 left < 0
                 or left + width > w.winfo_width()
-                or fonts.nametofont("TkDefaultFont").measure(value) + 14 > width
+                or fonts.nametofont("TkDefaultFont", root=w).measure(value) + 14 > width
             ):
                 content = value[:1000]
             x += left

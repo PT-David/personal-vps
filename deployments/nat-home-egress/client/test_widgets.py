@@ -16,7 +16,14 @@ class Hints(unittest.TestCase):
         widgets.theme(root)
         self.errors = []
         root.report_callback_exception = lambda kind, error, tb: self.errors.append(kind)
-        root.geometry("640x340")
+        root.geometry("640x340+10+10")
+        self.desktop = os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
+        if self.desktop:
+            # Separate test cases must not inherit a real hover over a table or
+            # its overlay while exercising keyboard focus on the same window.
+            root.update()
+            root.event_generate("<Motion>", x=633, y=2, warp=True)
+            root.update()
         bar = widgets.line(root)
         self.check = widgets.button(bar, "检查 v2rayN 当前节点", lambda: None, key="check")
         self.action = widgets.button(bar, "保存并更新", lambda: None, "Primary", "primary")
@@ -127,16 +134,19 @@ class Hints(unittest.TestCase):
         table = widgets.grid(self.root, [("名称", 96), ("状态", 407)])
         widgets.sync(table, [("row", ("很长的组合名称" * 8, "正常"), "")])
         widgets.hint(table, "补写须主动勾选。")
+        self.root.update()
         table.focus("row")
         table.focus_force()
-        self.pause()
-        self.assertIn("补写", self.visible()[0]["text"])
+        self.root.update()
+        self.assertEqual(self.root.focus_get(), table)
+        self.pause(0.9)
+        self.assertEqual([w["text"] for w in self.visible()], ["补写须主动勾选。"])
         x, y, w, h = table.bbox("row", "#1")
         cx, cy = x + w // 2, y + h // 2
         self.assertEqual((table.identify_row(cy), table.identify_column(cx)), ("row", "#1"))
         # On a disposable Windows desktop keep the system pointer over the target,
         # so a real Leave event cannot cancel a synthetic hover.
-        move = os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
+        move = self.desktop
         seen = []
         for event in ("<Enter>", "<Motion>", "<Leave>", "<FocusOut>"):
             table.bind(event, lambda e, name=event: seen.append(name), add="+")
