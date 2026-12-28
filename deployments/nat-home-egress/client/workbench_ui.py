@@ -1,12 +1,13 @@
 """User choices for independently edited rule sets, publication scope and Custom copies."""
 
 import tkinter as tk
+from tkinter.scrolledtext import ScrolledText
 
 import books
 import editor
 import publish
 from common import require
-from widgets import Dialog, confirm, entry, grid, line, sync, text
+from widgets import Dialog, button, confirm, entry, grid, line, sync, text
 
 
 def references(app):
@@ -46,7 +47,7 @@ def edit_set(app, action):
     bar = line(win.body)
     text(bar, "规则集名称", "Text", "left")
     field = entry(bar, value, 34, "name", True)
-    text(win.body, "同名规则集可用名称后的编号区分。", "Muted")
+    text(win.body, "仅在规则集重名时显示短编号。编号不会写进名称。", "Muted")
 
     def apply():
         if action == "rename":
@@ -84,42 +85,131 @@ def drop_set(app):
     )
 
 
-def scope(app):
-    """Do not implicitly accept other sets' unfinished edits or old pending file changes."""
+def _short(value, size=19):
+    if len(value) <= size:
+        return value
+    return value[: size - 8] + "…" + value[-7:]
+
+
+def _context(win, app):
+    home = app.draft.project["modes"].get(app.mode_id())
+    items = [
+        ("首页选择", home["name"] if home else "未选择"),
+        ("正在编辑", app.draft.labels()[app.draft.sid]),
+        ("v2rayN 活动项", getattr(app, "active_summary", "未核对")),
+    ]
+    row = line(win.body, style="Bar", pad=8)
+    for field, value in items:
+        text(row, field + "　" + _short(value, 12), "Bar", "left", fill="x")
+    return [field + "　" + value for field, value in items]
+
+
+def _more(parent, content):
+    """Keep long names, change explanations and file suffixes accessible from the keyboard."""
+
+    def show():
+        dialog = Dialog(parent, "查看详情", "details", 790, 495)
+        box = ScrolledText(dialog.body, font="TkDefaultFont", wrap="word", relief="flat", width=74)
+        box.pack(fill="both", expand=True, pady=6)
+        box.insert("1.0", content())
+        box.configure(state="disabled")
+        dialog.actions.children["cancel"].pack_forget()
+        dialog.present("返回", dialog.destroy)
+        box.focus_set()
+
+    button(parent.actions, "查看详情", show, "Link", "details")
+
+
+def _changes(old, new):
+    if not new:
+        return "移除规则集"
+    if not old:
+        return "新建规则集"
+    labels = []
+    if new["name"] != old["name"]:
+        labels.append("改名")
+    if old["default"] != new["default"]:
+        labels.append("默认出口变化")
+    if old["domainStrategy"] != new["domainStrategy"]:
+        labels.append("域名策略变化")
+    if old["rules"] != new["rules"]:
+        labels.append("规则变化")
+    return "、".join(labels) or ("组合变化" if old == new else "记录变化")
+
+
+def _rule_details(old, new):
+    """Compare by stable rule ID, so a move cannot be reported as an exit change."""
+    previous = dict(zip(old["rule_ids"], old["rules"]))
+    current = dict(zip(new["rule_ids"], new["rules"]))
+    added = len(current.keys() - previous.keys())
+    removed = len(previous.keys() - current.keys())
+    modified = [rid for rid in current if rid in previous and current[rid] != previous[rid]]
+    if added or removed or modified:
+        yield f"新增 {added} 条，移除 {removed} 条，修改 {len(modified)} 条。"
+    if [k for k in previous if k in current] != [k for k in current if k in previous]:
+        yield "已有规则的优先顺序发生变化，请核对重叠条件。"
+    for index, (rid, rule) in enumerate(current.items(), 1):
+        before = previous.get(rid)
+        if not before or before == rule:
+            continue
+        changes = []
+        if before["outboundTag"] != rule["outboundTag"]:
+            start = editor.EXITS[before["outboundTag"]]
+            end = editor.EXITS[rule["outboundTag"]]
+            changes.append(f"目标由{start}改为{end}")
+        if before["enabled"] != rule["enabled"]:
+            changes.append("启用" if rule["enabled"] else "停用")
+        if any(
+            before.get(k) != rule.get(k)
+            for k in before.keys() | rule.keys()
+            if k not in ("enabled", "outboundTag")
+        ):
+            changes.append("条件或其他字段变化")
+        if changes:
+            yield f"第 {index} 条，" + "，".join(changes) + "。"
+
+
+def scope(app, focus=None):
+    """Use the home selection only when explicitly invoked from home. Never move the editor."""
     d = app.draft
     groups, shared = d.pending()
+    target = d.project["modes"][focus]["rule_set"] if focus else d.sid
     single = len(d.project["rule_sets"].keys() | d.saved["rule_sets"].keys()) == 1
-    if single or (not shared and groups <= {d.sid}):
-        return app.preview_scope({d.sid}, shared)
-    win = Dialog(app.root, "选择本次发布范围", "scope", 860, 465)
-    text(win.body, "只把勾选的草稿带入本地版本。其余继续保留，使用上次生成的内容。", "Body", wraplength=780)
+    if single or (not shared and groups <= {target}):
+        return app.preview_scope({target}, shared)
+    win = Dialog(app.root, "选择本次保存范围", "scope", 875, 473)
+    context = _context(win, app)
+    labels = books.labels(d.project, d.saved)
+    source = "首页所选组合引用" if focus else "规则页正在编辑"
+    note = source + "「" + labels[target] + "」。"
+    if target not in groups:
+        note += "这套规则没有待保存的更改。"
+    text(win.body, note, "Strong", wraplength=770)
     text(
         win.body,
-        "点行勾选。共享节点有改动时，下一步会列出引用它的组合。仅补写上次副本可全部不勾选。",
+        "只保存勾选的草稿，其他编辑继续保留。点行或按空格选择。只补写上次的副本时可全部不选。",
         "Muted",
-        wraplength=780,
+        wraplength=770,
     )
     table = grid(
-        win.body, [("发布", 62), ("规则集或节点库", 210), ("草稿变更", 134), ("关联组合", 320)], "groups"
+        win.body, [("保存", 65), ("规则集或节点库", 188), ("草稿变更", 165), ("关联组合", 330)], "groups"
     )
-    chosen = {d.sid} & groups
+    chosen = win.chosen = {target} & groups
     if shared and not d.base:
         chosen.add("shared")
-    labels = {**books.labels(d.saved), **d.labels()}
     rows = []
     for sid in sorted(groups, key=lambda k: labels[k]):
         old = d.saved["rule_sets"].get(sid)
         new = d.project["rule_sets"].get(sid)
-        msg = "已移除" if not new else ("新建" if not old else "规则或组合变化")
         refs = [m["name"] for m in d.project["modes"].values() if m["rule_set"] == sid]
-        rows.append((sid, labels[sid], msg, "、".join(refs) or "未引用"))
+        rows.append((sid, labels[sid], _changes(old, new), "、".join(refs) or "未引用"))
     if shared:
         nodes = d.project["nodes"]
         old = d.saved["nodes"]
         changed = [nid for nid in set(old) | set(nodes) if old.get(nid) != nodes.get(nid)]
         refs = editor.references(d.project, changed)
         rows.append(
-            ("shared", "共享节点与安装设置", f"{len(changed)} 个节点变化", "、".join(refs) or "核对全局依赖")
+            ("shared", "共享节点与安装设置", f"{len(changed)} 个节点变化", "、".join(refs) or "核对全局设置")
         )
 
     def draw():
@@ -135,126 +225,210 @@ def scope(app):
         if key:
             chosen.symmetric_difference_update([key])
             draw()
+        return "break"
 
     def preview():
         win.destroy()
         app.preview_scope(chosen - {"shared"}, "shared" in chosen)
 
+    def details():
+        parts = [*context, "", note]
+        for key, name, message, modes in rows:
+            parts.extend(
+                [
+                    "",
+                    ("本次保存　" if key in chosen else "保留草稿　") + name,
+                    "变更　" + message,
+                    "组合　" + modes,
+                ]
+            )
+        return "\n".join(parts)
+
     table.bind("<ButtonRelease-1>", lambda e: toggle(table.identify_row(e.y)))
     table.bind("<space>", lambda e: toggle(table.focus()))
     draw()
-    win.present("下一步 · 核对影响", preview)
+    if rows:
+        table.focus(rows[0][0])
+    _more(win, details)
+    win.present("下一步，核对副本", preview)
 
 
 class Review(Dialog):
     def __init__(self, app, plan):
-        super().__init__(app.root, "保存并更新智能节点", "publish", 955, 570)
+        super().__init__(app.root, "确认保存与副本更新", "publish", 945, 572)
         self.app = app
         self.plan = plan
         d = app.draft
         self.project = d.candidate(plan["selection"], plan["shared"])
         self.bound = publish.managed(app.folder)
-        labels = {**books.labels(d.saved), **d.labels()}
-        chosen = "、".join(labels[k] for k in plan["selection"])
+        self.labels = books.labels(self.project, d.saved)
+        self.context = _context(self, app)
+        groups, shared = d.pending()
+        chosen = [self.labels[k] for k in plan["selection"]]
         if plan["shared"]:
-            chosen += ("、" if chosen else "") + "共享节点与设置"
-        text(self.body, "本次范围　" + (chosen or "仅核对已生成版本"), "Strong", wraplength=890)
-        diff = plan["rules"]
-        impact = (
-            f"规则共 {diff['before']} → {diff['after']} 条　 ·　 本次配置变化 {len(plan['changed'])} 个　 ·　 "
-            f"此前待补写 {len(plan['backlog'])} 个　 ·　 移除组合 {len(plan['removed'])} 个"
-        )
-        text(self.body, impact, "Body")
+            chosen.append("共享节点与设置")
+        self.scope = "、".join(chosen) or "核对上次生成版"
+        draft_labels = books.labels(d.project, d.saved)
+        deferred = [draft_labels[k] for k in sorted(groups.difference(plan["selection"]))]
+        if shared and not plan["shared"]:
+            deferred.append("共享节点与设置")
+        self.deferred = "、".join(deferred)
+        text(self.body, "本次范围　" + _short(self.scope, 46), "Strong")
+        if deferred:
+            text(self.body, "留在草稿　" + _short(self.deferred, 46), "Muted")
         self.referenced = set().union(*plan["node_refs"].values())
-        if self.referenced:
-            text(
-                self.body, f"共享节点变更涉及 {len(self.referenced)} 个组合，见下表「节点引用」列。", "Muted"
-            )
-        risk = "、".join(editor.EXITS[k] for k in diff["removed_protection"])
-        if risk:
-            text(self.body, "部分规则集已移除或停用原有保护类别　" + risk + "。请核对。", "Warning")
-        if any(
-            editor.warnings(books.view(self.project, sid))
-            for sid in plan["selection"]
-            if sid in self.project["rule_sets"]
-        ):
-            text(self.body, "所选规则集有需留意的匹配项，可返回规则页查看。", "Warning")
+        self.warnings = self._warnings()
+        self.summary = self._summary()
+        text(self.body, self.summary, "Body", wraplength=790)
+        if self.warnings:
+            text(self.body, _short(self.warnings[0], 40) + " 请查看详情。", "Warning")
         text(
             self.body,
-            "点行选择要写入的副本。未勾选的变更只生成到本机，以后可以补写。仅在更新活动副本后才需要在 v2rayN 手动重启服务。",
+            "点行或按空格选择要写入的副本。此前待补写的项目需要主动勾选。只在活动副本更新后手动重启服务。",
             "Muted",
-            wraplength=875,
+            wraplength=790,
         )
-        self.included = set(plan["eligible"]) - set(plan["backlog"])
-        if not plan["creates_version"]:
-            self.included = set(plan["eligible"])
+        # Even a second change to a previously postponed copy needs fresh consent.
+        self.included = set(plan["eligible"]).difference(plan["backlog"], plan["outstanding"])
         self.changes = grid(
             self.body,
             [
-                ("写入", 52),
-                ("智能组合", 167),
-                ("生成影响", 112),
+                ("写入", 58),
+                ("智能组合", 163),
+                ("生成影响", 116),
                 ("节点引用", 78),
-                ("规则集", 156),
-                ("v2rayN 副本", 143),
-                ("文件尾号", 121),
+                ("规则集", 128),
+                ("v2rayN 副本", 134),
+                ("先前进度", 88),
             ],
             "changes",
         )
         self.changes.bind("<ButtonRelease-1>", lambda e: self.toggle(self.changes.identify_row(e.y)))
         self.changes.bind("<space>", lambda e: self.toggle(self.changes.focus()))
+        _more(self, self.details)
         self.present("确认保存", self.approve)
         self.render()
+        if self.changes.get_children():
+            self.changes.focus(self.changes.get_children()[0])
 
-    def render(self):
+    def _summary(self):
         plan = self.plan
-        labels = books.labels(self.project)
-        rows = []
+        waiting = len(set(plan["eligible"]).intersection(plan["outstanding"]))
+        if plan["changed"] or plan["removed"]:
+            message = f"配置变更 {len(plan['changed'])} 项，移除组合 {len(plan['removed'])} 项。"
+        elif plan["creates_version"]:
+            message = "仅保存改名或项目记录，线路配置不变。"
+        else:
+            message = "本次范围没有新变更。"
+        if waiting:
+            message += f"此前有 {waiting} 份待补写。"
+        if self.referenced:
+            message += f"节点库变更涉及 {len(self.referenced)} 个组合。"
+        return message
+
+    def _warnings(self):
+        result = []
+        for sid, diff in self.plan["rule_sets"].items():
+            if sid not in self.project["rule_sets"]:
+                continue
+            name = self.labels[sid]
+            for action in diff["removed_protection"]:
+                result.append(
+                    f"「{name}」不再有启用的{editor.EXITS[action]}规则。原先命中的流量可能改走其他出口，"
+                    "请返回规则页核对原有保护。"
+                )
+            for i, message in editor.warnings(books.view(self.project, sid)).items():
+                result.append(f"「{name}」第 {i} 条。{message}")
+        return result
+
+    def _rows(self):
+        plan = self.plan
         for mid, m in editor.display_modes(self.project):
             allowed = mid in plan["eligible"]
             picked = mid in self.included
-            change = "此前待更新" if mid in plan["backlog"] else "配置不变"
-            if mid in plan["changed"]:
-                change = "本次变更" + (" · 曾欠更新" if mid in plan["outstanding"] else "")
-            status = (
-                "本次写入"
-                if picked
-                else "暂不写入"
-                if allowed
-                else "已一致"
-                if mid in self.bound
-                else "未绑定"
-            )
-            sid = m["rule_set"]
-            rev = self.project["rule_sets"][sid]["revision"]
-            rows.append(
+            changed = mid in plan["changed"]
+            assigned = mid in self.bound
+            if picked:
+                status = "本次写入"
+            elif allowed:
+                status = "仅生成，暂不写入" if changed else "暂不写入"
+            elif assigned:
+                status = "已一致"
+            else:
+                status = "仅生成，未绑定" if changed else "未绑定"
+            yield (
+                mid,
                 (
-                    mid,
-                    (
-                        "✓" if picked else "□" if allowed else "—",
-                        m["name"],
-                        change,
-                        "涉及" if mid in self.referenced else "—",
-                        labels[sid] + f" · v{rev}",
-                        status,
-                        self.bound[mid]["file"][-13:] if mid in self.bound else "—",
-                    ),
-                    "good" if picked else "warn" if allowed else "",
-                )
+                    "✓" if picked else "□" if allowed else "—",
+                    m["name"],
+                    "本次变更" if changed else "配置不变",
+                    "涉及" if mid in self.referenced else "—",
+                    self.labels[m["rule_set"]],
+                    status,
+                    "待补写" if mid in plan["outstanding"] else "—",
+                ),
+                "good" if picked else "warn" if allowed else "",
             )
         for mid in plan["removed"]:
             m = self.app.draft.saved["modes"][mid]
-            rows.append((mid, ("—", m["name"], "本次移除", "—", "—", "无写入", "—"), "warn"))
-        sync(self.changes, rows)
-        action = "确认保存本地版本" if plan["creates_version"] else "完成核对 · 不新增版本"
-        self.accept.configure(text=f"确认更新 {len(self.included)} 个智能节点" if self.included else action)
+            yield (mid, ("—", m["name"], "本次移除", "—", self.labels[m["rule_set"]], "无写入", "—"), "warn")
+
+    def details(self):
+        plan = self.plan
+        saved = self.app.draft.saved
+        parts = [
+            *self.context,
+            "",
+            "本次范围　" + self.scope,
+            "留在草稿　" + (self.deferred or "无"),
+            self.summary,
+            *self.warnings,
+        ]
+        for sid in plan["selection"]:
+            old, new = (p["rule_sets"].get(sid) for p in (saved, self.project))
+            msg = _changes(old, new) if sid in plan["rule_sets"] else "规则内容不变"
+            parts.extend(["", "规则集　" + self.labels[sid], msg])
+            if new:
+                parts.append(
+                    f"版本 {new['revision']}，共 {len(new['rules'])} 条规则，默认走{editor.EXITS[new['default']]}。"
+                )
+                if old and old["rules"] != new["rules"]:
+                    parts.extend(_rule_details(old, new))
+                if old and old["domainStrategy"] != new["domainStrategy"]:
+                    parts.append(
+                        "域名策略由 " + old["domainStrategy"] + " 改为 " + new["domainStrategy"] + "。"
+                    )
+        for nid, refs in plan["node_refs"].items():
+            node = self.project["nodes"].get(nid) or saved["nodes"][nid]
+            names = [self.project["modes"][mid]["name"] for mid in refs]
+            parts.extend(["", "基础节点　" + node["alias"], "引用组合　" + ("、".join(names) or "无")])
+        for mid, (_, name, change, _, label, status, prior), _tag in self._rows():
+            parts.extend(
+                ["", "智能组合　" + name, "规则集　" + label, "生成影响　" + change, "副本　" + status]
+            )
+            if prior != "—":
+                parts.append("先前进度　" + prior)
+            if mid in self.bound:
+                parts.append("已授权的文件尾号　" + self.bound[mid]["file"][-13:])
+        return "\n".join(parts)
+
+    def render(self):
+        sync(self.changes, list(self._rows()))
+        action = "确认保存本地版本" if self.plan["creates_version"] else "完成核对，不新增版本"
+        self.accept.configure(text=f"确认写入 {len(self.included)} 份副本" if self.included else action)
 
     def toggle(self, mid):
         if mid in self.plan["eligible"]:
             self.included.symmetric_difference_update([mid])
             self.render()
+        return "break"
 
     def approve(self):
         self.app.draft._check()
         self.destroy()
+        if not self.plan["creates_version"] and not self.included:
+            self.app.notice(
+                "未写入任何副本，待补写项仍保留。" if self.plan["eligible"] else "本次范围没有变更。"
+            )
+            return
         self.app.write_plan(self.plan, sorted(self.included))

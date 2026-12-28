@@ -18,7 +18,7 @@ def amount(n):
 def totals(p):
     return (
         f"{p['versions']} 个版本　{p['backups']} 份备份　占用 {amount(p['bytes'])}　"
-        f"可释放 {amount(p['free'])}" + ("　·　有待续清理" if p.get("pending_cleanup") else "")
+        f"可释放 {amount(p['free'])}" + ("。有待续清理" if p.get("pending_cleanup") else "")
     )
 
 
@@ -42,7 +42,7 @@ class HistoryBar:
 
     def display(self, plan):
         mode = f"自动保留 {plan['keep']} 版" if plan["enabled"] else "自动清理已关"
-        self.status.set(totals(plan) + "　·　" + mode)
+        self.status.set(totals(plan) + "。" + mode)
         enable(self.disable_btn, plan["enabled"])
 
     def refresh(self):
@@ -97,7 +97,7 @@ class HistoryBar:
 class HistoryDialog(Dialog):
     def __init__(self, bar, plan):
         self.app = bar.app
-        super().__init__(self.app.root, "本地存档 · 预览与清理", "history_preview", 770)
+        super().__init__(self.app.root, "本地存档　预览与清理", "history_preview", 770)
         self.bar = bar
         self.plan = plan
         self.limit = tk.StringVar(value=str(plan["keep"]))

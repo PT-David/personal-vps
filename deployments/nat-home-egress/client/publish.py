@@ -254,6 +254,27 @@ def unique_path(root, items, item):
     return path
 
 
+def _prior_matches(folder, free_hashes):
+    """Previous content is a hint only. Never infer a record ID or grant from it."""
+    if not free_hashes:
+        return set()
+    try:
+        previous = state(folder)["previous"]
+        if not previous:
+            return set()
+        prefix = Path("versions") / identifier(previous)
+        manifest = decode(migration._read(folder, prefix / "manifest.json"))
+        result = set()
+        for mid, expected in manifest["files"].items():
+            if expected in free_hashes:
+                relative = prefix / "import" / (identifier(mid) + ".json")
+                if digest(decode(migration._read(folder, relative))) == expected:
+                    result.add(mid)
+        return result
+    except (AttributeError, OSError, ValueError, KeyError, TypeError, RecursionError):
+        return set()
+
+
 def scan(folder):
     """A missing match is not a grant. Avoid inspecting non-GUID or linked files."""
     _, p, info = current(folder)
@@ -261,22 +282,28 @@ def scan(folder):
     records = managed(folder)
     items = sources.custom_files(root)
     matches = {k: [] for k in info["files"]}
+    occupied = {r["id"] for r in records.values()}
+    free_hashes = set()
     for item in items:
         try:
             path = unique_path(root, items, item)
             if path.stat().st_size > 16 * 1024 * 1024:
                 continue
             h = digest(file_json(path))
+            if item["IndexId"] not in occupied:
+                free_hashes.add(h)
             for mid, value in info["files"].items():
                 if value == h:
                     matches[mid].append(item)
         except (ValueError, OSError, KeyError, TypeError, RecursionError):
             continue
     result = {}
-    occupied = {r["id"] for r in records.values()}
+    old = _prior_matches(folder, free_hashes)
+    unmatched = free_hashes.difference(info["files"].values())
     for mid, h in info["files"].items():
         free = [item for item in matches[mid] if item["IndexId"] not in occupied]
         rec = records.get(mid)
+        old_match = not rec and not free and mid in old
         state_name = "new"
         if rec:
             try:
@@ -288,8 +315,14 @@ def scan(folder):
                 state_name = "drift"
         elif free:
             state_name = "found"
+        elif unmatched or old_match:
+            # There may be unrelated Custom files. Do not assign them by alias,
+            # date or prior hash. Only exact current matches may be enrolled.
+            state_name = "unverified"
         ambiguous = len(free) > 1 or list(info["files"].values()).count(h) > 1
-        result[mid] = dict(status=state_name, matches=matches[mid], available=free, ambiguous=ambiguous)
+        result[mid] = dict(
+            status=state_name, matches=matches[mid], available=free, ambiguous=ambiguous, old_match=old_match
+        )
     return result
 
 
@@ -332,12 +365,15 @@ def enroll_many(folder, choices, confirm=False):
         atomic(folder / "managed.json", known)
 
 
-def unbind(folder, mids, confirm=False):
+def unbind(folder, mids, confirm=False, *, expected=None):
     require(confirm and mids, "请选择需要解除绑定的组合并确认")
     with transaction(folder):
         available(folder)
         known = managed(folder)
-        require(set(mids) <= set(known), "绑定关系已改变，请重新检查")
+        mids = tuple(mids)
+        require(mids and set(mids) <= set(known), "绑定关系已改变，请重新检查")
+        if expected is not None:
+            require(len(mids) == 1 and known[mids[0]] == expected, "绑定关系已改变，请重新检查")
         for mid in set(mids):
             del known[mid]
         atomic(folder / "managed.json", known)

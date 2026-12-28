@@ -35,18 +35,18 @@ details{border-top:1px solid #dbe3eb;padding-bottom:4px}
 table{border-collapse:collapse;width:100%;margin:14px 0}
 td,th{padding:9px 11px;text-align:left;border:1px solid #dae4ea;font-size:15px}
 th{background:#edf5f6}td:first-child{font-weight:bold}
-@media(max-width:660px){main{padding:10px}header,section{padding:14px}body{font-size:15px}td,th{padding:6px;font-size:13px}}
+@media(max-width:660px){main{padding:10px}header,section{padding:14px}body{font-size:15px}td,th{padding:6px;font-size:13px;overflow-wrap:anywhere}}
 @media print{body{background:white}main,section,header{max-width:none;margin:0;padding:8px}header{break-after:page}figure,aside,tr{break-inside:avoid}h2,h3{break-after:avoid}nav{display:none}img{max-height:70vh}}
 </style>
 </head>
 <body>
 <main>
 <header id="start">
-<nav><strong>智能节点工作台</strong><a href="#sets">两条 VLESS</a><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
+<nav><strong>智能节点工作台</strong><a href="faq.html">搜索常见问题</a><a href="#sets">两条 VLESS</a><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
 <h1>两套规则，两条可切换的 VLESS</h1>
-<small>第一阶段验收　·　v2rayN 7.25.6　·　Xray 26.10.10　·　配图沿用旧版隔离示例，新增控件见正文</small>
-<p>让 v2rayN 保持正常运行。在本分支完整的 client 目录中双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。无需管理员权限。按 <kbd>F1</kbd> 可再打开这份图解。</p>
-<aside>已有智能组合？直接看<a href="#sets">如何复制规则集</a>。首次打开旧项目只读取原件，原组合引用「原规则」，已有绑定继续有效。旧版发布包未包含这次增量。</aside>
+<small>第一阶段修订 2 试用。适用于 v2rayN 7.25.6 和 Xray 26.10.10。配图沿用旧版隔离示例，按钮名称及默认勾选范围以新版界面和下文为准。</small>
+<p>让 v2rayN 保持正常运行。把试用包完整解压到新目录，再双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。无需管理员权限。按 <kbd>F1</kbd> 可再打开这份图解。</p>
+<aside>想停止更新一份配置？看<a href="faq.html#unbind">如何解除绑定</a>。已有智能组合？可看<a href="#sets">如何复制规则集</a>。已有多套规则的项目会保留原有引用。早期单套项目首次打开时，原组合引用「原规则」。两种项目已有的绑定均继续保留。</aside>
 <ol>
 <li><strong>确认两个出口。</strong> 工具找到 v2rayN 后，核对每个原节点属于莱卡云还是家宽，确认分组。</li>
 <li><strong>导入一份规则。</strong> 选熟悉的规则集，核对原出站和新的出口。具名出站需手动选出口。</li>
@@ -60,7 +60,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <h2>把同一对基础节点配成「日常」和「社交」</h2>
 <p>新项目可先按下方第 1 至 3 步准备第一套规则和一对 VLESS。已有项目先关旧版，保留私密备份。</p>
 <ol>
-<li>在「分流规则」选第一套，点「查看引用」。改名为「日常」，回首页用「编辑组合」核对日常组合。规则集名称后的短编号用于区分同名项目。原有绑定和 v2rayN 别名保持原样。</li>
+<li>在「分流规则」选第一套，点「查看引用」。改名为「日常」，回首页用「编辑组合」核对日常组合。仅在规则集重名时显示短编号。原有绑定和 v2rayN 别名保持原样。</li>
 <li>点「独立复制」，输入「社交」。复制会保留顺序、启停、例外和来源。到「默认出口和策略」设置未命中的出口，逐行修改需要变化的动作。也可以从「新建」空规则集开始。</li>
 <li>回首页点「新建组合」，选「社交」，再选日常用的同一对 VLESS。名称留空可生成「智能｜社交｜VLESS」。如果只想给日常加 HY2 跳跃，另建一项，明确选择日常和两个跳跃节点即可。</li>
 <li>按下方步骤<a href="#save">保存</a>并<a href="#bind">逐项导入绑定</a>。相同内容或候选不唯一时，按文件尾号核实，请用 Ctrl 逐项选择。无法区分时取消，不要猜选。</li>
@@ -69,7 +69,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <tbody><tr><td>日常 VLESS 和日常 HY2 跳跃</td><td>家宽</td><td>莱卡云</td></tr>
 <tr><td>社交 VLESS</td><td>莱卡云</td><td>家宽</td></tr></tbody></table>
 <p>两套均为 AsIs。精确域名规则不含子域名，所以 www.example.org 与 example.net 各走本套默认出口。仅用试匹配查看，不用访问示例站点。</p>
-<aside>只有引用同一规则集编号的组合才会共享规则编辑。删除前先看引用，在首页改绑全部相关组合，再把改绑和删除一起保存。</aside>
+<aside>只有共用同一套规则的组合才会一起收到该套的规则变更。独立复制后修改一套，不会改变另一套的规则。共享基础节点的变更可能同时影响两套。删除前先看引用，在首页改绑全部相关组合，再把改绑和删除一起保存。</aside>
 </section>
 <section id="first">
 <h2>1　把原节点分到两个出口</h2>
@@ -100,26 +100,36 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <li>在 v2rayN 点「配置项 → 添加自定义配置」。注意另一个相似菜单「添加自定义出站」用途不同。</li>
 <li>点<b>浏览</b>。地址框只读。把路径粘到弹出窗口底部的<b>文件名</b>框，点「打开」。</li>
 <li>别名填「智能 VLESS」。Core 类型选 <b>Xray</b>。Socks 端口保持空白或 0，点「确定」。</li>
-<li>回到本工具首页，等几秒或点「重新识别」。点「绑定已导入的智能节点」，核对名称与文件尾号后确认。其余组合可按需逐组做，也能先导入再一次绑定。</li>
+<li>回到本工具首页，等几秒或点「重新识别」。点「绑定已导入节点」，核对组合和对应的副本。候选容易混淆时，展开详情核对文件尾号。其余组合可按需逐组做，也能先导入再一次绑定。</li>
 </ol>
 <figure><img src="images/05-bind.png" alt="三份唯一匹配的已导入智能节点待用户确认"><figcaption>只预选能唯一对应的文件。用 Ctrl 调整选择。多个相同文件无法分辨时，先取消并在 v2rayN 查明归属。</figcaption></figure>
 <aside><b>为什么要绑定？</b> v2rayN 导入时会另存一份文件。绑定表示允许工具在你以后确认更新时修改这一份。解除绑定会保留原文件和节点。未绑定的组合只更新工具自己的本地文件。</aside>
 <p>准备切换时，在 v2rayN 右键已导入的智能节点，选「设为活动」。回工具点「检查加载」。绑定不会替你切换，显示已绑定也不保证已经加载。</p>
+<h3>停止更新或重新绑定</h3>
+<p>首页选中已绑定的组合，点「解除绑定」。也可到「设置与诊断」的智能节点管理区，选择组合再点「解除绑定」。确认后保留 v2rayN 节点和文件。解除后不能再通过这条绑定恢复旧文件。<a href="faq.html#unbind">查找解绑按钮</a></p>
+<p>若先导入、没绑定就改了规则，旧副本不会随新版本改变。重新识别后仍无法确认时，保留旧项。用有区别的别名导入新版，核对归属并绑定。将新版设为活动，检查加载通过后再决定是否在 v2rayN 手动移除旧项。<a href="faq.html#outdated">核对新旧副本</a></p>
 </section>
 <section id="rules">
 <h2>5　先看预览，再改一份规则</h2>
-<p>「分流规则」上方先选规则集，再切换该套的「预览组合」。看同一行的目标出口和实际对应节点。此操作不改规则，不改 v2rayN 选择。选中一行查看原行号、原名称、映射前后出站。长文字可悬停查看。</p>
-<figure><img src="images/06-rules.png" alt="规则列表显示第 4 条会走当前预览组合中的家宽节点"><figcaption>“试匹配”只做离线判断。地理列表、进程、DNS 和入站等条件无法确认时会提示不确定。</figcaption></figure>
+<p>「分流规则」上方先选规则集，再切换该套的「预览组合」。对照同一行的目标出口和预计线路。预览只做离线推算，实际选择保持原样。选中一行按 Enter 打开「规则详情」，核对完整条件、端口和长名称。在「规则集详情」查看来源和策略。</p>
+<figure><img src="images/06-rules.png" alt="规则列表显示第 4 条会走当前预览组合中的家宽节点"><figcaption>“试匹配”只做离线判断。缺少 IP、域名库或进程等条件时，预览会提示仍需核对的行，并在可判断时列出这些行都不匹配的后续去向。实际出口需要另行验证。</figcaption></figure>
 <h3>只移除本工具里的测试规则</h3>
-<p>搜索「测试-」。检查结果后点表格，按 <kbd>Ctrl</kbd> + <kbd>A</kbd> 只选可见行。也可按住 Ctrl 逐项选，或 Shift 连选。点「删除」并确认一次。其他批量操作可用同样方式选行。</p>
+<p>搜索「测试-」。检查结果后点表格，按 <kbd>Ctrl</kbd> + <kbd>A</kbd> 只选可见行。也可按住 Ctrl 逐项选，或 Shift 连选。点「删除所选规则」，核对数量再确认。筛选不改变优先级。其他批量操作可用同样方式选行。</p>
 <figure><img src="images/07-filter.png" alt="十条里仅三条可见，三条都选中"><figcaption>注意“已选”和“可见”数量。批量移动只在可见位置之间换序。清除筛选后核对完整顺序。</figcaption></figure>
 <figure><img src="images/08-confirm.png" alt="删除前提醒涉及的阻断、直连、全匹配数量及隐藏行数"><figcaption>删除前先核对保护项。确认后在本工具保存草稿。发布前可以点「撤销」。</figcaption></figure>
+<p>「新建规则集」创建一整套空规则。「新增规则」在当前套添加一行。「删除规则集」作用于整套。「更多」里的「清空可见规则」会移除全部可见行，未筛选时就是整套中的全部规则。确认前先核对数量和保护项。</p>
 <p>规则从上到下，先匹配的生效。新增通常放在末尾全匹配规则之前，不自动跳过末尾阻断。要改进程、入站、端口或适用范围，打开「编辑 → 展开高级匹配」。要重新用原件，点「从 v2rayN 导入」，确认是替换全部本地规则还是追加。替换全部不受搜索筛选限制。</p>
 </section>
 <section id="save">
 <h2>6　保存并更新</h2>
-<p>点「保存并更新」。若出现「选择本次发布范围」，只勾选本次确认的规则集和共享变更。未选的草稿会保留。只补写上次的文件时可全部不选。</p>
-<p>下一页核对「本次变更」「此前待更新」和「节点引用」。此处勾选写入哪些已绑定副本。只写日常 VLESS 时，取消勾选日常 HY2 跳跃，重开后仍能补写。社交继续使用自己的规则。重复保存相同内容不会生成新版本。</p>
+<p>首页选中的是要查看的组合，「分流规则」选中的是当前编辑的一套，真正服务中的线路由 v2rayN 的活动选择决定。选择和编辑都不会切换活动项。</p>
+<ol>
+<li>首页或「分流规则」页点「保存并更新」。首次操作可能显示「保存并生成」。核对准备接受的规则集与共享节点变更，先看引用范围。想保留的草稿不要勾选。</li>
+<li>在确认页核对本次变更、受影响组合和要写入的副本。未绑定的项只在工作台生成。若范围不对，先取消。</li>
+<li>本次仅需补写旧项时，先取消对新草稿的勾选。此前待补写项默认不选，请主动勾选需要的副本。没有新变更也没有待补写时，可直接关闭预览。</li>
+</ol>
+<p><a href="faq.html#scope">核对保存范围</a>　<a href="faq.html#backlog">只补写以前的副本</a></p>
+<p>例如，日常规则同时供三项使用。只想写入日常 VLESS 时，确认只勾这一份文件，另外两份重开后仍能补写。社交继续使用自己的规则。重复保存相同内容不会生成新版本。</p>
 <p>首页分别显示草稿、已生成、已写入、当前加载和联网验证。活动副本有更新时，请在 v2rayN 手动重启服务，再回工作台「检查加载」。若只改日常，正在使用的社交配置仍可保持加载。项目版本改变后旧对照失效，需要单独重验。</p>
 <figure><img src="images/09-publish.png" alt="共同规则从十条变七条，预览中可同时确认更新三组智能节点"><figcaption>写入前核实全部绑定并先做备份。文件有外部修改时停止，保留草稿。</figcaption></figure>
 <figure><img src="images/10-reload.png" alt="三组已更新，加载和出口仍需分别验证"><figcaption>活动副本更新后在 v2rayN 手动点一次「重启服务」。要检查哪一组，先确保 v2rayN 当前活动节点就是它，再回本工具点「检查加载」。</figcaption></figure>
@@ -157,7 +167,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <li>如果只是顺序靠后，工具会复用已有规则。混有其他域名、IP 或进程的规则不会整条移动。没有可复用的专用规则时，工具会预览要新增的条目。原规则保留。若移动末条会改变默认 DNS，也会保留末条。</li>
 <li>确认范围后点<b>应用到草稿</b>，在分流规则页核对。可以点「撤销」。准备使用时点<b>保存并更新</b>，确认勾选了目标组合。到 v2rayN 手动点<b>重启服务</b>，等待加载后回来重新建立对照。</li>
 </ol>
-<aside class="warn">修复作用于目标组合引用的规则集，其他共用该套的组合也会受影响。更新后，这两个回显域名会优先于已有的直连和阻断规则。若需要保留对其阻断，取消预览即可。无需开启 TUN 或重新导入节点。</aside>
+<aside class="warn">修复作用于目标组合引用的规则集，其他共用该套的组合也会受影响。若应用修复并更新，两个回显域名会优先于已有的直连和阻断规则。想自行指定检测域名出口时，可取消预览并保留原有规则，内置比较会受限。无需开启 TUN 或重新导入节点。</aside>
 <figure><img src="images/18-rule-diagnosis.png" alt="已建立两条对照，界面标出顺序靠后的两条检测规则"><figcaption>这是示例行号。看自己窗口中「暂不能比较」后的原因，点右边的「预览修复」。</figcaption></figure>
 <figure><img src="images/19-rule-repair.png" alt="两条检测规则均可复用，确认后只改草稿"><figcaption>示例只需复用并置顶。若提示新增，先核对是否应允许该域名优先通行。</figcaption></figure>
 <h3>② 建立对照，再比较当前组合</h3>
@@ -202,7 +212,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <section id="help">
 <h2>恢复与排错</h2>
 <details open><summary>旧版本升级后需要从头输入吗？</summary>
-<p>旧项目首次打开会在内存中映射成一套，旧组合编号与绑定继续有效。首次改写前，工具把旧草稿和恢复所需原件保存在 <code>original-v3</code> 并核对清单。请勿同时运行新旧两版。「迁移旧设置」仅用于更早的 2.0。未确认的表单不会自动提交。</p>
+<p>旧的单套项目首次打开会在内存中映射成一套，旧组合编号与绑定继续有效。首次改写前，工具把旧草稿和恢复所需原件保存在 <code>original-v3</code> 并核对清单。请勿同时运行新旧两版。「迁移旧设置」仅用于更早的 2.0。未确认的表单不会自动提交。</p>
 <p>若升级中断，保留整个目录并先处理「恢复中断的更新」。要退回原工具，先关闭工作台，备份现状。在独立目录核实升级前原件，使用干净的旧版数据目录，避免混合两种格式。若已经更新过外部副本，须先逐个核对文件与备份。迁移原件不含 v2rayN 数据库。</p></details>
 <details open><summary>生成失败，或出现“外部已改”怎么办？</summary>
 <p>继续使用原普通节点。按提示核对来源、版本、证书、入站与规则，改好后重试。外部变化不会被覆盖。若要保留外部文件，到「设置与诊断」选对应组合，解除绑定。若提示更新中断，先用「恢复中断的更新」。不要直接编辑数据库、运行配置或工具的备份。</p></details>
@@ -211,7 +221,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <details><summary>只读检查和可选出口验证有什么区别？</summary>
 <p>只读诊断不请求公网。「设置与诊断 → 可选出口验证」才允许你主动访问两个 IPv4 回显站。确认检测规则优先级时请特别核实原有阻断。建立对照和联网比较都需要主动操作。结果只代表这两个站和本次会话，不代表所有流量的路径。</p></details>
 <aside class="warn"><strong>本地文件含明文凭据。</strong> 保护好 <code>%LOCALAPPDATA%\VPS-P3D2</code>、导入文件与备份。不要上传、同步或把原始诊断截图发给别人。需要反馈时使用「复制脱敏结果」。</aside>
-<p><a href="#start">回到最短操作路径 ↑</a></p>
+<p><a href="faq.html">按按钮名称查找常见问题</a>　<a href="#start">回到最短操作路径 ↑</a></p>
 </section>
 </main>
 </body>

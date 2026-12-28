@@ -329,7 +329,12 @@ class Driver:
         assert self.app.p == saved and self.app.stage == 4
         self.snap("03-presets")
         self.click("next")
-        assert self.app.stage == 5 and len(self.app.p["modes"]) == 3 and self.app.action == "copy"
+        self.confirm("publish")
+        assert (
+            self.app.stage == 5
+            and len(self.app.p["modes"]) == 3
+            and self.app.primary["text"] == "保存并更新"
+        )
         assert not self.app.draft.dirty and self.app.draft.base
         print(
             "UI startup",
@@ -349,7 +354,7 @@ class Driver:
         for j, mid in enumerate(app.modes.get_children()):
             if app.mode_id() != mid:
                 self.row(app.modes, mid)
-            key = "copy_path" if app.action == "bind" else "primary"
+            key = "copy_path"
             assert find(self.scope(), key)["text"] == "复制导入路径"
             self.click(key)
             src = Path(self.root.clipboard_get())
@@ -384,9 +389,12 @@ class Driver:
                 assert not path.exists()
                 shutil.copyfile(src, path)
             paths[mid] = path
-        self.wait(lambda: app.action == "bind" and all(v["status"] == "found" for v in app.scanned.values()))
+        self.wait(
+            lambda: app.quick_bind.instate(["!disabled"])
+            and all(v["status"] == "found" for v in app.scanned.values())
+        )
         assert not publish.managed(self.folder) and not app.loaded
-        self.click("primary")
+        self.click("bind")
         assert len(find(self.scope(), "bindings").selection()) == 3
         self.snap("05-bind")
         self.confirm("bind")
@@ -431,6 +439,7 @@ class Driver:
         self.fill("inboundTag", "socks")
         self.confirm("rule_edit")
         self.click("save")
+        self.confirm("publish")
         assert self.app.draft.base and len(self.app.p["modes"]) == 3 and len(self.app.p["rules"]) == 10
         assert not publish.managed(self.folder)
         print(
@@ -518,6 +527,7 @@ class Driver:
         self.confirm()
         assert app.p["rule_ids"] == ids[:6] + [ids[8], ids[6], ids[7], ids[9]]
         self.click("undo")
+        self.click("more_rules")
         self.click("clear_rows")
         self.confirm()
         assert app.p["rule_ids"] == ids[:6] + ids[9:]
@@ -576,6 +586,8 @@ class Driver:
         assert paths[mid].read_bytes() == first[mid] and app.scanned[mid]["status"] == "outdated"
         assert all(paths[k].read_bytes() == second[k] for k in paths if k != mid)
         self.click("primary")
+        assert not self.scope().included
+        self.row(self.scope().changes, mid)
         self.confirm("publish")
         assert all(paths[k].read_bytes() == second[k] for k in paths)
         version = publish.state(self.folder)

@@ -284,6 +284,8 @@ def independent(root, folder, pid, evidence, a, b, av, bv, ah):
             ui.click("check")
         ui.click("primary")
         assert ui.scope().plan["backlog"] == [ah] and not ui.scope().plan["changed"]
+        assert not ui.scope().included
+        ui.row(ui.scope().changes, ah)
         version = publish.state(folder)
         ui.confirm("publish")
         assert version == publish.state(folder) and ui.app.scanned[ah]["status"] == "bound"
@@ -347,7 +349,16 @@ def same_settings(before, after, step, native=False):
         extra = current.keys() - values.keys()
         changed = {key for key, value in values.items() if key not in current or current[key] != value}
         if extra or changed:
-            print("stage1 settings", step, group, "defaults added", len(extra), "changed", len(changed), flush=True)
+            print(
+                "stage1 settings",
+                step,
+                group,
+                "defaults added",
+                len(extra),
+                "changed",
+                len(changed),
+                flush=True,
+            )
         assert not changed and (native or not extra)
 
 
@@ -401,7 +412,7 @@ def run(root, files, pid):
     same_settings(imported, bound, "third native import", native=bool(pid))
     ui = desktop.Driver(folder, evidence)
     try:
-        ui.click("bind" if ui.app.action != "bind" else "primary")
+        ui.click("bind")
         ui.confirm("bind")
         assert all(item["status"] == "bound" for item in ui.app.scanned.values())
     finally:

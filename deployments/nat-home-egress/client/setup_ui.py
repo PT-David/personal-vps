@@ -29,7 +29,7 @@ def rule_targets(row):
         )
         if row.get(k)
     ]
-    return " · ".join(sep + ("、".join(row[k]) if isinstance(row[k], list) else row[k]) for k, sep in fields)
+    return "　".join(sep + ("、".join(row[k]) if isinstance(row[k], list) else row[k]) for k, sep in fields)
 
 
 def kind_of(row):
@@ -39,7 +39,7 @@ def kind_of(row):
         fm = decode(row["Finalmask"] or "{}")
         return "跳跃 HY2" if any(v.get("type") == "udphop" for v in fm.get("udp", [])) else "固定 HY2"
     except (TypeError, ValueError, AttributeError):
-        return "HY2 · 待核对"
+        return "HY2　待核对"
 
 
 def unique_name(alias, used):
@@ -73,7 +73,7 @@ class NodePicker:
             if k not in self.existing
         }
         row = line(parent)
-        text(row, "v2rayN 本地节点库 · 只读", "Strong", "left")
+        text(row, "v2rayN 本地节点库　只读", "Strong", "left")
         text(
             row,
             "可按 Ctrl 或 Shift 多选。只添加已分组的节点。"
@@ -132,7 +132,7 @@ class NodePicker:
                 assigned = self.old["exit"]
             state = EXITS.get(assigned, "不添加")
             if i in self.existing:
-                state += " · 已添加"
+                state += "　已添加"
             vals = self.names[i], kind_of(r), EXITS.get(hint, "请手动分组"), state
             if words in " ".join(vals).casefold():
                 lines.append((i, vals, "muted" if i in self.existing else "good" if assigned else ""))
@@ -221,7 +221,7 @@ class NodePicker:
         win = Dialog(
             self.dialog or self.app.root, "确认替换节点" if self.old else "确认添加节点", "paste_preview"
         )
-        text(win.body, "已识别　" + info["form"] + "　·　" + KINDS[info["kind"]], "Accent")
+        text(win.body, "已识别　" + info["form"] + "。" + KINDS[info["kind"]], "Accent")
         text(win.body, info["note"], "Body", wraplength=590)
         raw = info["alias"] or KINDS[info["kind"]] + " 节点"
         used = {n["alias"].casefold() for n in self.app.p["nodes"].values()}
@@ -238,7 +238,7 @@ class NodePicker:
             item = nodes.candidate(info["outbound"], self.old["exit"], self.old["alias"])
             text(
                 win.body,
-                "将替换来源　" + raw + "　·　" + ("、".join(nodes.changes(self.old, item)) or "参数相同"),
+                "将替换来源　" + raw + "。" + ("、".join(nodes.changes(self.old, item)) or "参数相同"),
                 "Warning",
                 wraplength=590,
             )
@@ -290,7 +290,7 @@ class Importer:
         if clipboard is None:
             opts = sources.routes(app.data())
             self.options = {
-                f"{j + 1} · {r['Remarks']}（{r['RuleNum']} 条）" + (" · 当前" if r["IsActive"] else ""): r
+                f"{j + 1}　{r['Remarks']}（{r['RuleNum']} 条）" + ("　当前" if r["IsActive"] else ""): r
                 for j, r in enumerate(opts)
             }
             text(bar, "v2rayN 原规则（只读）", "Strong", "left")
@@ -301,7 +301,7 @@ class Importer:
             )
             self.source.set(default or next((k for k, v in self.options.items() if v["RuleNum"]), ""))
         else:
-            text(bar, "剪贴板规则 · 仅导入本工具", "Strong", "left")
+            text(bar, "剪贴板规则　仅导入本工具", "Strong", "left")
         if app.p["rules"]:
             combo(bar, self.mode, ("替换全部本地规则", "追加到本地末尾"), 17, "operation", self.paint)
         bottom = line(parent, side="bottom")
@@ -398,7 +398,7 @@ class Importer:
                     str(j),
                     (
                         j + 1,
-                        ("" if r["enabled"] else "停 · ") + r.get("remarks", ""),
+                        ("" if r["enabled"] else "停　") + r.get("remarks", ""),
                         tag,
                         EXITS.get(mapped, "请选择出口"),
                         rule_targets(r),
@@ -435,7 +435,7 @@ class Importer:
             alert.append(f"有 {len(issues)} 行需留意，导入后可在分流规则页查看。不会自动删除或添加测试规则")
         self.detail.set("\n".join(alert))
         self.msg.set(
-            f"本工具规则 {diff['before']} → {diff['after']} 条　·　默认{EXITS[p['default']]}　·　{p['domainStrategy']}。仅用于智能节点。"
+            f"本工具规则 {diff['before']} → {diff['after']} 条。默认{EXITS[p['default']]}。{p['domainStrategy']}。仅用于智能节点。"
         )
 
     def done(self):
