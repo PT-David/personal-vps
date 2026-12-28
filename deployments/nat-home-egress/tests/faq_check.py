@@ -51,6 +51,45 @@ QUERIES = {
     "重载服务": "reload",
     "新旧版本": "outdated",
     "绑定操作": "bind",
+    "删除测试组合": "remove",
+    "确认从项目移除": "remove",
+    "从当前项目移除组合": "remove",
+    "核对并解除这一项绑定": "external",
+    "副本缺失": "external",
+    "写入已锁定": "external",
+    "确认一次性清理": "filtered",
+    "清理结果与保留原因": "filtered",
+    "恢复草稿": "restore",
+    "恢复不同步的草稿": "restore",
+    "找回草稿": "restore",
+    "更新自动清理设置": "history",
+    "重新预览": "filtered",
+    "同时移除独立规则集": "remove",
+    "删除规则集": "remove",
+    "已停用": "layers",
+    "项目里已删": "layers",
+    "磁盘上仍有历史": "layers",
+    "正在使用": "external",
+    "导入未绑定": "external",
+    "先在 v2rayN 删除": "external",
+    "手改文件": "external",
+    "两份同内容": "external",
+    "已移除": "filtered",
+    "筛查组合": "filtered",
+    "按组合清理": "filtered",
+    "确认清理": "filtered",
+    "混合快照": "protected",
+    "上版": "protected",
+    "无法确认归属": "protected",
+    "历史 恢复": "restore",
+    "旧版数据目录": "directories",
+    "VPS-P3": "directories",
+    "vps-p3d": "directories",
+    "VPS-P3D2": "directories",
+    "可逆改名": "directories",
+    "迁移旧设置": "upgrade",
+    "original-v3": "upgrade",
+    "升级回退": "upgrade",
 }
 
 
@@ -69,6 +108,9 @@ def check_files():
             assert path in ("", target)
             if key:
                 assert f'id="{key}"' in (html if not path else linked)
+    readme = (CLIENT / "README.md").read_text(encoding="utf-8")
+    for target, key in re.findall(r"\]\((faq\.html|guide\.html)#([^()]+)\)", readme):
+        assert f'id="{key}"' in (page if target == "faq.html" else guide), key
     assert len(set(re.findall(r'src="(images/[^"]+)"', guide))) == 21
     (script,) = re.findall(r"<script>(.*?)</script>", page, re.DOTALL)
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode("ascii")
@@ -93,6 +135,12 @@ def check_search():
         for query, section in QUERIES.items():
             field.fill(query)
             assert page.locator("details#" + section).is_visible(), section
+        for query, section in [("删除组合", "remove"), ("旧版数据目录", "directories")]:
+            page.locator(f'button[data-find="{query}"]').click()
+            assert field.input_value() == query
+            assert page.locator(f"details#{section}[open]").is_visible()
+            field.press("Enter")
+            assert page.locator(f"details#{section} summary:focus").count() == 1
         field.fill("missing-sample-987")
         assert page.locator("details:visible").count() == 0
         assert page.locator("#empty").is_visible()
@@ -106,6 +154,13 @@ def check_search():
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             page.locator("#reset").click()
             assert field.input_value() == ""
+            field.fill("旧版数据目录")
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.locator("#directories a[href='#upgrade']").click()
+            page.locator("details#upgrade[open] summary:focus").wait_for(state="visible", timeout=2500)
+            page.locator("#reset").click()
+            page.locator("footer a[href='#top']").click()
+            page.locator("#q:focus").wait_for(state="visible", timeout=2500)
         field.fill("旧副本")
         page.locator("#outdated summary").click()
         page.locator("#reset").click()

@@ -1,7 +1,7 @@
 name: P3D Windows
 on:
   push:
-    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1, codex/workbench-revision2]
+    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1, codex/workbench-revision2, codex/workbench-removal]
     paths:
       - deployments/nat-home-egress/client/**
       - deployments/nat-home-egress/tests/**
@@ -55,6 +55,12 @@ jobs:
       - name: Verify issue 8 isolated A and B imports, stale copy protection and selected writes
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/revision.py
+      - name: Verify issue 9 portable upgrade and reversible return to the previous trial
+        shell: pwsh
+        run: python -B -X utf8 deployments/nat-home-egress/tests/upgrade.py
+      - name: Exercise project-only removal, active profile guards and protected history with WPF
+        shell: pwsh
+        run: python -B -X utf8 deployments/nat-home-egress/tests/removal.py
       - name: Run client regression suite
         shell: pwsh
         run: |

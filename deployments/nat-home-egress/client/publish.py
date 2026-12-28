@@ -187,7 +187,7 @@ def _stage(p, folder, preview, expected=None):
             shutil.rmtree(temp)
 
 
-def rollback(folder=DEFAULT, *, workspace=None):
+def rollback(folder=DEFAULT, *, workspace=None, expected=None):
     with transaction(folder):
         available(folder)
         drafts = None
@@ -199,9 +199,11 @@ def rollback(folder=DEFAULT, *, workspace=None):
                 drafts = (file_json(folder / "draft.json"), None)
         s = state(folder)
         root, project, manifest = revision(folder, s["previous"])
+        require(expected is None or expected == digest([s, manifest]), "历史已改变，请重新查看回退清单。")
         sources.check_version(project["location"])
         require(
-            {mid: digest(obj) for mid, obj in compose.generate(project).items()} == manifest["files"],
+            (not project["modes"] and project["schema"] == 4)
+            or {mid: digest(obj) for mid, obj in compose.generate(project).items()} == manifest["files"],
             "旧版与现有节点或防护基线不符，拒绝回退。请使用保留的原节点并核对来源",
         )
         for mid in manifest["files"]:
@@ -374,6 +376,9 @@ def unbind(folder, mids, confirm=False, *, expected=None):
         require(mids and set(mids) <= set(known), "绑定关系已改变，请重新检查")
         if expected is not None:
             require(len(mids) == 1 and known[mids[0]] == expected, "绑定关系已改变，请重新检查")
+        import history
+
+        history.record_backups(folder, known)
         for mid in set(mids):
             del known[mid]
         atomic(folder / "managed.json", known)
@@ -461,10 +466,14 @@ def _rollback_files(folder, pending):
     (folder / "pending.json").unlink()
 
 
-def recover(folder, confirm=False):
+def recover(folder, confirm=False, *, expected=None):
     require(confirm, "请明确确认恢复到更新前的状态")
     with transaction(folder):
-        _rollback_files(folder, file_json(folder / "pending.json"))
+        pending = file_json(folder / "pending.json")
+        require(expected is None or digest(pending) == expected, "待恢复批次已改变。请重新核对清单。")
+        if pending["before"]["active"]:
+            revision(folder, pending["before"]["active"])
+        _rollback_files(folder, pending)
 
 
 def _write_draft(folder, doc):
@@ -484,6 +493,9 @@ def _commit(folder, after, updates, drafts=None):
     records = managed(folder)
     updated = dict(records)
     if updates:
+        import history
+
+        history.record_backups(folder, records)
         (folder / "backups").mkdir(exist_ok=True, mode=0o700)
     paths = {}
     for mid, (data, version) in updates.items():
@@ -509,6 +521,8 @@ def _commit(folder, after, updates, drafts=None):
         pending["drafts"] = drafts
     atomic(folder / "pending.json", pending)
     try:
+        if updates:
+            history.record_backups(folder, updated, staged=True)
         for mid, (data, _) in updates.items():
             path, original = paths[mid]
             require(

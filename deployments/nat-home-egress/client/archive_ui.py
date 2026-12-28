@@ -5,7 +5,9 @@ from tkinter import ttk
 
 import history
 from common import reason, require
-from widgets import Dialog, button, confirm, enable, entry, line, text
+from widgets import Dialog, button, combo, confirm, enable, entry, line, text
+
+ALL = "全部存档"
 
 
 def amount(n):
@@ -101,36 +103,32 @@ class HistoryDialog(Dialog):
         self.bar = bar
         self.plan = plan
         self.limit = tk.StringVar(value=str(plan["keep"]))
+        self.scope = tk.StringVar(value=ALL)
+        selector = line(self.body, space=2)
+        text(selector, "筛查组合", "Text", "left")
+        self.picker = combo(selector, self.scope, [ALL], 36, "archive_mode")
         text(
-            self.body,
-            "自动清理已开启" if plan["enabled"] else "自动清理已关闭，未确认前保留所有历史。",
+            selector,
+            "自动清理已开启" if plan["enabled"] else "自动清理已关闭",
             "Accent",
+            "left",
         )
-        controls = line(self.body, space=8)
+        controls = line(self.body, space=2)
         text(controls, "保留最近", "Text", "left")
         entry(controls, self.limit, 6, "keep")
-        text(controls, "个完整版本", "Text", "left")
+        text(controls, "个全库版本", "Text", "left")
         self.preview_btn = button(controls, "重新预览", self.preview, key="preview")
-        ttk.Separator(self.body).pack(fill="x", pady=6)
+        text(controls, "筛选后只清独有存档，自动设置不变。", "Muted", "left")
+        ttk.Separator(self.body).pack(fill="x", pady=4)
         self.summary = tk.StringVar()
         self.detail = tk.StringVar()
+        self.notes = tk.StringVar()
         text(self.body, self.summary, "Strong")
         text(self.body, self.detail, "Warning", wraplength=690)
+        text(self.body, self.notes, "Body", wraplength=690)
         text(
             self.body,
-            "额外保护当前版、上一版、绑定及恢复所需整套版本、草稿来源和在用备份。相同时间的边界版本一并保留。",
-            "Body",
-            wraplength=690,
-        )
-        text(
-            self.body,
-            "只清理本工具中可核实且不再需要的历史和旧备份，不删除 v2rayN 文件。清理不可撤销。",
-            "Body",
-            wraplength=690,
-        )
-        text(
-            self.body,
-            "保存自动清理设置本次不删文件。以后仅在发布有变化且草稿处理完成后执行。手动清理只执行一次，不改变保留设置。",
+            "清理不可撤销。仅处理本工具的存档，不删除 v2rayN 副本、迁移原件和未知文件。手动清理不改变自动设置。",
             "Muted",
             wraplength=690,
         )
@@ -142,42 +140,65 @@ class HistoryDialog(Dialog):
         )
         self.present("仅清理本次…", self.manual)
         self.trace = self.limit.trace_add("write", self.invalidate)
+        self.scope_trace = self.scope.trace_add("write", self.invalidate)
         self.render(plan)
 
     def destroy(self):
         if getattr(self, "trace", None):
             self.limit.trace_remove("write", self.trace)
+            self.scope.trace_remove("write", self.scope_trace)
             self.trace = None
         super().destroy()
         # Release Tcl variables on this UI callback, even if widgets keep the dialog in a cycle.
-        self.limit = self.summary = self.detail = None
+        self.limit = self.summary = self.detail = self.notes = self.scope = None
 
     def invalidate(self, *_):
         self.plan = None
-        self.summary.set("保留数量已改变，请重新预览。")
-        self.detail.set("未执行清理")
+        self.summary.set("范围或保留数量已改变，请重新预览。")
+        self.detail.set("未执行清理。")
+        self.notes.set("如需调整自动设置，请选择「全部存档」。")
         enable(self.auto_btn, False)
         enable(self.accept, False)
 
     def preview(self):
         value = self.limit.get().strip()
+        choice = self.scope.get()
+        require(choice in self.ids, "筛查组合已变化，请重新打开预览。")
+        mid = self.ids[choice]
         require(
             value.isdecimal() and len(value) <= 4 and int(value) > 0, "保留数量应为 1 到 9999 之间的整数"
         )
         self.app.later(
-            "重新计算可释放空间", lambda: history.preview(self.app.folder, int(value)), self.render, self
+            "重新计算可释放空间",
+            lambda: history.preview(self.app.folder, int(value), mid=mid),
+            self.render,
+            self,
         )
 
     def render(self, plan):
+        self.ids = {ALL: None, **{v: k for k, v in plan["choices"].items()}}
+        self.picker.configure(values=list(self.ids))
+        mid = plan["mid"]
+        self.scope.set(plan["choices"][mid] if mid else ALL)
         self.plan = plan
         self.summary.set(totals(plan))
         resume = "上次清理中断，确认后先处理已核验的剩余项目。" if plan["pending_cleanup"] else ""
-        self.detail.set(
-            resume
-            + f"本次可移除 {plan['drop_versions']} 个完整版本、{plan['drop_backups']} 份备份。"
-            + f"恢复引用保护 {plan['protected']} 个版本。跳过 {plan['ignored']} 个未识别项。"
-        )
-        enable(self.auto_btn, True)
+        count = f"本次可移除 {plan['drop_versions']} 个完整版本、{plan['drop_backups']} 份备份。"
+        if mid:
+            self.detail.set(f"仅筛查「{self.scope.get()}」。{resume}{count}")
+            self.notes.set(history.remaining(plan))
+        else:
+            self.detail.set(
+                resume
+                + count
+                + f"恢复引用保护 {plan['protected']} 个版本和 {plan['held']} 份备份。"
+                + f"保留 {plan['unknown']} 份归属不明的备份及 {plan['ignored']} 个未识别项。"
+            )
+            self.notes.set(
+                "全部存档包括混合快照。额外保护当前版、上一版、绑定和恢复所需版本、草稿来源及在用备份。保留边界同一时间的所有版本。\n"
+                "保存自动设置本次不删文件。以后仅在发布有变化且草稿处理完成后执行。"
+            )
+        enable(self.auto_btn, not mid)
         enable(self.accept, plan["free"] > 0 or plan["pending_cleanup"])
         self.fit()
 
@@ -199,16 +220,27 @@ class HistoryDialog(Dialog):
 
         def go():
             self.destroy()
+
+            def completed(result):
+                self.bar.completed(result_text(result))
+                if result.get("remaining"):
+                    win = Dialog(self.app.root, "清理结果与保留原因", "history_result", 700)
+                    text(win.body, result_text(result), "Strong")
+                    text(win.body, result["remaining"], "Body", wraplength=615)
+                    win.actions.children["cancel"].pack_forget()
+                    win.present("关闭", win.destroy)
+
             self.app.later(
                 "复核并清理本地存档",
                 lambda: history.cleanup(self.app.folder, plan, True),
-                lambda result: self.bar.completed(result_text(result)),
+                completed,
             )
 
         confirm(
             self,
             "确认一次性清理",
-            ("将先完成上次已确认的清理，即使只剩空目录或清理记录。" if plan["pending_cleanup"] else "")
+            f"范围为「{self.scope.get()}」。"
+            + ("将先完成上次已确认的清理，即使只剩空目录或清理记录。" if plan["pending_cleanup"] else "")
             + f"本次选中 {plan['drop_versions']} 个完整旧版本和 {plan['drop_backups']} 份旧备份，"
             + f"预计释放 {amount(plan['free'])}。此操作不可撤销，自动清理设置不变。",
             "确认清理",
