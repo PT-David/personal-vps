@@ -151,6 +151,8 @@ class Hints(unittest.TestCase):
         for event in ("<Enter>", "<Motion>", "<Leave>", "<FocusOut>"):
             table.bind(event, lambda e, name=event: seen.append(name), add="+")
         table.event_generate("<Motion>", x=cx, y=cy, warp=move)
+        if not move:
+            table.event_generate("<Enter>", x=cx, y=cy)
         self.pause(0.85)
         if move:
             self.assertEqual(table.winfo_containing(*table.winfo_pointerxy()), table)

@@ -171,14 +171,14 @@ class _Hints:
 
     def __init__(self, root):
         self.root = root
-        self.owner = self.job = self.popup = None
+        self.owner = self.job = self.popup = self.key = None
         for pattern in ("<Escape>", "<ButtonPress>", "<MouseWheel>", "<FocusOut>"):
             root.bind_all(pattern, lambda e: self.hide(), add="+")
 
     def hide(self, owner=None):
         if owner is not None and self.owner is not owner:
             return
-        self.owner = None
+        self.owner = self.key = None
         if self.job is not None:
             self.root.after_cancel(self.job)
             self.job = None
@@ -188,7 +188,7 @@ class _Hints:
 
     def schedule(self, w, key=None):
         self.hide()
-        self.owner = w
+        self.owner, self.key = w, key
         self.job = self.root.after(450, self.show, w, key)
 
     def show(self, w, key):
@@ -377,15 +377,13 @@ def cell_hint(table):
     """Show clipped cells without making another window or stealing focus."""
     tips = _tips(table)
     hint(table, "")
-    active = None
-
     def hover(e):
-        nonlocal active
-        key = table.identify_row(e.y), table.identify_column(e.x)
-        if key == active and tips.owner is table:
-            return
-        active = key
-        tips.schedule(table, key if all(key) and key[1] != "#0" else None)
+        row, col = table.identify_row(e.y), table.identify_column(e.x)
+        key = (row, col) if row and col and col != "#0" else None
+        # Windows can dispatch Enter *after* Motion. FocusIn or the generic
+        # Enter handler may have replaced the pending cell with a generic hint.
+        if tips.owner is not table or tips.key != key:
+            tips.schedule(table, key)
 
     table.bind("<Enter>", hover, add="+")
     table.bind("<Motion>", hover, add="+")
