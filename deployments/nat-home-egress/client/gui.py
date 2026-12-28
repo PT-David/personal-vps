@@ -16,11 +16,12 @@ import history
 import nodes
 import policy
 import publish
+import removal
 import sources
 import verification_ui
 import verify_windows as verify
 import workbench_ui
-from common import DEFAULT, reason, require
+from common import DEFAULT, digest, file_json, reason, require
 from rules_ui import RuleBook
 from setup_ui import EXITS, KINDS, Importer, NodePicker
 from widgets import (
@@ -103,7 +104,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 2 试用")
+        root.title("智能节点工作台　修订 3 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -114,7 +115,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 9))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 2 试用", "Hint", "left")
+        text(header, "修订 3 试用", "Hint", "left")
         self.meta = tk.StringVar()
         self.status = tk.StringVar()
         button(header, "常见问题", lambda: self.help_page("faq.html"), "Link", "faq", True)
@@ -742,25 +743,55 @@ class App:
 
     def remove_mode(self):
         mid = self.mode_id()
-        require(
-            mid not in publish.managed(self.folder), "组合仍有关联，请先在设置中解除绑定。原智能节点不会删除"
-        )
+        require(mid, "请先在首页选择要移除的组合。")
+        self.later("核对组合、绑定和存档", lambda: removal.preview(self.draft, mid), self.review_removal)
 
-        def remove():
-            draft = deepcopy(self.p)
-            del draft["modes"][mid]
-            self.commit(draft, "已移出本地组合，v2rayN 未改变。")
-            self.guide()
-
-        confirm(
-            self.root,
-            "移除组合",
-            "仅移除本工具的「"
-            + self.p["modes"][mid]["name"]
-            + "」。保留 v2rayN 里的自定义节点及原普通节点。",
-            "移除",
-            remove,
+    def review_removal(self, plan):
+        win = Dialog(self.root, "从当前项目移除组合", "remove_mode", 806, 580)
+        win.plan = plan
+        drop = tk.BooleanVar(win, value=False)
+        text(
+            win.body,
+            plan["blocked"] or "只保存本次移除。其他草稿继续保留。历史和外部副本需分开处理。",
+            "Warning" if plan["blocked"] else "Strong",
+            wraplength=720,
         )
+        check = ttk.Checkbutton(win.body, name="drop_exclusive", text="同时移除独立规则集", variable=drop)
+        check.pack(side="bottom", anchor="w", pady=4)
+        enable(check, plan["can_remove"] and plan["exclusive"])
+        self.read_list(win, plan["details"])
+        if plan["bound"]:
+
+            def release():
+                win.destroy()
+                self.unbind(plan["mid"])
+
+            button(win.actions, "核对并解除这一项绑定", release, "Link", "release_one")
+
+        def done(result):
+            self.book.reset_scope()
+            label = "组合和独立规则集" if result["removed_set"] else "组合"
+            self.reload("已从当前项目移除" + label + "。未动外部副本，未清理历史。请在设置中单独核对存档。")
+            self.archive.refresh()
+
+        def accept():
+            also = drop.get()
+            win.destroy()
+            self.later("只移除清单中的项目内容", lambda: removal.apply(self.draft, plan, also, True), done)
+
+        win.present("确认从项目移除", accept)
+        enable(win.accept, plan["can_remove"])
+
+    @staticmethod
+    def read_list(win, body):
+        from tkinter.scrolledtext import ScrolledText
+
+        win.contents = ScrolledText(
+            win.body, wrap="char", font="TkDefaultFont", relief="flat", width=68, height=10
+        )
+        win.contents.pack(fill="both", expand=True, pady=8)
+        win.contents.insert("1.0", body)
+        win.contents.configure(state="disabled")
 
     def library_page(self):
         top = line(self.lib)
@@ -1287,48 +1318,66 @@ class App:
             True,
         )
 
+    def confirm_restore(self, title, content, action, done):
+        win = Dialog(self.root, title, "confirm", 750, 455)
+        text(win.body, "请核对恢复内容。以前移除的组合或规则集可能重新出现。", "Warning", wraplength=680)
+        self.read_list(win, content)
+
+        def accept():
+            win.destroy()
+            done()
+
+        win.present(action, accept)
+
     def repair(self):
+        expected = digest(file_json(self.folder / "pending.json"))
+        details = removal.recovery_summary(self.draft)
+
         def done():
-            publish.recover(self.folder, True)
+            publish.recover(self.folder, True, expected=expected)
             self.reload("已恢复批量更新前的文件。请核对加载状态。")
 
-        confirm(
-            self.root,
+        self.confirm_restore(
             "恢复中断的更新",
-            "将核对备份和文件关系，针对上次未完成的更新恢复写入前版本。外部改动不会被覆盖。",
+            "将核对备份和文件关系，恢复上次未完成更新前的状态。外部改动不会被覆盖。\n\n" + details,
             "确认恢复",
             done,
-            True,
         )
 
     def recover_old(self):
+        prior = file_json(self.draft.path)
+        require(digest(prior) == self.draft.token, "草稿已改变，请重开后核对。")
+
         def done():
             self.draft.recover()
             self.reload("已恢复草稿，请核对原节点和防护设置。")
 
-        confirm(
-            self.root,
+        self.confirm_restore(
             "恢复不同步的草稿",
-            "把旧草稿作为新的本地编辑继续，已有生成版与绑定文件不变。",
+            "把旧草稿作为新的本地编辑继续，已有生成版与绑定文件不变。\n\n"
+            + removal.restoring(self.draft, prior["project"]),
             "恢复草稿",
             done,
         )
 
     def rollback(self):
+        state = publish.state(self.folder)
+        _, prior, manifest = publish.revision(self.folder, state["previous"])
+        expected = digest([state, manifest])
+
         def go():
             self.later(
                 "验证上次生成版",
-                lambda: publish.rollback(self.folder, workspace=self.draft),
+                lambda: publish.rollback(self.folder, workspace=self.draft, expected=expected),
                 lambda _: self.reload("已回退本地版本。未改副本，新版独有的绑定随原版本保留。"),
             )
 
-        confirm(
-            self.root,
+        self.confirm_restore(
             "回退本地生成版",
-            "验证完整性、节点和防护后切换到前一本地版本。已导入的智能节点保持原样。",
+            "验证完整性、节点和防护后切换到前一本地版本。已导入的智能节点保持原样，已解除的授权不会自动恢复。\n\n"
+            + removal.restoring(self.draft, prior),
             "回退本地版本",
             go,
-            True,
         )
 
     def restore(self):
@@ -1403,6 +1452,7 @@ class App:
         require(lines, "旧版没有可迁移节点，请从本地节点库选择")
 
         def done():
+            self.migration_names = saved.get("names", {})
             self.commit(draft, "已保存旧版节点的本地引用。旧文件未修改。")
             self.guide()
             if self.stage == 3:

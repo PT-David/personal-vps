@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import stat
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,7 @@ _ID = re.compile(r"[0-9a-f]{32}")
 _OWNED = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 PREF = "retention.json"
+OWNERS = "backup-owners.json"
 STAGE = "cleanup"
 TICKET = "cleanup.json"
 UNCLAIMED = "待清理区或清理记录不匹配。已停止，请保留原件，按 F1 查看「清理中断」"
@@ -143,7 +145,153 @@ def _fingerprint(path, attrs):
     return [attrs[1], hashlib.sha256(path.read_bytes()).hexdigest()]
 
 
-def _ticket(base, paths, files, parents, dev):
+def _owners(folder, dev):
+    path = folder / OWNERS
+    if not _exists(path):
+        return {}
+    _safe(path, False, dev)
+    doc = file_json(path)
+    require(
+        set(doc) == {"schema", "claims", "check"}
+        and doc["schema"] == 1
+        and isinstance(doc["claims"], dict)
+        and digest(doc["claims"]) == doc["check"],
+        BROKEN,
+    )
+    for bid, proof in doc["claims"].items():
+        require(
+            _OWNED.fullmatch(bid)
+            and set(proof) == {"mid", "version", "file"}
+            and _ID.fullmatch(proof["mid"])
+            and _OWNED.fullmatch(proof["version"])
+            and _SHA.fullmatch(proof["file"]),
+            BROKEN,
+        )
+    return doc["claims"]
+
+
+def record_backups(folder, records, *, staged=False):
+    """Under the publisher lock, preserve provenance before a binding loses its old backup.
+    Legacy or damaged files without evidence remain ineligible for per-mode cleanup.
+    Never require a healthy binding, writable registry or usable backup just to detach.
+    """
+    errors = (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, OverflowError)
+    try:
+        if not any(rec.get("backup") for rec in records.values()):
+            return
+        folder = _root(folder)
+        dev = _safe(folder, True).st_dev
+        _safe(folder / "managed.json", False, dev)
+        live = publish.managed(folder)
+        if staged:
+            path = folder / "pending.json"
+            _safe(path, False, dev)
+            pending = file_json(path)
+            if records != pending["updated"] or live != pending["records"]:
+                return
+        elif records != live:
+            return
+        backups = folder / "backups"
+        _safe(backups, True, dev)
+        old = _owners(folder, dev)
+        claims = {bid: proof for bid, proof in old.items() if _exists(backups / (bid + ".json"))}
+        bids = [item.get("backup") for item in records.values()]
+        for mid, row in records.items():
+            try:
+                bid = row.get("backup")
+                if not bid or bid in old or bids.count(bid) != 1 or not _OWNED.fullmatch(bid):
+                    continue
+                version = row["old_version"]
+                if not _ID.fullmatch(mid) or not _OWNED.fullmatch(version):
+                    continue
+                if staged and (
+                    mid not in pending["mids"]
+                    or live[mid]["version"] != version
+                    or live[mid]["hash"] != row["old_hash"]
+                ):
+                    continue
+                base = folder / "versions" / version
+                _safe(base.parent, True, dev)
+                _safe(base, True, dev)
+                _safe(base / "manifest.json", False, dev)
+                saved = backups / (bid + ".json")
+                attrs = _identity(saved, dev)
+                if attrs[3] > 16 * 1024 * 1024:
+                    continue
+                # The claim alone grants no authority. Cleanup independently re-verifies
+                # version, binding ownership, file identity and full configuration digest.
+                if file_json(base / "manifest.json")["files"][mid] == row["old_hash"] == digest(
+                    file_json(saved)
+                ) and attrs == _identity(saved, dev):
+                    claims[bid] = dict(mid=mid, version=version, file=digest(attrs))
+            except errors:
+                continue
+        if claims != old:
+            atomic(folder / OWNERS, dict(schema=1, claims=claims, check=digest(claims)))
+    except errors:
+        return
+
+
+def _choices(names, active, draft):
+    choices = {}
+    taken = {"全部存档"}
+    counts = Counter(name.casefold() for name in names.values())
+    for mid, name in sorted(names.items()):
+        suffix = "" if mid in active else "（仅草稿）" if mid in draft else "（已移除）"
+        base = label = name + suffix
+        if counts[name.casefold()] > 1 or label in taken:
+            label = base + " [" + mid[:8] + "]"
+            serial = 2
+            while label in taken:
+                label = f"{base} [{mid[:8]}-{serial}]"
+                serial += 1
+        choices[mid] = label
+        taken.add(label)
+    return choices
+
+
+def remaining(plan):
+    parts = []
+    if plan["current"]:
+        parts.append("当前版仍含此组合。")
+    if plan["previous"]:
+        parts.append("上一版仍含此组合，供主动回退。")
+    if plan["draft_source"]:
+        parts.append("保留草稿来源。")
+    if plan["linked"]:
+        parts.append(f"有 {plan['linked']} 版仍被绑定或副本恢复引用。")
+    if plan["protected"]:
+        parts.append(f"共保护 {plan['protected']} 版、{plan['held']} 份备份。")
+    if plan["mixed"]:
+        parts.append(f"含其他组合或规则集的混合快照 {plan['mixed']} 版，可能同时受保护。筛查时不拆分。")
+    if plan["recent"]:
+        parts.append(f"另有 {plan['recent']} 个独有版本在保留范围。")
+    if plan["unknown"]:
+        parts.append(f"全库有 {plan['unknown']} 份备份无法确认归属，保留原件。")
+    if plan["ignored"]:
+        parts.append(f"全库另有 {plan['ignored']} 个未识别项，保留原件。")
+    if plan["previous"] or plan["mixed"]:
+        parts.append(
+            "待日常更新后不再用于恢复且超出保留范围，可在「全部存档」核对整版清理。其他组合的该版历史也会失去。无需专门发布。"
+        )
+    return "".join(parts) or "此范围没有其他需保留的已核实存档。"
+
+
+def related(folder, mid):
+    """Non-authorizing summary for the removal dialog. Never delete with the project."""
+    with _lock(folder) as folder:
+        plan = _inventory(folder, None, mid, allow_empty=True)[0]
+    return (
+        f"本地存档含此组合 {plan['versions']} 版、已确认归属的备份 {plan['backups']} 份。"
+        f"当前可单独清理 {plan['drop_versions']} 版、{plan['drop_backups']} 份备份。"
+        f"其中混合快照 {plan['mixed']} 版，恢复引用保护 {plan['protected']} 版，两者可能重叠。"
+        + ("上一版仍含此组合，供主动回退。" if plan["previous"] else "")
+        + (f"全库 {plan['unknown']} 份备份归属无法确认，保留原件。" if plan["unknown"] else "")
+        + ("另有中断的清理待续。" if plan["pending_cleanup"] else "")
+    )
+
+
+def _ticket(base, paths, files, parents, dev, scope=None):
     record = dict(
         schema=1,
         version=base.name,
@@ -152,6 +300,8 @@ def _ticket(base, paths, files, parents, dev):
         imports=parents[base / "import"][1],
         files={p.name: _fingerprint(p, files[p]) for p in paths},
     )
+    if scope:
+        record["scope"] = scope
     return dict(record, check=digest(record))
 
 
@@ -163,7 +313,8 @@ def _remaining(folder, record, dev, files, parents):
         return None
     require(
         isinstance(record, dict)
-        and set(record) == {"schema", "version", "device", "directory", "imports", "files", "check"}
+        and set(record) - {"scope"}
+        == {"schema", "version", "device", "directory", "imports", "files", "check"}
         and record["schema"] == 1
         and record["device"] == dev
         and record["check"] == digest({k: v for k, v in record.items() if k != "check"})
@@ -171,7 +322,7 @@ def _remaining(folder, record, dev, files, parents):
         UNCLAIMED,
     )
     names = record["files"]
-    require(isinstance(names, dict) and {"manifest.json", "project.json"} < names.keys(), UNCLAIMED)
+    require(isinstance(names, dict) and {"manifest.json", "project.json"} <= names.keys(), UNCLAIMED)
     configs = sorted(names.keys() - {"project.json", "manifest.json"})
     require(
         all(re.fullmatch(r"[0-9a-f]{32}\.json", name) for name in configs)
@@ -184,6 +335,8 @@ def _remaining(folder, record, dev, files, parents):
         ),
         UNCLAIMED,
     )
+    if "scope" in record:
+        require(_ID.fullmatch(record["scope"]) and configs == [record["scope"] + ".json"], UNCLAIMED)
     source = folder / "versions" / record["version"]
     moved = _exists(stage)
     require(not (moved and _exists(source)), UNCLAIMED)
@@ -224,8 +377,11 @@ def _incomplete(version):
     )
 
 
-def _inventory(folder, keep):
+def _inventory(folder, keep, mid=None, *, allow_empty=False):
     """Read all references before creating a plan. Return deletion paths only to lock holders."""
+    scope = mid
+    if scope is not None:
+        publish.identifier(scope)
     pref = preferences(folder)
     keep = _limit(pref["keep"] if keep is None else keep)
     dev = _safe(folder, True).st_dev
@@ -288,7 +444,9 @@ def _inventory(folder, keep):
         if draft["base"] is not None:
             protected.add(publish.identifier(draft["base"]))
 
-    dates, versions_meta, owned, known_hashes = {}, {}, {}, set()
+    names_by_version = {}
+    mixed = set()
+    dates, versions_meta, owned = {}, {}, {}
     for base in entries(versions):
         directory = stat.S_ISDIR(base.lstat().st_mode)
         _safe(base, directory, dev)
@@ -310,7 +468,6 @@ def _inventory(folder, keep):
         require(
             set(manifest) == {"utc", "files", "project", "rules"}
             and isinstance(manifest["files"], dict)
-            and manifest["files"]
             and all(_ID.fullmatch(k) and _SHA.fullmatch(v) for k, v in manifest["files"].items()),
             BROKEN,
         )
@@ -322,12 +479,19 @@ def _inventory(folder, keep):
         _, project, info = publish.revision(folder, version)
         _document(folder, project)
         require(info == manifest and info["rules"] == books.fingerprint(project), BROKEN)
+        require(info["files"] or project["schema"] == 4, BROKEN)
+        names_by_version[version] = {k: v["name"] for k, v in project["modes"].items()}
+        if scope in project["modes"] and (
+            len(project["modes"]) > 1 or len(project.get("rule_sets", {})) > 1
+        ):
+            mixed.add(version)
         dates[version] = _when(info["utc"])
         versions_meta[version] = (info["files"], project["location"]["data"])
-        known_hashes.update(info["files"].values())
         owned[version] = configs + paths
     require(not dates or cur["active"], BROKEN)
     required = {}
+    owners = {}
+    linked_versions = set()
     linked = set()
     linked_files = set()
     for mid, item in managed.items():
@@ -354,12 +518,17 @@ def _inventory(folder, keep):
             hashes, data = versions_meta[key]
             require(data == item["data"] and hashes[mid] == item[prefix + "hash"], BROKEN)
             protected.add(key)
+            linked_versions.add(key)
         if item["backup"] is not None:
             bid = publish.identifier(item["backup"])
             require(bid not in required, BROKEN)
             required[bid] = item["old_hash"]
+            owners[bid] = mid
     require(protected <= dates.keys(), BROKEN)
     files = {}
+    if _exists(folder / OWNERS):
+        remember(folder / OWNERS)
+    claims = _owners(folder, dev)
     for path in entries(backups):
         directory = stat.S_ISDIR(path.lstat().st_mode)
         _safe(path, directory, dev)
@@ -371,23 +540,49 @@ def _inventory(folder, keep):
             require(path.stem not in required, BROKEN)
             ignored += 1
             continue
-        h = digest(file_json(path))
-        if path.stem in required:
-            require(h == required[path.stem], "恢复所需的备份已改变。已停止清理")
-        if h not in known_hashes:
-            ignored += 1
-            continue
         files[path.stem] = path
+        if path.stem in required:
+            require(digest(file_json(path)) == required[path.stem], "恢复所需的备份已改变。已停止清理")
+            continue
+        proof = claims.get(path.stem)
+        # An unclaimed UUID-shaped file is counted, never opened or deleted.
+        if proof and proof["version"] in versions_meta and proof["file"] == digest(identities[path]):
+            hashes, _ = versions_meta[proof["version"]]
+            if proof["mid"] in hashes and hashes[proof["mid"]] == digest(file_json(path)):
+                owners[path.stem] = proof["mid"]
     require(required.keys() <= files.keys() and (not files or _exists(folder / "managed.json")), BROKEN)
     # A protected ID must still have its full, verified source in versions. A ticket is never a substitute.
-    pending = _remaining(folder, state_file(TICKET), dev, identities, parents)
+    record = state_file(TICKET)
+    pending = _remaining(folder, record, dev, identities, parents)
+    if pending is not None and scope:
+        require(record.get("scope") == scope, "另一范围有中断的清理。请先回到原范围或「全部存档」核对续清。")
     require(pending is None or cur["active"], BROKEN)
     waiting = sum(identities[p][3] for p in pending or () if p in identities)
     # Earlier versions used second precision. Keep every tie at the cutoff.
     ordered = sorted(dates.values(), reverse=True)
     cutoff = ordered[min(keep, len(ordered)) - 1] if ordered else None
     doomed = {k: owned[k] for k, stamp in dates.items() if stamp < cutoff and k not in protected}
-    extras = [p for k, p in files.items() if k not in required]
+    # Labels are display only. Coexisting and removed modes never share a selector key.
+    active = names_by_version.get(cur["active"], {})
+    names = {}
+    for version in sorted(dates, key=lambda v: (dates[v], v)):
+        names.update(names_by_version[version])
+    names.update(active)
+    draft_modes = draft["project"]["modes"] if draft else {}
+    names.update({key: item["name"] for key, item in draft_modes.items()})
+    if record and record.get("scope"):
+        names.setdefault(record["scope"], "待续清理")
+    choices = _choices(names, active, draft_modes)
+    unknown = len(files.keys() - owners.keys())
+    if scope:
+        require(scope in names or allow_empty, "相关存档已变化。请关闭窗口并重新预览。")
+        owned = {k: v for k, v in owned.items() if scope in names_by_version[k]}
+        protected.intersection_update(owned)
+        doomed = {k: v for k, v in doomed.items() if k in owned and k not in mixed}
+        files = {k: v for k, v in files.items() if owners.get(k) == scope}
+    # UUID shape and matching bytes cannot establish ownership of orphan files.
+    # This gate applies equally to per-mode, manual global and automatic cleanup.
+    extras = [p for k, p in files.items() if k in owners and k not in required]
 
     def amount(paths):
         return sum(identities[p][3] for p in paths)
@@ -398,6 +593,7 @@ def _inventory(folder, keep):
     token = digest(
         dict(
             policy=pref,
+            scope=scope,
             keep=keep,
             files={str(p): v for p, v in identities.items()},
             dirs={str(p): v for p, v in parents.items()},
@@ -407,7 +603,17 @@ def _inventory(folder, keep):
     plan = dict(
         keep=keep,
         enabled=pref["enabled"],
-        versions=len(dates),
+        mid=scope,
+        choices=choices,
+        current=cur["active"] in owned,
+        previous=cur["previous"] in owned,
+        draft_source=bool(draft and draft["base"] in owned),
+        linked=len(linked_versions.intersection(owned)),
+        mixed=len(mixed),
+        recent=len(owned.keys() - protected - mixed - doomed.keys()),
+        unknown=unknown,
+        held=len(files.keys() & required.keys()),
+        versions=len(owned),
         backups=len(files),
         pending_cleanup=pending is not None,
         bytes=size(owned) + amount(files.values()) + waiting,
@@ -432,15 +638,17 @@ def summary(folder):
     require(not _exists(folder / "publishing.lock"), "可能正在保存，请稍后点「预览与清理」核对")
     plan = _inventory(folder, None)[0]
     plan.pop("token")
+    plan.pop("choices")
     return plan
 
 
-def preview(folder, keep=None):
+def preview(folder, keep=None, *, mid=None):
     with _lock(folder) as folder:
-        return _inventory(folder, keep)[0]
+        return _inventory(folder, keep, mid)[0]
 
 
 def configure(folder, plan, enabled, confirm=False):
+    require(not plan.get("mid"), "请在「全部存档」中修改自动清理设置")
     require(confirm and type(enabled) is bool, "请核对预览并确认保留设置")
     with _lock(folder) as folder:
         require(_inventory(folder, plan["keep"])[0] == plan, CHANGED)
@@ -454,7 +662,7 @@ def disable(folder):
 
 
 def _clear(folder, inventory):
-    _, versions, spare, files, parents, dev, pending = inventory
+    plan, versions, spare, files, parents, dev, pending = inventory
     removed = dict(versions=0, backups=0, freed=0)
     ticket, stage = folder / TICKET, folder / STAGE
     root_identity = _identity(folder, dev, True)[:2]
@@ -465,7 +673,7 @@ def _clear(folder, inventory):
             _identity(folder, dev, True)[:2] == root_identity and not _exists(folder / "pending.json"),
             CHANGED,
         )
-        for name in ("current.json", "managed.json", "draft.json", PREF):
+        for name in ("current.json", "managed.json", "draft.json", PREF, OWNERS):
             path = folder / name
             require((_identity(path, dev) if _exists(path) else None) == files.get(path), CHANGED)
 
@@ -519,7 +727,7 @@ def _clear(folder, inventory):
                 require(_identity(directory, dev, True) == parents[directory], CHANGED)
             for path in paths:
                 check(path)
-            record = _ticket(base, paths, files, parents, dev)
+            record = _ticket(base, paths, files, parents, dev, plan["mid"])
             require(not _exists(ticket) and not _exists(stage), UNCLAIMED)
             atomic(ticket, record)
             files[ticket] = _identity(ticket, dev)
@@ -546,9 +754,12 @@ def _clear(folder, inventory):
 def cleanup(folder, plan, confirm=False):
     require(confirm, "请核对预览后明确确认清理")
     with _lock(folder) as folder:
-        fresh = _inventory(folder, plan["keep"])
+        fresh = _inventory(folder, plan["keep"], plan.get("mid"))
         require(plan == fresh[0], CHANGED)
-        return _clear(folder, fresh)
+        result = _clear(folder, fresh)
+        if plan.get("mid"):
+            result["remaining"] = remaining(plan)
+        return result
 
 
 def after_publish(folder, result):

@@ -462,9 +462,22 @@ class Cases(unittest.TestCase):
         root.grab_current().accept.invoke()
         root.update()
         self.assertEqual(len(window.p["modes"]), 2)
+
+        def settle():
+            deadline = time.monotonic() + 15
+            while window.busy and time.monotonic() < deadline:
+                root.update()
+                time.sleep(0.02)
+            root.update()
+            self.assertFalse(window.busy)
+            self.assertEqual(window.error, "")
+
         window.remove_mode()
+        settle()
+        self.assertEqual(root.grab_current().winfo_name(), "remove_mode")
+        self.assertEqual(root.grab_current().plan["activity"], "draft")
         root.grab_current().accept.invoke()
-        root.update()
+        settle()
         self.assertEqual(list(window.p["modes"]), [self.vl])
         self.assertEqual(window.error, "")
 

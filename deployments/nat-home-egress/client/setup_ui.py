@@ -285,7 +285,7 @@ class Importer:
         self.strategy = None
         self.data = None
         self.mapping = {}
-        self.legacy = sources.legacy(app.folder).get("names", {})
+        self.legacy = getattr(app, "migration_names", {})
         bar = line(parent)
         if clipboard is None:
             opts = sources.routes(app.data())

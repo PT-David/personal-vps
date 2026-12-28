@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "client"
 FILES = """start.cmd README.md guide.html faq.html test_home.py test_layout.py test_publication.py API.md common.py nodes.py compose.py policy.py
 publish.py sources.py gui.py widgets.py setup_ui.py rules_ui.py editor.py
-history.py archive_ui.py verification_ui.py test_history.py test_validation.py
+history.py archive_ui.py removal.py test_removal.py test_archive_scope.py verification_ui.py test_history.py test_validation.py
 books.py migration.py workbench_ui.py test_workbench.py
 test_modes.py test_editor.py verify_windows.py example-rules.json""".split()
 SHOTS = """01-groups 02-import 03-presets 04-import-guide 05-bind 06-rules
@@ -66,7 +66,7 @@ if __name__ == "__main__":
         fixture = Path(scratch) / "stage1-test.zip"
         build(fixture)
         check(fixture)
-        trial = SOURCE / "trials" / "Workbench-r2.zip"
+        trial = SOURCE / "trials" / "Workbench-r3.zip"
         check(trial)
         if sys.argv[1:]:
             assert len(sys.argv) == 3 and sys.argv[1] == "--extract-test"

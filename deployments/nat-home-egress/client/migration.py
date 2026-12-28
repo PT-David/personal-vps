@@ -54,7 +54,7 @@ def _collect(root, destination=None):
 
     files = {
         name: visit(name)
-        for name in ("current.json", "managed.json", "draft.json", "retention.json")
+        for name in ("current.json", "managed.json", "draft.json", "retention.json", "backup-owners.json")
         if os.path.lexists(root / name)
     }
     require("current.json" in files or "draft.json" in files, BAD)
