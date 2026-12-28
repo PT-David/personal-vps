@@ -46,7 +46,7 @@ def edit_set(app, action):
     bar = line(win.body)
     text(bar, "规则集名称", "Text", "left")
     field = entry(bar, value, 34, "name", True)
-    text(win.body, "同名规则集可用名称后的编号区分。", "Muted")
+    text(win.body, "仅在规则集重名时显示短编号。编号不会写进名称。", "Muted")
 
     def apply():
         if action == "rename":
@@ -105,7 +105,7 @@ def scope(app):
     chosen = {d.sid} & groups
     if shared and not d.base:
         chosen.add("shared")
-    labels = {**books.labels(d.saved), **d.labels()}
+    labels = books.labels(d.project, d.saved)
     rows = []
     for sid in sorted(groups, key=lambda k: labels[k]):
         old = d.saved["rule_sets"].get(sid)
@@ -154,7 +154,7 @@ class Review(Dialog):
         d = app.draft
         self.project = d.candidate(plan["selection"], plan["shared"])
         self.bound = publish.managed(app.folder)
-        labels = {**books.labels(d.saved), **d.labels()}
+        labels = books.labels(d.project, d.saved)
         chosen = "、".join(labels[k] for k in plan["selection"])
         if plan["shared"]:
             chosen += ("、" if chosen else "") + "共享节点与设置"

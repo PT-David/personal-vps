@@ -70,7 +70,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　·　多规则集　·　阶段 1")
+        root.title("智能节点工作台　·　多规则集　·　阶段 1 修订 1")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -81,7 +81,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 9))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "多规则集 · 阶段 1", "Hint", "left")
+        text(header, "多规则集 · 阶段 1 修订 1", "Hint", "left")
         self.meta = tk.StringVar()
         self.status = tk.StringVar()
         text(header, self.meta, "Status", "right")
@@ -138,11 +138,21 @@ class App:
     def notice(self, message):
         self.status.set(message)
 
+    def _grab_path(self):
+        # ttk owns native dropdowns. Their Tcl paths may have no Python object.
+        return str(self.root.tk.call("grab", "current", self.root._w))
+
     def failed(self, exc, step="当前操作"):
         self.error = step + "未完成。" + reason(exc)
-        self.notice(self.error)
+        try:
+            self.notice(self.error)
+            path = self._grab_path()
+            parent = self.root.nametowidget(path) if path else self.root
+        except (KeyError, tk.TclError):
+            # Keep the status message. Never steal the grab or fail recursively
+            # while a Tcl-only menu is open or Tk is shutting down.
+            return
         if self.root.winfo_exists():
-            parent = self.root.grab_current() or self.root
             if "error" in parent.children:
                 return
             win = Dialog(parent, "请检查这一步", "error")
@@ -938,13 +948,16 @@ class App:
         self.notice("已按内容核对 v2rayN 自定义配置。识别文件不能证明节点已加载。")
 
     def watch(self):
-        if not self.busy and not self.root.grab_current():
-            verification_ui.expire(self)
+        # Keep one timer alive even if the next check coincides with a popup.
+        self.root.after(4800, self.watch)
+        if self.busy or self._grab_path():
+            return
+        verification_ui.expire(self)
         if (
             not self.busy
             and self.stage == 5
             and self.tabs.index("current") == 0
-            and not self.root.grab_current()
+            and not self._grab_path()
             and not self.draft.dirty
         ):
             if self.draft.base and not getattr(self, "watching", False):
@@ -957,7 +970,7 @@ class App:
                         self.root.after(180, finish)
                         return
                     self.watching = False
-                    if self.busy or self.draft.base != version or self.draft.dirty:
+                    if self.busy or self._grab_path() or self.draft.base != version or self.draft.dirty:
                         return
                     try:
                         scanned = job.result()
@@ -970,7 +983,6 @@ class App:
                         self.notice("自动识别未完成。" + reason(exc))
 
                 self.root.after(180, finish)
-        self.root.after(4800, self.watch)
 
     def show_file(self):
         mid = self.mode_id()

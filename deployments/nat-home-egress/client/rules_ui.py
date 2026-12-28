@@ -533,17 +533,13 @@ class RuleBook:
         combo(bar, net, ("tcp", "udp"), 7, "net")
         result = tk.StringVar()
         text(win.body, result, "Accent", wraplength=580)
+        for value in (name, port, net):
+            value.trace_add("write", lambda *_: result.set(""))
 
         def preview():
             p = self.app.p
             require(port.get().isdigit(), "请填写目标端口")
-            n, tag = editor.preview_domain(p, name.get(), int(port.get()), net.get())
-            if not tag:
-                result.set(f"第 {n} 条可能先命中，缺少运行条件，无法确定最终出口。")
-            else:
-                label = f"第 {n} 条" if n else "未匹配，使用默认出口"
-                result.set(
-                    label + " → " + EXITS[tag] + " → " + editor.label(p, p["modes"].get(self.mid), tag)
-                )
+            result.set(editor.preview_message(p, p["modes"].get(self.mid), name.get(), int(port.get()), net.get()))
+            win.fit()
 
         win.present("预览结果", preview)

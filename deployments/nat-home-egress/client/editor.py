@@ -533,9 +533,14 @@ def warnings(p):
     known = {}
     first_all = None
     tests = []
+    probes = {"full:" + domain: tag for tag, domain in policy.TARGETS.items()}
+    branches = 0
     for n, r in enumerate(rows, 1):
         if not r["enabled"] or r.get("ruleType") == 2:
             continue
+        # compile_rules emits one branch per non-empty matching group.
+        first_position = branches + 1
+        branches += max(1, sum(bool(r.get(k)) for k in ("domain", "ip", "process")))
         tag = r["outboundTag"]
         messages = []
         if first_all:
@@ -566,9 +571,17 @@ def warnings(p):
                 else:
                     messages.append(f"第 {other} 条域名范围重叠，可能遮挡")
             known.setdefault(val, (n, tag))
-        if re.search("测试|測試|检测|核对|\\btest\\b", r.get("remarks", ""), re.I) or any(
-            v in {"full:" + s for s in policy.TARGETS.values()} for v in r.get("domain", [])
-        ):
+        probe = next((v for v in r.get("domain", []) if v in probes), None)
+        if probe:
+            expected = probes[probe]
+            issues = _probe_issues(r, expected, probe)
+            if r.get("ip") or r.get("process"):
+                issues.append("还包含 IP 或进程条件")
+            if issues:
+                messages.append("出口检测预期走" + EXITS[expected] + "，请核对" + "、".join(issues))
+            elif first_position > 2:
+                messages.append("出口检测规则位置靠后，请在「可选出口验证」核对优先级")
+        elif re.search("测试|測試|检测|核对|\\btest\\b", r.get("remarks", ""), re.I):
             tests.append(n)
         if messages:
             result[n] = "，".join(dict.fromkeys(messages))
@@ -628,3 +641,41 @@ def preview_domain(p, domain, port, net):
         if unknown:
             return n, None
     return None, p["default"]
+
+
+def preview_message(p, mode, domain, port, net):
+    """Explain unresolved rows without treating a possible action as measured."""
+    def show(tag):
+        name = EXITS[tag]
+        return name + " → " + label(p, mode, tag) if mode and tag in policy.EXITS else name
+
+    n, tag = preview_domain(p, domain, port, net)
+    if tag:
+        return (f"第 {n} 条" if n else "未匹配，使用默认出口") + " → " + show(tag)
+
+    # Trace a conditional path only. Do not look up DNS or load any local databases.
+    unresolved = []
+    rest = "默认出口 → " + show(p["default"])
+    for i, row in enumerate(p["rules"][n - 1:], n):
+        matched, target = preview_domain({"rules": [row], "default": p["default"]}, domain, port, net)
+        if not matched:
+            continue
+        if target:
+            rest = f"第 {i} 条 → " + show(target)
+            break
+        reasons = []
+        if row.get("ip"):
+            reasons.append("局域网 IP 库" if row["ip"] == ["geoip:private"] else "目标 IP 或 IP 库")
+        domains = row.get("domain", [])
+        if "geosite:private" in domains:
+            reasons.append("局域网域名库")
+        elif any(v.startswith(("geosite:", "ext:", "regexp:")) for v in domains):
+            reasons.append("域名库或表达式")
+        for key, field in (("process", "进程"), ("inboundTag", "入站"), ("protocol", "协议")):
+            if row.get(key):
+                reasons.append(field)
+        unresolved.append(f"第 {i} 条需核对" + ("、".join(reasons) or "运行条件"))
+        if len(unresolved) > 3:
+            return "离线无法确定实际出口。\n" + "。".join(unresolved[:3]) + "。后续仍有待核对的条件。"
+    return ("离线无法确定实际出口。待核对的规则不代表已命中。\n"
+            + "。".join(unresolved) + "。\n若以上条件均不匹配，将使用" + rest + "。")

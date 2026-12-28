@@ -2,6 +2,7 @@
 
 import re
 import uuid
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
@@ -145,14 +146,18 @@ def for_mode(project, mid):
     return view(project, project["modes"][mid]["rule_set"])
 
 
-def labels(project):
-    sets = project["rule_sets"]
-    # Expand the suffix if two IDs happen to share a prefix.
+def labels(project, previous=None):
+    # Include removed sets in review dialogs in case a name has been reused.
+    sets = {**(previous["rule_sets"] if previous else {}), **project["rule_sets"]}
+    names = {sid: s["name"] for sid, s in sets.items()}
+    counts = Counter(name.casefold() for name in names.values())
+    # Avoid collisions with both other short IDs and user-supplied literal names.
     for size in range(6, 33, 2):
-        values = {sid: s["name"] + " · " + sid[:size] for sid, s in sets.items()}
-        if len(set(values.values())) == len(values):
+        values = {sid: name if counts[name.casefold()] == 1 else name + " · " + sid[:size]
+                  for sid, name in names.items()}
+        if len({label.casefold() for label in values.values()}) == len(values):
             return values
-    raise ValueError(BAD)
+    return {sid: name + " · " + sid for sid, name in names.items()}
 
 
 def refs(project, sid):

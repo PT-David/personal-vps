@@ -734,3 +734,63 @@ class Workbench(unittest.TestCase):
         self.assertEqual(root.grab_current().winfo_name(), "scope")
         self.assertEqual(set(d.candidate({b}, False)["rule_sets"]), {self.a, b})
         self.assertEqual(set(d.candidate({self.a, b}, False)["rule_sets"]), {b})
+
+    def test_posted_native_dropdown_does_not_break_timer_or_error_reporting(self):
+        self.pair()
+        root, app, idle = self.open_gui()
+        app.tabs.select(2)
+        idle()
+        c = app.book.sets
+        with patch("verification_ui.expire") as expire:
+            root.tk.call("ttk::combobox::Post", c._w)
+            root.update()
+            try:
+                self.assertTrue(app._grab_path().endswith(".popdown"))
+                app.watch()
+                expire.assert_not_called()
+                app.failed(Refused("模拟菜单内错误"))
+                self.assertIn("模拟菜单内错误", app.status.get())
+                self.assertTrue(app._grab_path().endswith(".popdown"))
+            finally:
+                root.tk.call("ttk::combobox::Unpost", c._w)
+                root.update()
+            app.watch()
+            expire.assert_called_once_with(app)
+
+    def test_labels_only_disambiguate_duplicates_including_removed_sets(self):
+        import books
+        d = self.pair()
+        self.assertEqual(d.labels()[self.a], "日常")
+        saved = deepcopy(d.project)
+        d.select(self.b)
+        d.rename_set("日常")
+        self.assertEqual(len(set(d.labels().values())), 2)
+        self.assertTrue(all(" · " in v for v in d.labels().values()))
+        del saved["rule_sets"][self.b]
+        current = deepcopy(d.project)
+        del current["rule_sets"][self.a]
+        self.assertEqual(len(set(books.labels(current, saved).values())), 2)
+        d.rename_set("社交")
+        self.assertEqual(editor.Draft(self.folder).labels(), {self.a: "日常", self.b: "社交"})
+
+    def test_exit_checks_and_uncertain_preview_keep_actual_route_unchanged(self):
+        p = policy.project()
+        p["rules"] = [
+            dict(site(host, tag), remarks="出口检测") for tag, host in policy.TARGETS.items()
+        ] + [
+            dict(enabled=True, network="udp", port="443", outboundTag="block"),
+            dict(enabled=True, ip=["geoip:private"], outboundTag="direct"),
+            dict(enabled=True, domain=["geosite:private"], outboundTag="direct"),
+            dict(enabled=True, port="0-65535", outboundTag="LC"),
+        ]
+        original = deepcopy(p)
+        self.assertFalse(editor.warnings(p))
+        text = editor.preview_message(p, None, "www.example.com", 443, "tcp")
+        for part in ("离线无法确定", "第 4 条", "第 5 条", "若", "第 6 条", "莱卡云"):
+            self.assertIn(part, text)
+        self.assertIn("阻断", editor.preview_message(p, None, "www.example.com", 443, "udp"))
+        self.assertEqual(p, original)
+        p["rules"][0]["outboundTag"] = "direct"
+        self.assertIn(1, editor.warnings(p))
+        p["rules"][1]["process"] = ["sample.exe"]
+        self.assertIn(2, editor.warnings(p))
