@@ -17,11 +17,14 @@ class ArchiveScope(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.folder = Path(tmp.name) / "workbench"
+        # Windows TEMP may use an 8.3 spelling. Start with the canonical fixture
+        # root, then let the production checks reject any links below it.
+        root = Path(tmp.name).resolve(strict=True)
+        self.folder = root / "workbench"
         self.versions = self.folder / "versions"
         self.backups = self.folder / "backups"
         self.backups.mkdir(parents=True)
-        self.data = str(Path(tmp.name) / "synthetic")
+        self.data = str(root / "synthetic")
         self.a, self.b, self.c = (uuid.uuid4().hex for _ in range(3))
         self.config = {"synthetic": True}
         self.original = self.version(self.b)
