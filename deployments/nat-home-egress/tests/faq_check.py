@@ -100,6 +100,13 @@ QUERIES = {
     "迁移旧设置": "upgrade",
     "original-v3": "upgrade",
     "升级回退": "upgrade",
+    "试匹配前后": "firsthit",
+    "第一条命中": "firsthit",
+    "试匹配": "preview",
+    "不确定": "preview",
+    "比较规则 / 组合": "compare",
+    "两个组合": "compare",
+    "比较同一目标": "compare",
 }
 
 

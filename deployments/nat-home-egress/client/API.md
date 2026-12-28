@@ -1,10 +1,12 @@
-# 智能节点工作台 · 第一阶段本机接口
+# 智能节点工作台 · 第二阶段本机接口
 
 Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服务、遥测、密钥上传或后台切换。默认存储根目录由 `common.DEFAULT` 指定。只向错误提示或日志传递 `common.reason(exc)` 和 `verify_windows.diagnose` 的结果，不记录异常原文、路径、子进程输出、项目对象或网络响应。本机界面可显示当前安装位置和用户选中的节点别名。
 
 | 模块 | 输入、输出与边界 |
 | --- | --- |
 | sources | `discover(running_only=True)` 枚举运行位置，空结果再检查常见目录，`location(folder,data,core)` 返回绝对位置字典。用 `check_version(loc)` 限定 v2rayN 7.25.6 与 Xray 26.10.10（701af60）。`profiles(data,ids)`、`routes(data,id)` 按源 ID 读 SQLite，省略 ID 仅列目录。后者指定 ID 时返回原规则与有效域名策略。data 是 Path。 |
+| matcher | `analyze(p, target, port=443, net="tcp")` 读取单套 schema 3 视图。复用 `policy.indexed_rules` 的实际分支顺序。返回首个可能或确定的行号、稳定编号及条件路径。tag 为空表示尚不能确定。无行号且有 tag 表示使用默认出口。 |
+| comparison | `difference(a,b)` 对照两份规则集，`Side` 引用草稿和内存中的上次副本状态。只说明配置差异，不证明实际加载。 |
 | policy | `project()` 提供兼容的 schema 3 单套起点，调用者传入 location。规则导出只含 schema、default、domainStrategy、rules。见 [最小示例](example-rules.json)，不要用示例替换原白名单。导入先 `import_plan(data,legacy_names)` 预览保留行及旧辅助项，再 `import_rules(rows,mapping,logical)` 明确映射。logical 仅用于本工具导出。单独的协议锁定规则不支持。 |
 | nodes | `from_profile(row,app)` 或 `from_text(text,app,data_path)` 生成单个出站。用 `candidate(outbound,group,alias,source)` 构造候选，`changes(old,new)` 返回脱敏类别，获得本地确认后 `put(project,entry,nid,confirmed)` 返回节点 ID。刷新用原 IndexId，替换保留本地 ID，别名不参与路由。 |
 | books | `upgrade(source,folder)` 投影旧项目。`check(project)` 核实引用和稳定标识。`for_mode(project,mid)` 按组合选择规则、策略、默认出口和来源。`refs(project,sid)` 返回引用它的组合 ID。 |

@@ -1,7 +1,7 @@
 name: P3D Windows
 on:
   push:
-    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1, codex/workbench-revision2, codex/workbench-removal, codex/workbench-revision4]
+    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1, codex/workbench-revision2, codex/workbench-removal, codex/workbench-revision4, codex/workbench-stage2]
     paths:
       - deployments/nat-home-egress/client/**
       - deployments/nat-home-egress/tests/**
@@ -36,7 +36,7 @@ jobs:
           if (!(Test-Path -LiteralPath $core)) { throw 'Missing Xray executable' }
           "P3_CORE=$core" >> $env:GITHUB_ENV
           "P3_BUNDLE=1" >> $env:GITHUB_ENV
-      - name: Test stage 1 sources in a disposable Unicode path
+      - name: Test the trial ZIP in a disposable Unicode path
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -47,6 +47,10 @@ jobs:
           & '.\start.cmd' --smoke
           if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
           python -B -X utf8 -m unittest -v test_widgets test_widgets.Hints.test_keyboard_table_hint_and_actual_cell
+      - name: Cross-check issue 13 ordered routes against an isolated Xray with loopback sinks
+        if: github.ref == 'refs/heads/codex/workbench-stage2'
+        shell: pwsh
+        run: python -B -X utf8 deployments/nat-home-egress/tests/stage2.py
       - name: Verify issue 6 legacy migration, WPF switches and independent updates
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/independent.py
@@ -62,7 +66,7 @@ jobs:
       - name: Exercise project-only removal, active profile guards and protected history with WPF
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/removal.py
-      - name: Verify issue 12 divergent rollback, individual grants, R3 upgrade and recovery
+      - name: Verify issue 12 divergent rollback, individual grants, R3 and R4 upgrades and recovery
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/legacy_grants.py
       - name: Run client regression suite
