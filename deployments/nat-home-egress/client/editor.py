@@ -728,93 +728,14 @@ def warnings(p):
 
 
 def preview_domain(p, domain, port, net):
-    """Conservative offline match. Stop on the first possibly matching unresolved branch."""
-    name = domain.strip().lower().rstrip(".")
-    require(
-        re.fullmatch(r"[a-z0-9.-]{1,253}", name)
-        and ".." not in name
-        and 0 < port <= 65535
-        and net in ("tcp", "udp"),
-        "请输入单个 ASCII 域名、有效目标端口与网络",
-    )
-    for n, r in enumerate(p["rules"], 1):
-        if not r["enabled"] or r.get("ruleType") == 2:
-            continue
-        if r.get("network") and r["network"] not in ("tcp", "udp", "tcp,udp", "udp,tcp"):
-            return n, None
-        if r.get("network") and net not in r["network"].split(","):
-            continue
-        if r.get("port"):
-            spans = _port_ranges(r["port"])
-            if not spans:
-                return n, None
-            if not any(start <= port <= end for start, end in spans):
-                continue
-        definite = False
-        unknown = bool(r.get("ip") or r.get("process"))
-        for val in r.get("domain", []):
-            val = val.lower()
-            if val.startswith("#"):
-                continue
-            prefix, sep, word = val.partition(":")
-            if not sep:
-                definite |= val in name
-            elif prefix == "domain":
-                definite |= word == name or name.endswith("." + word)
-            elif prefix == "full":
-                definite |= word == name
-            elif prefix == "keyword":
-                definite |= word in name
-            else:
-                unknown = True
-        if not (r.get("domain") or r.get("ip") or r.get("process")):
-            definite = True
-        if definite:
-            return n, None if r.get("inboundTag") or r.get("protocol") else r["outboundTag"]
-        if unknown:
-            return n, None
-    return None, p["default"]
+    """Keep the original tuple API for existing callers."""
+    from matcher import analyze
+
+    result = analyze(p, domain, port, net)
+    return result.number, result.tag
 
 
 def preview_message(p, mode, domain, port, net):
-    """Explain unresolved rows without treating a possible action as measured."""
+    from matcher import analyze
 
-    def show(tag):
-        name = EXITS[tag]
-        return name + "。预计线路为" + label(p, mode, tag) if mode and tag in policy.EXITS else name
-
-    n, tag = preview_domain(p, domain, port, net)
-    if tag:
-        return (f"第 {n} 条" if n else "未匹配，使用默认出口") + "，预计走" + show(tag)
-
-    # Trace a conditional path only. Do not look up DNS or load any local databases.
-    unresolved = []
-    rest = "默认出口" + show(p["default"])
-    for i, row in enumerate(p["rules"][n - 1 :], n):
-        matched, target = preview_domain({"rules": [row], "default": p["default"]}, domain, port, net)
-        if not matched:
-            continue
-        if target:
-            rest = f"第 {i} 条，预计走" + show(target)
-            break
-        reasons = []
-        if row.get("ip"):
-            reasons.append("局域网 IP 库" if row["ip"] == ["geoip:private"] else "目标 IP 或 IP 库")
-        domains = row.get("domain", [])
-        if "geosite:private" in domains:
-            reasons.append("局域网域名库")
-        elif any(v.startswith(("geosite:", "ext:", "regexp:")) for v in domains):
-            reasons.append("域名库或表达式")
-        for key, field in (("process", "进程"), ("inboundTag", "入站"), ("protocol", "协议")):
-            if row.get(key):
-                reasons.append(field)
-        unresolved.append(f"第 {i} 条需核对" + ("、".join(reasons) or "运行条件"))
-        if len(unresolved) > 3:
-            return "离线无法确定实际出口。\n" + "。".join(unresolved[:3]) + "。后续仍有待核对的条件。"
-    return (
-        "离线无法确定实际出口。待核对的规则不代表已命中。\n"
-        + "。".join(unresolved)
-        + "。\n若以上条件均不匹配，将使用"
-        + rest
-        + "。"
-    )
+    return analyze(p, domain, port, net).describe(p, mode)

@@ -41,7 +41,7 @@ def normalize(rows):
     return result
 
 
-def compile_rules(rows, aliases, inbound_tags):
+def indexed_rules(rows, aliases, inbound_tags):
     """One GUI row becomes up to three ordered OR branches. Shared constraints stay AND."""
     result = []
     for i, row in enumerate(normalize(rows), 1):
@@ -69,9 +69,13 @@ def compile_rules(rows, aliases, inbound_tags):
                 require(values, msg + " 域名只有注释")
             groups.append({**r, field: values})
         require(groups or shared, msg + " 没有匹配条件")
-        result.extend(groups or [r])
+        result.extend((i, branch) for branch in groups or [r])
     require(result, "缺少有效业务规则。请先导入已有正常规则集或创建规则")
     return result
+
+
+def compile_rules(rows, aliases, inbound_tags):
+    return [branch for _, branch in indexed_rules(rows, aliases, inbound_tags)]
 
 
 def project():
