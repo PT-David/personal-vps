@@ -193,7 +193,7 @@ def send(port, sinks, submitted, payload, network, dest_port, blackhole=False):
         return target[0], hit, observed
 
 
-def generated(fixture, sniff, route, quic, before):
+def generated(fixture, sniff, route, quic, before, lan):
     import compose
     from test_inbound23 import switch
 
@@ -204,20 +204,28 @@ def generated(fixture, sniff, route, quic, before):
         rule("block", domain=["full:" + DENIED]),
         rule("direct", domain=["full:" + DIAGNOSTIC]),
     ]
-    switch(fixture, sniff=sniff, route=route, quic=quic)
+    switch(fixture, sniff=sniff, route=route, quic=quic, lan=lan)
     cfg = compose.generate(project)[fixture.vl]
     assert cfg["outbounds"][0]["tag"] == "LC" and cfg["routing"]["domainStrategy"] == "AsIs"
-    assert [s["tag"] for s in cfg["inbounds"]] == ["socks", "socks2"]
+    tags = ["socks", "socks2"] + (["socks3"] if lan else [])
+    assert [s["tag"] for s in cfg["inbounds"]] == tags
     return cfg
 
 
-def run_group(fx, label, cases, *, sniff=True, route=False, quic=False, before=None, blackhole=False):
+def run_group(
+    fx, label, cases, *, sniff=True, route=False, quic=False, before=None, blackhole=False, lan=False
+):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         reservation = stack.enter_context(ExitStack())
         fx.port = fx.app["Inbound"][0]["LocalPort"] = port_pair(reservation)
-        cfg = generated(fx, sniff, route, quic, before or [])
+        cfg = generated(fx, sniff, route, quic, before or [], lan)
         log = Path(tmp) / "access.log"
-        ins = cfg["inbounds"]
+        ins = deepcopy(cfg["inbounds"])
+        if lan:
+            # The wildcard from the generated template must never be opened.
+            # Test the exact socks3 parser, tag and routes only inside loopback.
+            assert ins[-1]["tag"] == "socks3" and ins[-1]["listen"] == "0.0.0.0"
+            ins[-1].update(listen=LOCAL, port=port_pair(reservation))
         assert all(i["listen"] == LOCAL and i["protocol"] == "mixed" for i in ins)
         assert {o["tag"] for o in cfg["outbounds"]} == TAGS.keys()
         sinks, outbounds = {}, []
@@ -241,12 +249,12 @@ def run_group(fx, label, cases, *, sniff=True, route=False, quic=False, before=N
         assert {s.getsockname()[1] for s in sinks.values()}.isdisjoint(i["port"] for i in ins)
         reservation.close()
         with loopback(confined) as child:
-            for inbound in ins:
+            for inbound in ins[-1:] if lan else ins:
                 for name, host, data, net, port, want, final in cases:
                     assert child.poll() is None
                     kind, hit, actual = send(inbound["port"], sinks, host, data, net, port, blackhole)
                     detail = (label, inbound["tag"], name, kind, hit, actual, int(hit == "direct"))
-                    print("sniff23 result", *detail, flush=True)
+                    print("lan23 result" if lan else "sniff23 result", *detail, flush=True)
                     if blackhole:
                         assert hit == "none" and actual is None
                     else:
@@ -319,6 +327,25 @@ def matrix(fx):
     )
 
 
+def independent_lan(fx):
+    results = []
+    for label, sniff, route in (("rewrite", True, False), ("route", True, True), ("off", False, False)):
+        cases = [
+            ("tls-B", IP, hello(B), "tcp", 443, "B" if sniff else "A", B if sniff and not route else IP),
+            ("tls-A", IP, hello(A), "tcp", 443, "A", A if sniff and not route else IP),
+            ("no-sni", IP, hello(None), "tcp", 443, "A", IP),
+            ("direct-control", DIAGNOSTIC, hello(None), "tcp", 443, "direct", DIAGNOSTIC),
+        ]
+        results += run_group(fx, label, cases, sniff=sniff, route=route, lan=True)
+    assert len(results) == 12 and all(
+        r[1] == "socks3" and r[-1] == (r[2] == "direct-control") for r in results
+    )
+    print(
+        "lan23 passed 12 socks3 cases on loopback only, 3/3 direct controls, 0/9 unexpected direct",
+        flush=True,
+    )
+
+
 def main():
     assert not sys.flags.optimize
     core = Path(os.environ["P3_CORE"]).resolve(strict=True)
@@ -336,6 +363,7 @@ def main():
     try:
         fixture.setUp()
         matrix(fixture)
+        independent_lan(fixture)
     finally:
         fixture.doCleanups()
 
