@@ -13,7 +13,7 @@ import sqlite3
 import sys
 import tempfile
 import uuid
-from contextlib import closing
+from contextlib import ExitStack, closing
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
@@ -21,6 +21,19 @@ from unittest.mock import patch
 import desktop
 import independent
 import official
+
+
+def cleanup_check(tmp):
+    """Hold a real Windows file handle through the first cleanup attempt."""
+    import interaction
+
+    with ExitStack() as stack:
+        # Release on the first backoff. No timing assumptions or child process.
+        with patch.object(interaction, "sleep", side_effect=lambda _: held.close()) as retry:
+            with interaction.native_sample(tmp) as folder:
+                held = stack.enter_context((folder / "短暂占用.tmp").open("xb"))
+        assert retry.call_count == 1 and not folder.exists()
+    print("native19 Windows fixture sharing violation: released on retry, directory removed", flush=True)
 
 
 def main():
@@ -33,6 +46,7 @@ def main():
         and original.is_relative_to(tmp)
         and not (original / "guiConfigs/guiNDB.db").exists()
     )
+    cleanup_check(tmp)
     sys.path.insert(0, str(trial))
     import books
     import nodes
