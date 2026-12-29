@@ -59,6 +59,10 @@ jobs:
           path: ${{ runner.temp }}/evidence22/win-*.png
           retention-days: 7
           if-no-files-found: error
+      - name: Check every core choice, redaction and cross-exit identity on the pinned r8.1 ZIP
+        if: github.ref == 'refs/heads/codex/workbench-hy2-core'
+        shell: pwsh
+        run: python -I -B -X utf8 deployments/nat-home-egress/tests/matrix22.py deployments/nat-home-egress/client/trials/Workbench-r8.1.zip
       - name: Compare picker writes on the r8 and revised ZIPs
         if: github.ref == 'refs/heads/codex/workbench-hy2-core'
         shell: pwsh
