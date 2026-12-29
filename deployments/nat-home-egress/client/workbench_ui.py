@@ -5,6 +5,7 @@ from tkinter.scrolledtext import ScrolledText
 
 import books
 import editor
+import egress
 import policy
 import publish
 from common import require
@@ -18,15 +19,18 @@ def references(app):
     win = Dialog(app.root, "规则集引用", "references", 765, 430)
     text(win.body, d.labels()[sid], "Strong")
     text(win.body, f"共 {len(rows)} 个组合。修改这套规则时，下列组合会一起重新计算。", "Muted")
-    table = grid(win.body, [("智能组合", 230), ("莱卡云", 210), ("家宽", 210)], key="used_by")
-    sync(
-        table,
-        [
-            (mid, (m["name"], editor.label(app.p, m, "LC"), editor.label(app.p, m, "HOME")), "")
-            for mid, m in editor.display_modes(app.p)
-            if mid in rows
-        ],
-    )
+    options = egress.labels(app.p)
+    table = grid(win.body, [("智能组合", 218), ("出口", 155), ("使用线路", 308)], key="used_by")
+    routes = []
+    for mid, m in editor.display_modes(app.p):
+        if mid not in rows:
+            continue
+        for tag in options:
+            if tag in m["selected"] or tag in egress.required(app.p):
+                routes.append((mid + tag, (m["name"], options[tag], editor.label(app.p, m, tag)), ""))
+        if not m["selected"] and not egress.required(app.p):
+            routes.append((mid, (m["name"], "无代理", "本机直连或阻断"), ""))
+    sync(table, routes)
     win.actions.children["cancel"].pack_forget()
     win.present("关闭", win.destroy)
 
@@ -58,7 +62,7 @@ def edit_set(app, action):
             d.add_set(value.get(), copy=action == "copy")
         win.destroy()
         app.book.reset_scope()
-        app.edited("已保存规则集草稿。下一步可在首页新建组合，选择这套规则与两个基础节点。")
+        app.edited("已保存规则集草稿。下一步可在首页新建组合，选择这套规则与所需线路。")
         app.book.clear_filter()
 
     win.present("保存到草稿", apply)
@@ -141,7 +145,7 @@ def _changes(old, new):
     return "、".join(labels) or ("组合变化" if old == new else "记录变化")
 
 
-def _rule_details(old, new):
+def _rule_details(old, new, before_names=editor.EXITS, after_names=editor.EXITS):
     """Compare by stable rule ID, so a move cannot be reported as an exit change."""
     previous = dict(zip(old["rule_ids"], old["rules"]))
     current = dict(zip(new["rule_ids"], new["rules"]))
@@ -158,8 +162,8 @@ def _rule_details(old, new):
             continue
         changes = []
         if before["outboundTag"] != rule["outboundTag"]:
-            start = editor.EXITS[before["outboundTag"]]
-            end = editor.EXITS[rule["outboundTag"]]
+            start = before_names[before["outboundTag"]]
+            end = after_names[rule["outboundTag"]]
             changes.append(f"目标由{start}改为{end}")
         if before["enabled"] != rule["enabled"]:
             changes.append("启用" if rule["enabled"] else "停用")
@@ -171,6 +175,51 @@ def _rule_details(old, new):
             changes.append("条件或其他字段变化")
         if changes:
             yield f"第 {index} 条，" + "，".join(changes) + "。"
+
+
+def incomplete(app, selection):
+    d = app.draft
+    pending = []
+    for mid, mode in editor.display_modes(d.project):
+        sid = mode["rule_set"]
+        if sid not in selection:
+            continue
+        view = books.view(d.project, sid)
+        for tag in egress.missing(view, mode):
+            pending.append(
+                (
+                    mid,
+                    mode["name"],
+                    d.labels()[sid],
+                    egress.labels(view)[tag],
+                    "、".join(egress.uses(view)[tag]),
+                )
+            )
+    if not pending:
+        return False
+    win = Dialog(app.root, "先补齐组合线路", "missing_routes", 810, 395)
+    text(win.body, "已保留草稿，生成版和已导入的副本没有变化。", "Strong")
+    text(win.body, "选中一项可直接补齐。暂时没有线路时，可先保存其他独立规则集。", "Muted")
+    table = grid(
+        win.body, [("组合", 185), ("规则集", 130), ("缺少线路", 140), ("受影响范围", 255)], key="missing"
+    )
+    sync(table, [(str(i), row[1:], "") for i, row in enumerate(pending)], ["0"])
+    win.table = table
+
+    def repair():
+        choice = table.selection()
+        if choice:
+            mid = pending[int(choice[0])][0]
+            win.destroy()
+            app.tabs.select(0)
+            app.paint_home(mid)
+            app.mode("edit")
+
+    table.bind("<Return>", lambda _: repair())
+    win.actions.children["cancel"].configure(text="返回草稿")
+    win.present("编辑所选组合", repair)
+    table.focus_set()
+    return True
 
 
 def scope(app, focus=None):
@@ -212,9 +261,17 @@ def scope(app, focus=None):
         old = d.saved["nodes"]
         changed = [nid for nid in set(old) | set(nodes) if old.get(nid) != nodes.get(nid)]
         refs = editor.references(d.project, changed)
-        rows.append(
-            ("shared", "共享节点与安装设置", f"{len(changed)} 个节点变化", "、".join(refs) or "核对全局设置")
+        changed_exits = d.project.get("exits") != d.saved.get("exits")
+        message = (
+            "、".join(
+                filter(
+                    None,
+                    ["出口变化" if changed_exits else "", f"{len(changed)} 个节点变化" if changed else ""],
+                )
+            )
+            or "设置变化"
         )
+        rows.append(("shared", "共享出口、节点与设置", message, "、".join(refs) or "核对共享变更"))
 
     def draw():
         sync(
@@ -270,12 +327,12 @@ class Review(Dialog):
         groups, shared = d.pending()
         chosen = [self.labels[k] for k in plan["selection"]]
         if plan["shared"]:
-            chosen.append("共享节点与设置")
+            chosen.append("共享出口、节点与设置")
         self.scope = "、".join(chosen) or "核对上次生成版"
         draft_labels = books.labels(d.project, d.saved)
         deferred = [draft_labels[k] for k in sorted(groups.difference(plan["selection"]))]
         if shared and not plan["shared"]:
-            deferred.append("共享节点与设置")
+            deferred.append("共享出口、节点与设置")
         self.deferred = "、".join(deferred)
         text(self.body, "本次范围　" + _short(self.scope, 46), "Strong")
         if deferred:
@@ -398,14 +455,22 @@ class Review(Dialog):
             parts.extend(["", "规则集　" + self.labels[sid], msg])
             if new:
                 parts.append(
-                    f"版本 {new['revision']}，共 {len(new['rules'])} 条规则，默认走{editor.EXITS[new['default']]}。"
+                    f"版本 {new['revision']}，共 {len(new['rules'])} 条规则，默认走{egress.labels(self.project, True)[new['default']]}。"
                 )
                 if old and old["rules"] != new["rules"]:
-                    parts.extend(_rule_details(old, new))
+                    parts.extend(
+                        _rule_details(
+                            old, new, egress.labels(saved, True), egress.labels(self.project, True)
+                        )
+                    )
                 if old and old["domainStrategy"] != new["domainStrategy"]:
                     parts.append(
                         "域名策略由 " + old["domainStrategy"] + " 改为 " + new["domainStrategy"] + "。"
                     )
+        old_names, new_names = egress.labels(saved), egress.labels(self.project)
+        for key in sorted(old_names.keys() | new_names.keys()):
+            if old_names.get(key) != new_names.get(key):
+                parts.append("出口　" + old_names.get(key, "新增") + " → " + new_names.get(key, "移除"))
         for nid, refs in plan["node_refs"].items():
             node = self.project["nodes"].get(nid) or saved["nodes"][nid]
             names = [self.project["modes"][mid]["name"] for mid in refs]
@@ -414,6 +479,16 @@ class Review(Dialog):
             parts.extend(
                 ["", "智能组合　" + name, "规则集　" + label, "生成影响　" + change, "副本　" + status]
             )
+            current = self.project["modes"].get(mid)
+            if current:
+                previous = saved["modes"].get(mid, {}).get("selected", {})
+                for tag in current["selected"]:
+                    if current["selected"][tag] != previous.get(tag):
+                        parts.append(
+                            "线路　" + new_names[tag] + "　" + editor.label(self.project, current, tag)
+                        )
+                for tag in previous.keys() - current["selected"].keys():
+                    parts.append("不再使用　" + old_names[tag])
             if prior != "—":
                 parts.append("先前进度　" + prior)
             if mid in self.bound:

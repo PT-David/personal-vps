@@ -7,7 +7,7 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 | sources | `discover(running_only=True)` 枚举运行位置，空结果再检查常见目录，`location(folder,data,core)` 返回绝对位置字典。用 `check_version(loc)` 限定 v2rayN 7.25.6 与 Xray 26.10.10（701af60）。`profiles(data,ids)`、`routes(data,id)` 按源 ID 读 SQLite，省略 ID 仅列目录。后者指定 ID 时返回原规则与有效域名策略。data 是 Path。 |
 | matcher | `analyze(p, target, port=443, net="tcp")` 读取单套 schema 3 视图。复用 `policy.indexed_rules` 的实际分支顺序。返回首个可能或确定的行号、稳定编号及条件路径。tag 为空表示尚不能确定。无行号且有 tag 表示使用默认出口。 |
 | comparison | `difference(a,b)` 对照两份规则集，`Side` 引用草稿和内存中的上次副本状态。只说明配置差异，不证明实际加载。 |
-| policy | `project()` 提供兼容的 schema 3 单套起点，调用者传入 location。规则导出只含 schema、default、domainStrategy、rules。见 [最小示例](example-rules.json)，不要用示例替换原白名单。导入先 `import_plan(data,legacy_names)` 预览保留行及旧辅助项，再 `import_rules(rows,mapping,logical)` 明确映射。logical 仅用于本工具导出。单独的协议锁定规则不支持。 |
+| policy | `project()` 提供兼容的 schema 3 单套起点，调用者传入 location。规则导出含 schema、default、domainStrategy、rules 和可选 exits。见 [最小示例](example-rules.json)，不要用示例替换原白名单。导入先 `import_plan(data,legacy_names)` 预览保留行及旧辅助项，再 `import_rules(rows,mapping,logical)` 明确映射。logical 仅用于本工具导出。单独的协议锁定规则不支持。 |
 | nodes | `from_profile(row,app)` 或 `from_text(text,app,data_path)` 生成单个出站。用 `candidate(outbound,group,alias,source)` 构造候选，`changes(old,new)` 返回脱敏类别，获得本地确认后 `put(project,entry,nid,confirmed)` 返回节点 ID。刷新用原 IndexId，替换保留本地 ID，别名不参与路由。 |
 | books | `upgrade(source,folder)` 投影旧项目。`check(project)` 核实引用和稳定标识。`for_mode(project,mid)` 按组合选择规则、策略、默认出口和来源。`refs(project,sid)` 返回引用它的组合 ID。 |
 | editor | `Draft(folder)` 持有完整工作副本、上次发布版、当前规则集和草稿校验标记。选择规则集只在内存中进行。详见下方更新顺序。 |
@@ -16,6 +16,13 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 | publish | `copies(folder,mid)` 查找完全匹配的自定义文件。`enroll(folder,mid,index_id,confirm=True)` 登记单个副本。`apply(folder,mid,confirm=True,restore=False)` 仅替换已确认且未漂移的 GUID 副本，返回是否实际替换。restore 使用该副本前一备份。不能直接写运行文件或 GUI 数据库。 |
 | verify_windows | `diagnose(folder,loc)` 返回 schema、steps、modes、generatedUTC、network，部分项目在未生成时省略。modes 逐项包含序号、匹配副本数、绑定状态、加载证据和出口状态。`inspect_mode(folder,mid)` 在本机核对活动类型、绑定 ID、文件、运行记录和规则，含本地别名，不能直接导出。`establish(folder,mid,progress=None)` 只返回内存中的 Baseline，含时间、两个出口、组合 ID、版本 ID、项目摘要和配置摘要。`compare(folder,mid,baseline,progress=None,*,on_ip=None)` 返回按出口分类的结果。 |
 | history | `summary(folder)` 只读统计。`preview(folder,keep=None)` 在锁内生成含核对标记的预览。`cleanup(folder,plan,confirm=True)` 只处理这次确认的范围，返回 versions、backups、freed 实际移除数和字节数。`configure(folder,plan,enabled,confirm=True)` 仅保存确认的保留设置。`disable(folder)` 关闭自动清理。 |
+
+## 修订 7 的多出口兼容
+
+- 项目继续用 schema 4，单套编辑视图用 schema 3。可选 `exits` 为出口 ID 到显示名的覆盖表。LC、HOME 在旧项目中隐式存在。新增出口 ID 由 `x_` 加 32 位十六进制字符组成。direct、block 永远是独立动作。删除前检查规则、默认、节点和组合引用，名称不参与推断。
+- 规则导出仍不含节点或凭据。只有引用自建出口时才附其编号和名称。导入保留旧 proxy 映射，外部原始列表及陌生 ID 必须显式映射。导入含保留标签冲突的元数据会拒绝。
+- `egress.required(view)` 统计有效业务和默认代理，`egress.missing(view,mode)` 返回缺失 ID。允许缺项留草稿。生成时对所选发布候选完整检查，缺失、身份变化或失效均拦下写入。独立发布继续从上次发布版叠加选中的规则集和共享变更。
+- Xray 按现有优先顺序逐条编译，默认出站放首位，无自动故障转移。原有 DNS 和保护规则保留。dns-module 兜底优先 LC、代理默认出口、稳定顺序中实际使用的代理，无代理时阻断该兜底。未增加地区 DNS 或更改系统 DNS。旧联网核对只允许原 LC 与 HOME 配对。
 
 ## 存档和对照的边界
 

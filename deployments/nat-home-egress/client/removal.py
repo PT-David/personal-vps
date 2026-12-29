@@ -12,7 +12,7 @@ from pathlib import Path
 import books
 import history
 import migration
-import policy
+import egress
 import publish
 import sources
 from common import Refused, atomic, decode, digest, file_json, require, write_new
@@ -107,13 +107,13 @@ def _activity(d, mid, records):
         if retained_hash:
             if live_hash != retained_hash:
                 return "possible", detail, "运行配置与保留项的副本不一致。请重启服务后检查加载。", evidence
-        elif live_hash == d.info["files"][mid] or set(policy.EXITS).issubset(
-            ob.get("tag") for ob in running.get("outbounds", []) if isinstance(ob, dict)
+        elif live_hash == d.info["files"][mid] or any(
+            egress.valid(ob.get("tag")) for ob in running.get("outbounds", []) if isinstance(ob, dict)
         ):
             return (
                 "possible",
                 detail,
-                "已选择普通节点，运行文件仍像是双出口配置。请重启服务后检查加载。",
+                "已选择普通节点，运行文件仍像是智能组合配置。请重启服务后检查加载。",
                 evidence,
             )
         return "other", detail, "", evidence

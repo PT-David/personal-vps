@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import books
+import egress
 import compose
 import policy
 import publish
@@ -495,9 +496,17 @@ def reference(loc, cfg, tag):
                 child.kill()
 
 
+def _require_pair(p, mid):
+    require(
+        mid in p["modes"] and egress.legacy_pair(books.for_mode(p, mid), p["modes"][mid]),
+        "当前组合未核验。本版只对原双出口建立对照，未发出请求。",
+    )
+
+
 def establish(folder, mid, progress=None):
     publish.available(folder)
     root, p, info = publish.current(folder)
+    _require_pair(p, mid)
     require(mid in info["files"], "目标组合已移除，请重新核对")
     sources.check_version(p["location"])
     identical(p, info)
@@ -530,6 +539,7 @@ def establish(folder, mid, progress=None):
 def compare(folder, mid, baseline, progress=None, *, on_ip=None, expected_runtime=None):
     publish.available(folder)
     root, p, info = publish.current(folder)
+    _require_pair(p, mid)
     check_baseline(baseline, mid, root, info)
     config = compose.generate(p)[mid]
     require(

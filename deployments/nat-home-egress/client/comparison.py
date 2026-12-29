@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import books
 import editor
+import egress
 import nodes
 import policy
 from common import Refused, digest, require
@@ -40,11 +41,22 @@ def choices(project):
     }
 
 
+def _ports(value):
+    # Compare alternatives as a set, keeping malformed constraints distinct.
+    if not value or any(c not in "0123456789,-" for c in value):
+        return value
+    ranges = editor._port_ranges(value)
+    return frozenset(ranges) if ranges else value
+
+
 def condition(row):
-    return (
-        row.get("ruleType", 0),
-        *(tuple(row.get(field, ())) if field in policy.ARRAYS else row.get(field, "") for field in LABELS),
-    )
+    def field(key):
+        if key in policy.ARRAYS:
+            return tuple(row.get(key, ()))
+        value = row.get(key, "")
+        return _ports(value) if key == "port" else value
+
+    return (row.get("ruleType", 0), *(field(k) for k in LABELS))
 
 
 def signature(row):
@@ -53,9 +65,13 @@ def signature(row):
 
 def normalized(book):
     rows = [] if book["rules"] == [] else policy.normalize(book["rules"])
-    require(all(row.get("outboundTag") in editor.EXITS for row in rows), "无法识别规则出口。")
+    exits = egress.labels(book, True)
     require(
-        book["default"] in editor.EXITS and book["domainStrategy"] in policy.STRATEGIES,
+        all(isinstance(row.get("outboundTag"), str) and row["outboundTag"] in exits for row in rows),
+        "无法识别规则出口。",
+    )
+    require(
+        book["default"] in exits and book["domainStrategy"] in policy.STRATEGIES,
         "默认出口或策略无法识别。",
     )
     return rows
@@ -101,7 +117,8 @@ def _business(rows):
         return []
     tags = {tag for row in rows for tag in row.get("inboundTag", ())}
     try:
-        compiled = policy.compile_rules(rows, {key: key for key in editor.EXITS}, tags)
+        aliases = {row["outboundTag"]: row["outboundTag"] for row in rows}
+        compiled = policy.compile_rules(rows, aliases, tags)
     except Refused:
         return None
     result = []
@@ -110,7 +127,7 @@ def _business(rows):
         # selector are sets, so their spelling order is not a new condition.
         key = (
             frozenset(branch.get("network", "tcp,udp").split(",")),
-            branch.get("port", ""),
+            _ports(branch.get("port", "")),
             *(frozenset(branch.get(field, ())) for field in policy.ARRAYS),
         )
         result.append((key, branch["outboundTag"]))
@@ -214,7 +231,7 @@ def difference(a, b):
     return Difference(repeated, links, changes, tuple(flags), first_change, prompt)
 
 
-def row_text(index, row):
+def row_text(index, row, exits=editor.EXITS):
     condition_text = "\n".join(
         label + " " + ("、".join(row[key]) if isinstance(row[key], list) else row[key])
         for key, label in LABELS.items()
@@ -223,17 +240,17 @@ def row_text(index, row):
     name = row.get("remarks") or "未命名"
     state = "启用" if row["enabled"] else "停用"
     return (
-        f"第 {index} 条「{name}」　{state}\n范围　{SCOPES[row.get('ruleType', 0)]}\n动作　{editor.EXITS[row['outboundTag']]}\n"
+        f"第 {index} 条「{name}」　{state}\n范围　{SCOPES[row.get('ruleType', 0)]}\n动作　{exits[row['outboundTag']]}\n"
         + (condition_text or "缺少条件")
     )
 
 
-def exceptions(rows, default):
+def exceptions(rows, default, exits=editor.EXITS):
     active = [r for r in rows if r["enabled"] and r.get("ruleType") != 2]
     counts = Counter(r["outboundTag"] for r in active if r["outboundTag"] != default)
     off = sum(not r["enabled"] for r in rows)
     return f"共 {len(rows)} 条，停用 {off} 条，仅 DNS {len(rows) - len(active) - off} 条。路由例外　" + (
-        "、".join(f"{editor.EXITS[k]} {v}" for k, v in counts.items()) or "无"
+        "、".join(f"{exits[k]} {v}" for k, v in counts.items()) or "无"
     )
 
 
@@ -252,7 +269,9 @@ class Side:
         self.sid, self.mid = selection
         project = draft.project
         self.p = books.view(project, self.sid)
-        self.book = project["rule_sets"][self.sid]
+        original = project["rule_sets"][self.sid]
+        self.book = dict(original, exits=project.get("exits", {}))
+        self.exits = egress.labels(project, True)
         self.mode = project["modes"][self.mid] if self.mid else None
         require(not self.mode or self.mode["rule_set"] == self.sid, "组合引用已改变，请重新选择。")
         self.rows = normalized(self.book)
@@ -261,7 +280,7 @@ class Side:
         self.name = names.get(self.mid, "未选择组合，线路未定")
         self.refs = [names[m] for m in books.refs(project, self.sid)]
         saved = draft.saved["rule_sets"].get(self.sid) if draft.base else None
-        dirty = not saved or self.book != saved or (self.mid and draft.mode_dirty(self.mid))
+        dirty = not saved or original != saved or (self.mid and draft.mode_dirty(self.mid))
         self.source = "草稿尚未发布" if dirty else "与生成版一致"
         if saved:
             self.source += f"。规则集最近生成 v{saved['revision']}"
@@ -279,18 +298,29 @@ class Side:
         self.lines = []
         self.scope = []
         self.status = ""
+        self.tags = egress.required(self.p)
+        self.missing = ()
         if self.mode:
-            require(set(self.mode["selected"]) == set(policy.EXITS), "组合缺少基础线路。")
-            for tag in policy.EXITS:
-                node_id = self.mode["selected"][tag]
+            selected = self.mode["selected"]
+            available = egress.labels(self.p)
+            require(selected.keys() <= available.keys(), "组合包含未知出口。")
+            self.tags = tuple(tag for tag in available if tag in selected or tag in self.tags)
+            self.missing = egress.missing(self.p, self.mode)
+            if self.missing:
+                self.alerts.append("缺少线路　" + "、".join(self.exits[k] for k in self.missing))
+            for tag in self.tags:
+                if tag in self.missing:
+                    self.lines.append(self.exits[tag] + "　缺少线路")
+                    continue
+                node_id = selected[tag]
                 node = self.p["nodes"][node_id]
                 require(node["exit"] == tag and node["kind"] in editor.KINDS, "节点与出口或协议不一致。")
                 hop = "跳跃开启" if node["kind"] == "HY2-hop" else "无跳跃"
-                self.lines.append(f"{editor.EXITS[tag]}　{editor.label(self.p, self.mode, tag)}，{hop}")
+                self.lines.append(f"{self.exits[tag]}　{editor.label(self.p, self.mode, tag)}，{hop}")
                 linked = [
                     names[m] for m, item in project["modes"].items() if node_id in item["selected"].values()
                 ]
-                self.scope.append(f"更换{editor.EXITS[tag]}的共享基础节点会影响　" + "、".join(linked))
+                self.scope.append(f"更换{self.exits[tag]}的共享基础节点会影响　" + "、".join(linked))
             prior = draft.saved["modes"].get(self.mid) if draft.base else None
             if prior:
                 record = scanned.get(self.mid, {})
@@ -326,6 +356,17 @@ class Side:
         else:
             self.status = "未选择组合，线路未定，不推测绑定或运行状态。"
             self.alerts.append("未选择组合，线路未定")
+
+    def node_name(self, result):
+        if not result or not result.tag:
+            return "待核对"
+        if result.tag in egress.ACTIONS:
+            return "不使用代理"
+        if not self.mode:
+            return "未选组合"
+        if result.tag in self.missing:
+            return "缺少线路"
+        return self.p["nodes"][self.mode["selected"][result.tag]]["alias"]
 
     def assess(self, target, port, net):
         import matcher
@@ -377,7 +418,7 @@ def _snapshot(p, key, tag):
 def line_delta(old_p, old_mode, new_p, new_mode, tag):
     """Compare the chosen exit between in-memory views, including successive drafts."""
     modes = (old_mode, new_mode)
-    if tag not in policy.EXITS or not all(
+    if not egress.valid(tag) or not all(
         isinstance(m, dict) and isinstance(m.get("selected"), dict) for m in modes
     ):
         return LineDelta(None, None)
@@ -393,11 +434,17 @@ def summary(a, b, diff):
     rules = "同一套规则" if a.sid == b.sid else diff.summary
     if not a.mode or not b.mode:
         return rules + "。未指定两侧组合，无法比较线路"
+    if a.missing or b.missing:
+        return rules + "。组合缺少线路，无法完整比较"
+    if set(a.tags) != set(b.tags):
+        return rules + "。两侧配置的出口范围不同"
+    if not a.tags:
+        return rules + "。两侧不使用代理线路"
     changes = {}
-    for tag in policy.EXITS:
+    for tag in a.tags:
         delta = line_delta(a.p, a.mode, b.p, b.mode, tag)
         if delta.changed:
-            changes.setdefault(delta, []).append(editor.EXITS[tag])
+            changes.setdefault(delta, []).append(a.exits[tag])
     if not changes:
         return rules + "。两侧基础线路相同，节点记录与已存出站参数均一致"
     groups = []
@@ -421,11 +468,11 @@ def explain(a, b, x, y):
         same = _same_route_condition(a.rows[x.number - 1], b.rows[y.number - 1])
         rule = "最先命中的条件相同" if same else "最先命中的规则条件不同"
     if x.tag != y.tag:
-        if x.tag not in policy.EXITS or y.tag not in policy.EXITS:
-            return rule + f"，A 预计{editor.EXITS[x.tag]}，B 预计{editor.EXITS[y.tag]}。"
+        if x.tag in egress.ACTIONS or y.tag in egress.ACTIONS:
+            return rule + f"，A 预计{a.exits[x.tag]}，B 预计{b.exits[y.tag]}。"
         return rule + "，动作不同，预计出口不同。"
-    if x.tag not in policy.EXITS:
-        return rule + "，两侧均为" + editor.EXITS[x.tag] + "，不使用基础线路。"
+    if x.tag in egress.ACTIONS:
+        return rule + "，两侧均为" + a.exits[x.tag] + "，不使用基础线路。"
     if not a.mode or not b.mode:
         return rule + "，出口相同。未选择组合的一侧无法确定线路。"
     delta = line_delta(a.p, a.mode, b.p, b.mode, x.tag)
@@ -440,14 +487,22 @@ class Presentation:
     notes: list[str]
 
 
-_ACTION = {"HOME": "家宽", "LC": "莱卡云", "direct": "本机直连", "block": "阻断"}
+def destination(exits, tag):
+    if tag is None:
+        return "暂时无法确定"
+    name = exits[tag]
+    if egress.BUILTIN.get(tag) == name:
+        return name.removesuffix("出口")
+    return name
 
 
 def _protocol(side, tag):
     if tag is None:
         return "待核对", "待核对"
-    if tag not in policy.EXITS:
+    if tag in egress.ACTIONS:
         return "不适用", "不适用"
+    if tag in side.missing:
+        return "缺少线路", "待核对"
     if not side.mode:
         return "未选组合", "未选组合"
     kind = side.p["nodes"][side.mode["selected"][tag]]["kind"]
@@ -455,13 +510,19 @@ def _protocol(side, tag):
 
 
 def _configuration(side):
-    def group(lc, home):
-        return lc if lc == home else f"莱卡云　{lc}\n家宽　{home}"
+    def group(i):
+        if not side.tags:
+            return "不适用"
+        options = {tag: _protocol(side, tag)[i] for tag in side.tags}
+        if len(set(options.values())) == 1:
+            return next(iter(options.values()))
+        return "\n".join(destination(side.exits, tag) + "　" + name for tag, name in options.items())
 
     return (
-        _ACTION[side.book["default"]],
+        destination(side.exits, side.book["default"]),
         f"{len(side.rows)} 条",
-        *(group(*values) for values in zip(*(_protocol(side, tag) for tag in policy.EXITS))),
+        group(0),
+        group(1),
     )
 
 
@@ -472,7 +533,7 @@ def _target(side, result):
     rule = first.title if first.number else "采用默认出口"
     if not result.tag:
         rule = f"第 {first.number} 条待核对"
-    return (_ACTION.get(result.tag, "暂时无法确定"), rule, *_protocol(side, result.tag))
+    return (destination(side.exits, result.tag), rule, *_protocol(side, result.tag))
 
 
 def _alerts(left, right):
@@ -514,10 +575,10 @@ def _uncertain(x, y):
     return ("左侧" + left if left else "右侧" + right) + "，去向暂时不确定"
 
 
-def _route(tag):
+def _route(side, tag):
     if tag == "direct":
         return "由本机直连"
-    return "阻断连接" if tag == "block" else "走" + _ACTION[tag]
+    return "阻断连接" if tag == "block" else "走" + destination(side.exits, tag)
 
 
 def _transport_change(rows):
@@ -539,13 +600,19 @@ def _config_title(a, b, diff, transport, notes):
         rule = "规则多项设置不同" if len(diff.fields) > 3 and not diff.first_change else diff.title
     if not a.mode or not b.mode:
         return rule or "两套规则内容相同"
+    if a.missing or b.missing:
+        return "组合缺少线路，请先补齐"
+    if set(a.tags) != set(b.tags):
+        return (rule.removeprefix("仅") + "，" if rule else "") + "配置的出口范围不同"
+    if not a.tags:
+        return rule or "两侧规则相同，不使用代理线路"
     if transport:
         return (rule.removeprefix("仅") + "，" if rule else "") + transport
     by_exit = {}
-    for tag in policy.EXITS:
+    for tag in a.tags:
         delta = line_delta(a.p, a.mode, b.p, b.mode, tag)
         if delta.changed:
-            by_exit.setdefault(delta.note, []).append(_ACTION[tag])
+            by_exit.setdefault(delta.note, []).append(destination(a.exits, tag))
     if not by_exit:
         return rule or "两侧规则和基础线路配置相同"
     if not rule and len(by_exit) == 1:
@@ -571,7 +638,10 @@ def presentation(a, b, diff, x=None, y=None):
         labels = ("默认出口", "规则数量", "协议", "端口跳跃")
         left, right = _configuration(a), _configuration(b)
     definite = not target or bool(x and y and x.tag and y.tag)
-    paired = bool(a.mode and b.mode)
+    missing = (
+        (x.tag in a.missing or y.tag in b.missing) if target and definite else bool(a.missing or b.missing)
+    )
+    paired = bool(a.mode and b.mode and not missing)
     rows = [
         (label, l, r, definite and l != r and (i < 2 or paired))
         for i, (label, l, r) in enumerate(zip(labels, left, right))
@@ -582,10 +652,10 @@ def presentation(a, b, diff, x=None, y=None):
     if not target:
         return Presentation(_config_title(a, b, diff, transport, notes), shared, rows, notes)
     if x.tag != y.tag:
-        title = "左侧预计" + _route(x.tag) + "，右侧预计" + _route(y.tag)
+        title = "左侧预计" + _route(a, x.tag) + "，右侧预计" + _route(b, y.tag)
     else:
-        title = "两边预计都" + _route(x.tag)
-        if x.tag in policy.EXITS and paired:
+        title = "两边预计都" + _route(a, x.tag)
+        if x.tag not in egress.ACTIONS and paired:
             delta = line_delta(a.p, a.mode, b.p, b.mode, x.tag)
             if transport:
                 title += "，" + transport
@@ -593,6 +663,13 @@ def presentation(a, b, diff, x=None, y=None):
                 notes.insert(0, delta.note)
             elif not rows[1][3]:
                 title += "，所用基础线路相同"
+    if missing:
+        affected = [
+            name + "「" + destination(side.exits, tag) + "」"
+            for name, side, tag in (("左侧", a, x.tag), ("右侧", b, y.tag))
+            if tag in side.missing
+        ]
+        title = "、".join(affected) + "缺少线路，请编辑组合"
     if x.number and y.number and not rows[1][3]:
         if not _same_route_condition(a.rows[x.number - 1], b.rows[y.number - 1]):
             rows[1] = (*rows[1][:3], True)

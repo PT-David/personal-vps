@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import font
 
 import comparison
-import editor
+import egress
 from common import Refused, reason
 from result_ui import ResultWindow, cell, grid, paragraph, label, HEADER, BLUE, BLUE_INK
 from widgets import clear, ACCENT, INK, MUTE, PAPER, WARN, button, combo, enable
@@ -111,7 +111,8 @@ class Compare(ResultWindow):
             self.result("暂时无法比较", warn=True)
             paragraph(self.notices, reason(exc), "Body", WARN)
             return
-        self.result(v.title, v.shared, any(not r or not r.tag for r in self.outcomes))
+        warn = any(side.missing for side in self.sides) or any(not r or not r.tag for r in self.outcomes)
+        self.result(v.title, v.shared, warn)
         enable(self.details, True)
         identical = self.left.get() == self.right.get()
         for i, (caption, left, right, different) in enumerate(v.rows):
@@ -143,6 +144,18 @@ class Compare(ResultWindow):
                 )
                 if identical:
                     item.configure(anchor="center", justify="center")
+        # Show only the actual node of a determinate target. Keep the four
+        # existing comparison rows and use the same columns for the names.
+        if any(r and r.tag and r.tag not in egress.ACTIONS for r in self.outcomes):
+            names = [s.node_name(r) for s, r in zip(self.sides, self.outcomes)]
+            i = len(v.rows)
+            cell(self.table, i, 0, "基础节点", "Text", MUTE)
+            if identical:
+                item = cell(self.table, i, 1, names[0], span=2)
+                item.configure(anchor="center", justify="center")
+            else:
+                for j, value in enumerate(names, 1):
+                    cell(self.table, i, j, value)
         for side, problem in zip(("左侧", "右侧"), self.issues):
             if problem:
                 paragraph(self.notices, side + "　" + problem, "Body", WARN)
@@ -151,7 +164,8 @@ class Compare(ResultWindow):
             notes.append("输入同一目标，可查看哪条规则先命中。")
         for msg in dict.fromkeys(notes):
             attention = any(
-                k in msg for k in ("待写入", "未通过", "异常", "待重载", "不同步", "未发布", "无法")
+                k in msg
+                for k in ("缺少线路", "待写入", "未通过", "异常", "待重载", "不同步", "未发布", "无法")
             )
             paragraph(self.notices, msg, "Body", WARN if attention else MUTE)
         self.canvas.yview_moveto(0)
@@ -188,13 +202,28 @@ class Compare(ResultWindow):
             groups.append(("判断过程", reasons))
         groups.extend(
             [
-                ("基础节点", ["\n".join(s.lines) or "未选择组合，线路未定" for s in self.sides]),
+                (
+                    "基础节点",
+                    [
+                        "\n".join(s.lines) or ("不使用代理线路" if s.mode else "未选择组合，线路未定")
+                        for s in self.sides
+                    ],
+                ),
                 ("更新状态", [s.source + "\n" + s.status for s in self.sides]),
                 ("规则集引用", ["、".join(s.refs) or "暂无引用组合" for s in self.sides]),
-                ("共享节点", ["\n".join(s.scope) or "选择组合后查看" for s in self.sides]),
-                ("默认出口", [editor.EXITS[s.book["default"]] for s in self.sides]),
+                (
+                    "共享节点",
+                    [
+                        "\n".join(s.scope) or ("暂无共享节点" if s.mode else "选择组合后查看")
+                        for s in self.sides
+                    ],
+                ),
+                ("默认出口", [s.exits[s.book["default"]] for s in self.sides]),
                 ("域名策略", [s.book["domainStrategy"] for s in self.sides]),
-                ("规则概况", [comparison.exceptions(s.rows, s.book["default"]) for s in self.sides]),
+                (
+                    "规则概况",
+                    [comparison.exceptions(s.rows, s.book["default"], s.exits) for s in self.sides],
+                ),
             ]
         )
         table = grid(self.more, (2, 5, 5), 10)
@@ -211,7 +240,7 @@ class Compare(ResultWindow):
                 if i > len(s.rows):
                     values.append("—")
                     continue
-                line = comparison.row_text(i, s.rows[i - 1])
+                line = comparison.row_text(i, s.rows[i - 1], s.exits)
                 if i in links and links[i] != i:
                     line += f"\n对应另一侧第 {links[i]} 条"
                 values.append(line)

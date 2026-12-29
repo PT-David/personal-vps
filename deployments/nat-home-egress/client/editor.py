@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import books
+import egress
 import migration
 import policy
 import publish
@@ -269,11 +270,13 @@ class Draft:
 
 
 def label(p, mode, tag):
-    if tag not in policy.EXITS:
+    if tag in egress.ACTIONS:
         return EXITS[tag]
     if not mode:
         return "请先选择组合"
-    node = p["nodes"][mode["selected"][tag]]
+    node = p["nodes"].get(mode["selected"].get(tag))
+    if not node or node["exit"] != tag:
+        return "缺少线路"
     return node["alias"] + "（" + KINDS[node["kind"]] + "）"
 
 
@@ -327,18 +330,21 @@ def imported(p, data, source, strategy, mapping, replace, legacy=None, ident=Non
     """Build an unapplied import with original row numbers and exit provenance."""
     rows, removed = policy.import_plan(data, legacy)
     logical = isinstance(data, dict)
-    mapped = policy.import_rules(rows, mapping, logical)
+    mapped = policy.import_rules(rows, mapping, logical, p, data)
+    tags = {**policy.fixed_tags(p, logical, data), **mapping}
+    if logical and replace:
+        require(data["default"] in tags, "请明确映射导入规则的默认出口")
     draft = prepare(deepcopy(p))
     if replace:
         draft.update(
             rules=[],
             rule_ids=[],
             origins={},
-            default=data["default"] if logical else "LC",
+            default=tags[data["default"]] if logical else "LC",
             domainStrategy=data["domainStrategy"] if logical else strategy,
         )
     require(
-        draft["default"] in EXITS and draft["domainStrategy"] in policy.STRATEGIES,
+        draft["default"] in egress.labels(p, True) and draft["domainStrategy"] in policy.STRATEGIES,
         "不认识默认出口或域名策略，请检查原规则集",
     )
     originals = policy.normalize(data["rules"] if logical else data)
@@ -455,13 +461,15 @@ def position_notes(before, after, rid):
     for i, r in enumerate(others[:dest], 1):
         if catchall(r):
             impact = "匹配 IP 时可能先被它截获。" if r.get("ip") else "本条路由不会先于它命中。"
-            notes.append(f"前面第 {i} 条全匹配规则走{EXITS[r['outboundTag']]}。" + impact)
+            notes.append(
+                f"前面第 {i} 条全匹配规则走{egress.labels(after, True)[r['outboundTag']]}。" + impact
+            )
             break
     return notes
 
 
 def edit_rule(p, row, rid=None, kind="本地新增", index=None):
-    require(row.get("outboundTag") in EXITS, "请先选择目标出口")
+    require(row.get("outboundTag") in egress.labels(p, True), "请先选择目标出口")
     row = policy.normalize([row])[0]
     if rid:
         index = p["rule_ids"].index(rid)
@@ -485,7 +493,7 @@ def batch(p, selected, visible, action, target=None):
         action in ("delete", "enable", "disable", "exit", "up", "down", "top", "bottom"), "无效的批量操作"
     )
     if action == "exit":
-        require(target in EXITS, "请选择目标出口")
+        require(target in egress.labels(p, True), "请选择目标出口")
     rows = list(zip(p["rule_ids"], p["rules"], strict=True))
     if action in ("up", "down", "top", "bottom"):
         # Move only within the visible slots. Hidden rows keep their exact positions.
@@ -516,14 +524,14 @@ def batch(p, selected, visible, action, target=None):
     prepare(p)
 
 
-def _probe_issues(row, tag, domain):
+def _probe_issues(row, tag, domain, p):
     issues = []
     if not row["enabled"]:
         issues.append("已停用")
     if row.get("ruleType") == 2:
         issues.append("仅 DNS")
     if row["outboundTag"] != tag:
-        issues.append("指向" + EXITS[row["outboundTag"]])
+        issues.append("指向" + egress.labels(p, True)[row["outboundTag"]])
     if [d for d in row["domain"] if not d.startswith("#")] != [domain]:
         issues.append("含其他域名或重复项")
     for key, name in (("port", "端口"), ("protocol", "协议"), ("network", "网络"), ("inboundTag", "入站")):
@@ -544,7 +552,7 @@ def probe_checks(p, positions):
         action = "add"
         for n in matches:
             row = p["rules"][n - 1]
-            issues = _probe_issues(row, tag, target)
+            issues = _probe_issues(row, tag, target, p)
             # IP and process become separate branches. Never move those along with the domain.
             extra = [name for key, name in (("ip", "IP"), ("process", "进程")) if row.get(key)]
             if not issues and (complete or (extra and positions.get(tag) == 1)):
@@ -576,7 +584,7 @@ def probe_draft(p, checks, inbounds):
             row = dict(
                 enabled=True,
                 ruleType=1,
-                remarks="出口检测 " + EXITS[tag],
+                remarks="出口检测 " + egress.labels(p)[tag],
                 outboundTag=tag,
                 domain=["full:" + policy.TARGETS[tag]],
             )
@@ -604,7 +612,7 @@ def impact(p, ids):
     ids = set(ids)
     rows = [r for k, r in zip(p["rule_ids"], p["rules"]) if k in ids]
     c = Counter(r["outboundTag"] for r in rows)
-    return f"阻断 {c['block']} 条，本机直连 {c['direct']} 条，全匹配 {sum(map(catchall, rows))} 条。默认走{EXITS[p['default']]}。"
+    return f"阻断 {c['block']} 条，本机直连 {c['direct']} 条，全匹配 {sum(map(catchall, rows))} 条。默认走{egress.labels(p, True)[p['default']]}。"
 
 
 def _port_ranges(value):
@@ -649,8 +657,8 @@ def _overlap(known, value, row):
     return min(matches, default=None, key=lambda pair: pair[0])
 
 
-def _probe_hint(row, probe, expected, position, first_probe):
-    issues = _probe_issues(row, expected, probe)
+def _probe_hint(row, probe, expected, position, first_probe, p):
+    issues = _probe_issues(row, expected, probe, p)
     # IP/process compile after the domain. They cannot invalidate a ready pair.
     if (row.get("ip") or row.get("process")) and not (
         position == 2 and first_probe and expected != first_probe
@@ -661,7 +669,7 @@ def _probe_hint(row, probe, expected, position, first_probe):
     if not issues:
         return ""
     return (
-        f"内置对照要求 {probe} 在前两个路由分支中单独走{EXITS[expected]}。"
+        f"内置对照要求 {probe} 在前两个路由分支中单独走{egress.labels(p, True)[expected]}。"
         + "、".join(issues)
         + "。有意这样分流可保留。要使用对照，请打开「可选出口验证」核对。"
     )
@@ -699,7 +707,7 @@ def warnings(p):
             if tag != p["default"]:
                 coverage = "全部 IP 范围" if row.get("ip") else "全部端口"
                 messages.append(
-                    f"本条覆盖{coverage}，走{EXITS[tag]}。命中时不会用默认的{EXITS[p['default']]}。"
+                    f"本条覆盖{coverage}，走{egress.labels(p, True)[tag]}。命中时不会用默认的{egress.labels(p, True)[p['default']]}。"
                     "请核对规则顺序和默认出口。"
                 )
             if not first_all or rows[first_all - 1].get("ip"):
@@ -716,10 +724,10 @@ def warnings(p):
                 if ":" in value and not value.startswith(("full:", "domain:", "keyword:")):
                     effect = "受列表或表达式影响，可能遮挡"
                 messages.append(
-                    f"与第 {other} 条{why}。前条走{EXITS[old]}，{effect}本条中的 {value}。请核对条件和顺序。"
+                    f"与第 {other} 条{why}。前条走{egress.labels(p, True)[old]}，{effect}本条中的 {value}。请核对条件和顺序。"
                 )
             if value in probes:
-                hint = _probe_hint(row, value, probes[value], first_position, first_probe)
+                hint = _probe_hint(row, value, probes[value], first_position, first_probe, p)
                 if hint:
                     messages.append(hint)
                 elif first_position == 1:

@@ -5,6 +5,7 @@ import uuid
 from collections import Counter
 from copy import deepcopy
 
+import egress
 from common import Refused, require, unique
 
 EXITS = ("LC", "HOME")
@@ -116,9 +117,17 @@ def import_plan(data, legacy=None):
     require(isinstance(data, (list, dict)), "需要规则数组或本工具导出的规则对象")
     if isinstance(data, dict):
         require(
-            set(data) == {"schema", "default", "domainStrategy", "rules"} and data["schema"] == 3,
+            set(data) - {"exits"} == {"schema", "default", "domainStrategy", "rules"}
+            and data["schema"] == 3,
             "规则文件版本或字段未知",
         )
+        mapping = data.get("exits", {})
+        require(
+            isinstance(mapping, dict) and not set(mapping).intersection(EXITS),
+            "导入的出口编号与保留标签冲突，请核对来源",
+        )
+        egress.check(mapping)
+        require(isinstance(data["default"], str), "请核对导入的默认出口")
     rows = normalize(data if isinstance(data, list) else data["rules"])
     removed, kept = [], []
     for r in rows:
@@ -130,17 +139,26 @@ def import_plan(data, legacy=None):
     return kept, removed
 
 
-def import_rules(rows, mapping, logical=False):
+def fixed_tags(p, logical=False, data=None):
     tags = {"proxy": "LC", "direct": "direct", "block": "block"}
     if logical:
         tags.update(LC="LC", HOME="HOME")
+        if data:
+            labels = egress.labels(p)
+            tags.update({k: k for k in data.get("exits", {}) if k in labels and k not in tags})
+    return tags
+
+
+def import_rules(rows, mapping, logical=False, p=None, data=None):
+    tags = fixed_tags(p or {}, logical, data)
+    options = egress.labels(p or {}, True)
     require(set(mapping).isdisjoint(tags), "内置映射不可覆盖")
     tags.update(mapping)
     result = []
     for i, r in enumerate(normalize(rows), 1):
         tag = r.get("outboundTag")
         require(
-            tag in tags and tags[tag] in (*EXITS, "block", "direct"),
+            isinstance(tag, str) and tag in tags and tags[tag] in options,
             f"第 {i} 条出站未明确映射。锁定协议的规则不支持",
         )
         result.append(dict(r, outboundTag=tags[tag]))
@@ -148,23 +166,27 @@ def import_rules(rows, mapping, logical=False):
 
 
 def export_rules(p):
-    return deepcopy({k: p[k] for k in ("schema", "default", "domainStrategy", "rules")})
+    result = deepcopy({k: p[k] for k in ("schema", "default", "domainStrategy", "rules")})
+    used = {p["default"], *(r["outboundTag"] for r in p["rules"])}
+    custom = {key: name for key, name in p.get("exits", {}).items() if key in used and key not in EXITS}
+    if custom:
+        result["exits"] = custom
+    return result
 
 
 def summary(p):
     counts = Counter(r["outboundTag"] for r in p["rules"] if r["enabled"])
-    return "  ·  ".join(f"{k} {counts[k]}" for k in (*EXITS, "direct", "block"))
+    return "  ·  ".join(f"{p.get('exits', {}).get(k, k)} {counts[k]}" for k in egress.labels(p, True))
 
 
 def validate(p, inbounds):
     require(
-        p["schema"] == 3
-        and p["default"] in (*EXITS, "direct", "block")
-        and p["domainStrategy"] in STRATEGIES,
+        p["schema"] == 3 and p["default"] in egress.labels(p, True) and p["domainStrategy"] in STRATEGIES,
         "默认出口或域名策略未知",
     )
     rows = normalize(p["rules"])
-    compiled = compile_rules(rows, {k: k for k in (*EXITS, "direct", "block")}, inbounds)
+    egress.check(p.get("exits", {}))
+    compiled = compile_rules(rows, {k: k for k in egress.labels(p, True)}, inbounds)
     require(
         any(
             not r.get("domain")
@@ -231,10 +253,12 @@ def copy_name(entries, original, limit=64):
 
 
 def suggest_mode_name(p, rule_name, selected):
-    # Match the visible chooser order. The longest mixed protocol description
-    # plus a space and the full rule-set name fits the 64-character budget.
-    lc, home = (KINDS[p["nodes"][selected[tag]]["kind"]] for tag in EXITS)
-    protocols = "智能 " + lc if lc == home else f"{lc} + {home}"
+    kinds = list(
+        dict.fromkeys(
+            KINDS[p["nodes"][selected[tag]]["kind"]] for tag in egress.labels(p) if tag in selected
+        )
+    )
+    protocols = "智能" if not kinds else "智能 " + kinds[0] if len(kinds) == 1 else " + ".join(kinds)
     return _proposal(p["modes"], f"{protocols} {rule_name}", 64)
 
 
@@ -245,7 +269,7 @@ def put_mode(p, name, selected, mid=None, *, rule_set=None):
         all(k == mid or item["name"].casefold() != name.casefold() for k, item in p["modes"].items()),
         "已有同名组合，改名或选择原组合编辑",
     )
-    require(set(selected) == set(EXITS), "每个组合各选一个 LC 与 HOME 节点")
+    require(isinstance(selected, dict) and selected.keys() <= egress.labels(p).keys(), "请选择项目内的出口")
     for tag, node in selected.items():
         require(p["nodes"].get(node, {}).get("exit") == tag, "节点缺失或出口分组错误")
     mid = mid or uuid.uuid4().hex
@@ -262,13 +286,18 @@ def put_mode(p, name, selected, mid=None, *, rule_set=None):
 
 def presets(p):
     added = []
+    present = {node["exit"] for node in p["nodes"].values()}
+    needed = egress.required(p)
+    groups = EXITS if not p.get("exits") and (not p["rules"] or set(EXITS) <= present) else needed
+    if not groups:
+        return []
     for kind in ("HY2", "VLESS", "HY2-hop"):
         name = "智能 " + kind
         if any(m["name"] == name for m in p["modes"].values()):
             continue
         options = {
             tag: [nid for nid, n in p["nodes"].items() if n["kind"] == kind and n["exit"] == tag]
-            for tag in EXITS
+            for tag in groups
         }
         if all(len(v) == 1 for v in options.values()):
             added.append(put_mode(p, name, {k: v[0] for k, v in options.items()}))

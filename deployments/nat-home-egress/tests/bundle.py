@@ -11,6 +11,7 @@ SOURCE = ROOT / "client"
 FILES = """start.cmd README.md guide.html faq.html test_home.py test_layout.py test_publication.py API.md common.py nodes.py compose.py policy.py
 publish.py sources.py gui.py widgets.py toolbar.py images/tools.png setup_ui.py rules_ui.py editor.py
 history.py archive_ui.py removal.py test_removal.py test_archive_scope.py verification_ui.py test_history.py test_validation.py
+egress.py egress_ui.py test_combo18.py test_multi18.py test_preview18.py
 books.py migration.py workbench_ui.py test_workbench.py
 grants.py faq_ui.py test_archive_list.py test_grants.py test_activity.py test_positions.py test_widgets.py test_faq.py
 result_ui.py test_result_ui.py matcher.py impact_ui.py comparison.py compare_ui.py test_matcher.py test_compare.py test_preview.py test_impact.py
@@ -68,7 +69,7 @@ if __name__ == "__main__":
         fixture = Path(scratch) / "stage2-test.zip"
         build(fixture)
         check(fixture)
-        trial = SOURCE / "trials" / "Workbench-r6.1.zip"
+        trial = SOURCE / "trials" / "Workbench-r7.zip"
         check(trial)
         if sys.argv[1:]:
             assert len(sys.argv) == 3 and sys.argv[1] == "--extract-test"

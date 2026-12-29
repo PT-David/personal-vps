@@ -187,7 +187,15 @@ def edit_sets(folder, evidence):
         assert mode(folder, BV) in ui.app.p["modes"]
         ui.tab(2)
         ui.click("refs")
-        assert len(desktop.find(ui.scope(), "used_by").get_children()) == 1
+        # References now show one row per exit. Only the social combination
+        # may appear, and both lines must belong to its selected VLESS pair.
+        table = desktop.find(ui.scope(), "used_by")
+        social = mode(folder, BV)
+        assert set(table.get_children()) == {social + "LC", social + "HOME"}
+        for tag, name in (("LC", "莱卡云出口"), ("HOME", "家宽出口")):
+            selected = ui.app.p["modes"][social]["selected"][tag]
+            alias = ui.app.p["nodes"][selected]["alias"]
+            assert table.item(social + tag, "values") == (BV, name, alias + "（VLESS）")
         ui.confirm("references")
         return a, b
     finally:

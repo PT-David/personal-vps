@@ -43,13 +43,13 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <main>
 <header id="start">
 <nav><strong>智能节点工作台</strong><a href="faq.html">搜索常见问题</a><a href="#home">首页操作</a><a href="#sets">两条 VLESS</a><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#remove">删除组合</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
-<h1>两套规则，两条可切换的 VLESS</h1>
-<small>修订 6.1 试用。这里是 F1 完整图解。快速搜索请在工作台点「常见问题」，按 Esc 返回原窗口。适用于 v2rayN 7.25.6 和 Xray 26.10.10。配图沿用旧版隔离示例，按钮名称及默认勾选范围以新版界面和下文为准。</small>
+<h1>按网站选择出口，按组合切换线路</h1>
+<small>修订 7 试用。这里是 F1 完整图解。快速搜索请在工作台点「常见问题」，按 Esc 返回原窗口。适用于 v2rayN 7.25.6 和 Xray 26.10.10。配图沿用旧版隔离示例，按钮名称及默认勾选范围以新版界面和下文为准。</small>
 <p>初次使用请让 v2rayN 保持运行，将试用包完整解压到新目录，再双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。已有项目请先看<a href="#upgrade">升级与回退</a>。</p>
 <ol>
 <li><strong>确认两个出口。</strong> 工具找到 v2rayN 后，核对每个原节点属于莱卡云还是家宽，确认分组。</li>
 <li><strong>导入一份规则。</strong> 选熟悉的规则集，核对原出站和新的出口。具名出站需手动选出口。</li>
-<li><strong>创建组合。</strong> 点行勾选需要的配对。每项只引用一个规则集和两个基础节点。</li>
+<li><strong>创建组合。</strong> 点行勾选需要的配对。每个组合引用一套规则，各出口分别选择基础节点。</li>
 <li><strong>首次导入。</strong> 选智能 VLESS，复制导入路径。在 v2rayN 点「配置项 → 添加自定义配置 → 浏览」，把路径粘到文件名框。确认使用 Xray，保存后回工具绑定。</li>
 <li><strong>准备使用再切换。</strong> 在 v2rayN 右键这个智能节点，点「设为活动」。回工具点「检查 v2rayN 当前节点」。想切回去时，把原普通节点设为活动即可。</li>
 </ol>
@@ -78,6 +78,15 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <aside>只有共用同一套规则的组合才会一起收到该套的规则变更。独立复制后修改一套，不会改变另一套的规则。共享基础节点的变更可能同时影响两套。单独删除规则集前先看引用，在首页改绑全部相关组合，再把改绑和删除一起保存。</aside>
 </section>
 <section id="first">
+<h2 id="multi">给同一组合添加更多出口</h2>
+<p><b>只有两条线路时</b>，保留原组合即可。第三个网站若需要使用本机网络，直接给该条规则选择「本机直连」。无需新增代理出口。</p>
+<ol>
+<li>打开「节点库 → 管理出口」。例如把家宽改名为台湾家宽，另建日本、美国。按实际线路归属分组。同国不同线路可以用城市或用途区分。点击出口可查看引用，未被引用的自建出口可移除。</li>
+<li>在分流规则中，将 a.example.org、b.example.org、c.example.org、d.example.org 四个精确域名依次指向台湾家宽、莱卡云、日本、美国，默认走莱卡云。sub.a.example.org 不匹配首条。导入其他项目的规则时，未知编号须明确映射。</li>
+<li>新建「日常」组合，按上面四个出口依次选择固定 HY2、跳跃 HY2、VLESS 和固定 HY2。复制组合，保留同一套规则，点「全部改用 VLESS」，核对并命名为「TCP 备用」。也可以只改一个出口。缺线路可先保留草稿。保存前会列出需补齐的组合、出口和规则。</li>
+<li>用「比较规则 / 组合」试算同一个网站。保存时核对共享节点和出口变更。两份 Custom 首次分别导入并绑定，前置 Socks 留空或 0。之后在 v2rayN 手动切换即可，工作台可关闭。</li>
+</ol>
+<aside>多出口组合的「未核验」表示本版没有逐项联网验证。DNS 使用原设置，未按地区拆分。请求失败不会自动切换备用组合。</aside>
 <h2>1　把原节点分到两个出口</h2>
 <p>定位成功会直接显示候选表。若出现多个目录，选择正在用的那个。若找不到，选择含 <code>v2rayN.exe</code> 的目录。安装程序、数据或核心不在一起时，到「设置与诊断 → 分别定位」。</p>
 <p>点「采用分组建议」后逐行核对。程序只按备注给建议。备注不能证明出口身份。若建议为空或不对，按住 <kbd>Ctrl</kbd> 选择多行，再点「分到莱卡云」或「分到家宽」。不打算用的选「不添加」。</p>
@@ -259,8 +268,8 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <details open><summary>从修订 6 或更早的版本升级</summary>
 <ol>
 <li>关闭工作台，保留旧程序。将整个 <code>%LOCALAPPDATA%\VPS-P3D2</code> 与同一时点的 v2rayN 自定义副本私密备份到数据目录外。</li>
-<li>在 PowerShell 运行 <code>Get-FileHash .\Workbench-r6.1.zip -Algorithm SHA256</code>，与试用包提供的 SHA-256 核对。一致后完整解压到新目录。</li>
-<li>双击 <code>start.cmd</code>，确认标题为「修订 6.1 试用」。检查组合、规则、草稿和原有绑定，已有的绑定无需重建。</li>
+<li>在 PowerShell 运行 <code>Get-FileHash .\Workbench-r7.zip -Algorithm SHA256</code>，与试用包提供的 SHA-256 核对。一致后完整解压到新目录。</li>
+<li>双击 <code>start.cmd</code>，确认标题为「修订 7 试用」。检查组合、规则、草稿和原有绑定，已有的绑定无需重建。</li>
 </ol>
 <p>旧的单套项目首次打开会在内存中映射成一套，旧组合编号与绑定继续有效。首次改写前，工具把旧草稿和恢复所需原件保存在 <code>original-v3</code> 并核对清单。请勿同时运行新旧两版。只有节点库为空且要沿用更早的 2.0 设置时，才点「设置与诊断 → 迁移旧设置」。逐项检查来源和分组，确认后再核对规则。不会搬走旧目录的原件。未确认的表单不会自动提交。</p>
 <p>若升级中断，保留整个目录。点「恢复中断的更新」，核对可能恢复的组合和规则集后再确认。</p>

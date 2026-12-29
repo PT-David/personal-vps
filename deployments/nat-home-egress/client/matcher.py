@@ -7,6 +7,7 @@ import re
 
 import books
 import editor
+import egress
 import policy
 from common import Refused, require
 
@@ -191,10 +192,11 @@ def _action(p, mode, tag):
     line = "未选组合，线路未定"
     if mode is not None:
         try:
-            line = "使用" + editor.label(p, mode, tag)
+            node = p["nodes"].get(mode["selected"].get(tag))
+            line = "使用" + editor.label(p, mode, tag) if node and node["exit"] == tag else "未配置基础线路"
         except (KeyError, TypeError):
             raise Refused("基础线路引用不完整，无法判断线路。") from None
-    return editor.EXITS[tag] + "，" + line
+    return egress.labels(p, True)[tag] + "，" + line
 
 
 @dataclass(frozen=True)
@@ -284,7 +286,7 @@ def analyze(p, target, port=443, net="tcp"):
     require(
         isinstance(p, dict)
         and p.get("schema") == 3
-        and p.get("default") in tuple(editor.EXITS)
+        and p.get("default") in egress.labels(p, True)
         and p.get("domainStrategy") in policy.STRATEGIES,
         "规则集版本、默认出口或域名策略无效。",
     )
@@ -301,7 +303,7 @@ def analyze(p, target, port=443, net="tcp"):
     # Use exactly the compiler's expansion and validation. The selected inbound
     # cannot be inferred offline, so its presence is always conditional here.
     tags = {t for row in rows for t in row.get("inboundTag", [])}
-    compiled = policy.indexed_rules(rows, {k: k for k in editor.EXITS}, tags)
+    compiled = policy.indexed_rules(rows, {k: k for k in egress.labels(p, True)}, tags)
     seen = {}
     tests = {
         i: [_branch(b, target, int(port), net, i, seen) for _, b in branches]

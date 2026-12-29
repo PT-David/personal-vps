@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import books
+import egress
 import editor
 import policy
 import publish
@@ -33,6 +34,11 @@ REASONS = {
 
 IDLE = "请先建立独立对照。可保持普通节点活动，无需开启 TUN。"
 TAGS = {"LC": "莱卡云", "HOME": "家宽"}
+
+
+def supported(project, mid):
+    mode = project["modes"].get(mid)
+    return bool(mode and egress.legacy_pair(books.for_mode(project, mid), mode))
 
 
 def statuses(label):
@@ -146,7 +152,16 @@ class Panel(Dialog):
     def __init__(self, app):
         self.app = app
         app.draft._check()
-        ready = [name for name, mid in app.mode_choices.items() if app.draft.generated(mid)]
+        require(
+            supported(app.draft.project, app.mode_choices.get(app.pick.get())),
+            "当前组合未核验。本版联网对照仅支持原双出口。",
+        )
+        ready = [
+            name
+            for name, mid in app.mode_choices.items()
+            if app.draft.generated(mid) and supported(app.draft.saved, mid)
+        ]
+        self.tags = {k: app.draft.saved.get("exits", {}).get(k, v) for k, v in TAGS.items()}
         require(app.pick.get() in ready, "请先保存生成所选组合，再进行出口验证")
         expire(app)
         super().__init__(app.root, "双出口验证", "network", 870, 580)
@@ -185,7 +200,7 @@ class Panel(Dialog):
         for tag, domain in policy.TARGETS.items():
             row = line(self.body, pad=(10, 1), space=2)
             row.columnconfigure((0, 1, 2), weight=1, uniform="exit")
-            ttk.Label(row, text=TAGS[tag] + "　" + domain, style="Body.TLabel").grid(
+            ttk.Label(row, text=self.tags[tag] + "　" + domain, style="Body.TLabel").grid(
                 row=0, column=0, sticky="w"
             )
             for i, field in enumerate(self.values, 1):
@@ -304,7 +319,7 @@ class Panel(Dialog):
             labels = []
             for tag, check in checks.items():
                 row = f"第 {check['number']} 条" if check["number"] else ""
-                labels.append(TAGS[tag] + row + check["reason"].split("、")[0])
+                labels.append(self.tags[tag] + row + check["reason"].split("、")[0])
             self.rules.set("暂不能比较　" + "。".join(labels))
             self.rule_btn.configure(text="预览修复")
         if info["code"] == "config" and self.app.reference:
@@ -376,7 +391,7 @@ class Panel(Dialog):
             self.baseline.get().split("。剩余")[0],
         ]
         for tag in policy.EXITS:
-            parts = [TAGS[tag]]
+            parts = [self.tags[tag]]
             for key, label in (("sample", "对照"), ("comparison", "实测")):
                 ip = self.ips[key][tag].get()
                 status = state[key][tag]
@@ -412,7 +427,7 @@ class Panel(Dialog):
         actions = {"reuse": "复用并置顶", "keep": "沿用原规则", "add": "新增一条专用规则并置顶"}
         for tag, check in checks.items():
             title = line(preview.body, style="Bar", pad=(10, 6))
-            text(title, TAGS[tag] + "　" + policy.TARGETS[tag], "Bar", "left")
+            text(title, self.tags[tag] + "　" + policy.TARGETS[tag], "Bar", "left")
             text(title, actions[check["action"]], "Bar", "right")
             row = f"第 {check['number']} 条" if check["number"] else ""
             other = len(check["matches"]) - 1
@@ -522,7 +537,7 @@ class Panel(Dialog):
                 else:
                     state[key][tag] = value
                     self.values[key][tag].set(value)
-                    self.summary.set(TAGS[tag] + "　" + value)
+                    self.summary.set(self.tags[tag] + "　" + value)
             if not ready:
                 self.after(70, finish)
                 return
