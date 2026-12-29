@@ -95,11 +95,20 @@ def baseline(root, app):
             and entry.get("sniffing", {}).get("routeOnly") is True,
             "原生 TUN 路由基线不完整",
         )
+        leaks = settings.get("autoSystemWfpBlockLeak", [])
+        require(isinstance(leaks, list) and all(isinstance(v, str) for v in leaks), "原生防漏设置异常")
         if tun.get("StrictRoute", True):
-            require(
-                {"dns", "misconfigtun"} <= set(settings.get("autoSystemWfpBlockLeak", [])),
-                "原生严格防漏缺失",
-            )
+            require({"dns", "misconfigtun"} <= set(leaks), "原生严格防漏缺失")
+        if any(v.lower() == "dns" for v in leaks):
+            # Xray 26.10.10 only enforces this dependency in a Windows build.
+            servers = settings.get("dns")
+            try:
+                valid = isinstance(servers, list) and servers and all(
+                    isinstance(s, str) and ipaddress.ip_address(s) for s in servers
+                )
+            except ValueError:
+                valid = False
+            require(valid, "原生 TUN 的 DNS 防漏需要有效的入口 DNS 地址列表，请核对原配置并保留防护")
         if tun.get("EnableIPv6Address"):
             require(any(":" in net for net in settings["autoSystemRoutingTable"]), "原生 IPv6 路由缺失")
         rules = live["routing"]["rules"]

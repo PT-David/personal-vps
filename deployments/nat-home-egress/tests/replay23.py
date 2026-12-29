@@ -62,7 +62,10 @@ def fixture(native, second, lan, sniff, route, fake, http, tls, quic):
             tag="tun",
             sniffing=mixed["sniffing"],
             settings=dict(
-                MTU=1440, autoSystemRoutingTable=["0.0.0.0/0"], autoSystemWfpBlockLeak=["dns", "misconfigtun"]
+                MTU=1440,
+                dns=["192.0.2.53"],
+                autoSystemRoutingTable=["0.0.0.0/0"],
+                autoSystemWfpBlockLeak=["dns", "misconfigtun"],
             ),
         )
         inbound["sniffing"]["routeOnly"] = True

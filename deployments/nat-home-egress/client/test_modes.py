@@ -355,6 +355,7 @@ class Cases(unittest.TestCase):
         live = deepcopy(self.live)
         settings = dict(
             MTU=1400,
+            dns=["192.0.2.53"],
             autoSystemRoutingTable=["0.0.0.0/0", "::/0"],
             autoSystemWfpBlockLeak=["dns", "misconfigtun"],
         )

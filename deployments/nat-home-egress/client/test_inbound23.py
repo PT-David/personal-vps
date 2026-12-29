@@ -70,6 +70,7 @@ def switch(fx, *, tun=False, second=True, lan=False, route=False, sniff=True, qu
                 settings=dict(
                     MTU=1400,
                     gateway=["192.0.2.1/30"],
+                    dns=["192.0.2.53"],
                     name="test_only",
                     autoSystemRoutingTable=["0.0.0.0/0"],
                     autoSystemWfpBlockLeak=["dns", "misconfigtun"],
@@ -101,6 +102,19 @@ class Inheritance(unittest.TestCase):
                 self.assertEqual(cfg["inbounds"], live["inbounds"])
                 if tun:
                     self.assertEqual(cfg["routing"]["rules"][:5], guards())
+
+    def test_strict_tun_dns_guard_requires_its_own_servers(self):
+        for servers in (None, [], "192.0.2.53", [None], [""], ["192.0.2.53", "invalid"], "absent"):
+            with self.subTest(servers=servers):
+                live = switch(self, tun=True)
+                settings = live["inbounds"][-1]["settings"]
+                if servers == "absent":
+                    del settings["dns"]
+                else:
+                    settings["dns"] = servers
+                atomic(sources.live_path(self.root), live)
+                self.assertRaisesRegex(Refused, "DNS", compose.baseline, self.root, self.app)
+                self.assertEqual(file_json(sources.live_path(self.root)), live)
 
     def test_tun_off_alone_metadata_exclusions_and_destination_drift(self):
         for tag in ("socks", "socks2", "socks3", "tun"):
@@ -190,6 +204,20 @@ class Inheritance(unittest.TestCase):
         self.assertIn("变化", data["summary"])
         self.assertEqual(data["runtime"]["socks2"], "未核实")
         self.assertEqual(set(data["owners"].values()), {"未核实"})
+
+    def test_primary_listener_change_invalidates_snapshot_after_process_query(self):
+        switch(self)
+        stamp = 999999999999999999
+        with (
+            patch.object(verify, "listener", return_value=("127.0.0.1", 77, stamp)),
+            patch.object(verify, "owner", return_value=("127.0.0.1", 87, stamp + 1)),
+            patch.object(inbound_check, "frontend", return_value="未见同源前置进程"),
+        ):
+            report, runtime, local = verify.inspect_desktop(self.folder, self.p["location"])
+        self.assertTrue(report["inboundCheck"]["changed"])
+        self.assertEqual(set(report["inboundCheck"]["owners"].values()), {"未核实"})
+        self.assertFalse(local)
+        self.assertIsNone(runtime)
 
     def test_reject_multicast_at_https_boundary(self):
         with patch.dict(os.environ, {"SystemRoot": "C:/synthetic"}):

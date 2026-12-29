@@ -251,7 +251,7 @@ def inspect(folder, loc, app, profile, snapshot, records, seen, owner, verified)
                 return False
         return True
 
-    changed = changed or not attempt(stable, False)
+    changed = changed or processes["socks"] == MISMATCH or not attempt(stable, False)
     if changed:
         cfg = custom = generated = None
         processes = dict.fromkeys(NAMES, UNKNOWN)
@@ -278,7 +278,8 @@ def inspect(folder, loc, app, profile, snapshot, records, seen, owner, verified)
     )
     if changed:
         data.update(
-            summary="检查期间配置发生变化", action="本次结果已作废。请等待 v2rayN 完成重载，再检查当前节点。"
+            summary="检查期间配置或主监听发生变化",
+            action="本次结果已作废。请等待 v2rayN 完成重载，再检查当前节点。",
         )
     else:
         data["summary"], data["action"] = conclusion(data, verified)

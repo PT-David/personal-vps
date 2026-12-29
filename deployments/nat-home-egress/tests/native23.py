@@ -8,6 +8,7 @@ import gc
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack
@@ -98,7 +99,7 @@ def observations(root, folder, mid, target, evidence):
 
 
 def closed_fixtures(evidence):
-    from common import atomic
+    from common import atomic, file_json, packed
     from test_inbound23 import Protection
     from test_workbench import snapshot
     import verify_windows as verify
@@ -109,6 +110,24 @@ def closed_fixtures(evidence):
             fx.setUp()
             fx.entry_options = dict(tun=native)
             fx.build(dual=True)
+            if native:
+                # Test the Windows-only dependency without starting the core.
+                invalid = file_json(fx.copies[fx.ah])
+                tun = next(i for i in invalid["inbounds"] if i["tag"] == "tun")
+                assert set(tun["settings"]["autoSystemWfpBlockLeak"]) == {"dns", "misconfigtun"}
+                del tun["settings"]["dns"]
+                result = subprocess.run(
+                    [os.environ["P3_CORE"], "run", "-test", "-c", "stdin:"],
+                    input=packed(invalid).encode(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=45,
+                )
+                assert result.returncode == 23 and b"needs dns to be set" in result.stdout, result.returncode
+                print(
+                    "native23 Windows Xray -test with strict DNS passed; removing only DNS list rejected (23)",
+                    flush=True,
+                )
             fx.simulate()
             # File-only fixture with no listener. No adapter or live client is ever launched here.
             appfile = fx.root / "guiConfigs/guiNConfig.json"

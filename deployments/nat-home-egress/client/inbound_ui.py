@@ -203,7 +203,7 @@ class Panel(Dialog):
         text(inner, self.note, "Body", wraplength=805)
         text(
             inner,
-            "可读指文件允许识别可见域名。应用流量、DNS 和真实 TUN 接管均未核实。",
+            "可读仅表示配置允许识别。只给 IP 时的实际 TLS 分流、DNS 和 TUN 接管均未核实。",
             "Muted",
             wraplength=805,
         )
