@@ -26,6 +26,15 @@ def site(label, tag="HOME", **extra):
     return dict(fx.site(label, tag), **extra)
 
 
+def equivalent_conditions():
+    home = site("example.org", "HOME")
+    lc = site("example.org", "LC")
+    return (
+        (dict(home, ruleType=0), lc),
+        (dict(home, network="tcp,udp"), dict(lc, network="udp,tcp")),
+    )
+
+
 class Rows(unittest.TestCase):
     def test_independent_copy_names_order_and_disabled_items(self):
         one = site("example.org", remarks="新闻", id="x")
@@ -91,6 +100,56 @@ class Rows(unittest.TestCase):
         fewer = comparison.difference(book([first, first]), book([first]))
         self.assertNotIn("首条", fewer.summary)
         self.assertNotIn("动作", fewer.summary)
+
+    def test_compiled_conditions_detect_first_action_and_keep_scope(self):
+        for a, b in equivalent_conditions():
+            for left, right in (([a, b], [b]), ([b], [a, b]), ([b, a], [a, b])):
+                with self.subTest(left=left, right=right):
+                    diff = comparison.difference(book(left), book(right))
+                    self.assertTrue(diff.first_change)
+                    self.assertIn("首条", diff.summary)
+                    self.assertIn("动作", diff.summary)
+                    self.assertIn("同一目标", diff.summary)
+                    self.assertNotIn("仅条件或条数", diff.summary)
+            guard = dict(enabled=True, port="443", outboundTag="block")
+            reorder = comparison.difference(book([a, guard]), book([guard, b]))
+            self.assertTrue(reorder.first_change)
+            self.assertIn("顺序", reorder.fields)
+            self.assertFalse(comparison.difference(book([b, a]), book([b])).first_change)
+            self.assertFalse(
+                comparison.difference(book([dict(a, enabled=False), b]), book([b])).first_change
+            )
+        a, b = equivalent_conditions()[0]
+        dns = comparison.difference(book([a]), book([dict(a, ruleType=1)]))
+        self.assertFalse(dns.first_change)
+        self.assertIn("DNS", dns.summary)
+        self.assertFalse(comparison.difference(book([dict(b, ruleType=2), a]), book([a])).first_change)
+
+    def test_same_label_does_not_hide_different_guards(self):
+        for first, second in equivalent_conditions():
+            with self.subTest(first=first):
+                self.assertTrue(comparison._same_route_condition(first, second))
+                for changed in (dict(network="udp"), dict(port="443"), dict(domain=["full:other.example"])):
+                    self.assertFalse(comparison._same_route_condition(first, dict(second, **changed)))
+
+    def test_compiled_branches_keep_guards_and_conservative_unknowns(self):
+        home, lc = equivalent_conditions()[0]
+        mixed = dict(home, domain=["#comment", "full:example.org"], ip=["192.0.2.0/24"])
+        self.assertTrue(comparison.difference(book([mixed, lc]), book([lc])).first_change)
+        for guard in (
+            dict(inboundTag=["socks"]),
+            dict(protocol=["tls"]),
+            dict(port="443"),
+            dict(network="udp"),
+        ):
+            with self.subTest(guard=guard):
+                diff = comparison.difference(book([dict(home, **guard), lc]), book([lc]))
+                self.assertFalse(diff.first_change)
+                self.assertNotIn("仅条件或条数", diff.summary)
+                self.assertIn("同一目标", diff.summary)
+        invalid = comparison.difference(book([dict(home, network="invalid"), lc]), book([lc]))
+        self.assertFalse(invalid.first_change)
+        self.assertNotIn("仅条件或条数", invalid.summary)
 
     def test_same_outbound_two_records_and_in_place_replacement(self):
         p = policy.project()
@@ -515,6 +574,54 @@ class Fixture(unittest.TestCase):
             self.assertEqual([item.tag for item in panel.results], ["HOME", "LC"])
             panel.destroy()
         self.assertEqual(original, (fx.snapshot(self.folder), fx.snapshot(self.root)))
+
+    def test_config_summary_and_preview_switch_for_equivalent_business_conditions(self):
+        draft = self.pair()
+        draft.select(self.b)
+        p = deepcopy(draft.p)
+        p["default"] = "LC"
+        draft.change(p)
+        draft.select(self.a)
+        p = deepcopy(draft.p)
+        editor.edit_rule(p, site("example.org", "LC"), index=1)
+        draft.change(p)
+        root, app, idle = self.open_gui()
+        for home, lc in equivalent_conditions():
+            for sid, rows in ((self.a, [home, lc]), (self.b, [lc])):
+                app.draft.select(sid)
+                p = deepcopy(app.draft.p)
+                for rid, row in zip(p["rule_ids"], rows, strict=True):
+                    editor.edit_rule(p, row, rid)
+                app.draft.change(p)
+            app.book.choose(self.a, self.av)
+            idle()
+            original = fx.snapshot(self.folder), fx.snapshot(self.root)
+            panel = compare_ui.show(app.book)
+            options = {value: name for name, value in panel.choices.items()}
+            panel.left.set(options[self.a, self.av])
+            panel.right.set(options[self.b, self.bv])
+            for _ in range(2):
+                idle()
+                self.assertFalse(panel.results)
+                self.assertNotIn("仅条件或条数", panel.title_text.get())
+                report = panel.title_text.get() + self.rendered(panel.notices)
+                for word in ("首条", "动作", "同一目标"):
+                    self.assertIn(word, report)
+                self.assertNotIn("预计", report)
+                self.assertEqual(report.count("同一目标"), 1)
+                self.assertEqual("DNS 适用范围" in report, home["ruleType"] == 0)
+                panel.target.set("example.org")
+                panel.run.invoke()
+                idle()
+                self.assertEqual([r.tag for r in panel.results], ["HOME", "LC"])
+                self.assertIn("左侧预计走家宽", panel.title_text.get())
+                self.assertIn("右侧预计走莱卡云", panel.title_text.get())
+                self.assertNotIn("同一目标", self.rendered(panel.notices))
+                self.assertNotIn("匹配条件不同", self.rendered(panel.notices))
+                self.assertIn("最先命中的条件相同", comparison.explain(*panel.sides, *panel.results))
+                panel.target.set("")
+            panel.destroy()
+            self.assertEqual(original, (fx.snapshot(self.folder), fx.snapshot(self.root)))
 
     def test_earlier_process_blocks_certainty_and_empty_set_clears_stale_output(self):
         d = self.pair()

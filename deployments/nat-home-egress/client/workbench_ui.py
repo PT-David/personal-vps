@@ -5,6 +5,7 @@ from tkinter.scrolledtext import ScrolledText
 
 import books
 import editor
+import policy
 import publish
 from common import require
 from widgets import Dialog, button, confirm, entry, grid, hint, line, sync, text
@@ -41,9 +42,10 @@ def edit_set(app, action):
     }
     win = Dialog(app.root, titles[action], "set_edit")
     text(win.body, hints[action], "Body", wraplength=570)
-    value = tk.StringVar(
-        value="" if action == "new" else book["name"] + (" 副本" if action == "copy" else "")
-    )
+    initial = "" if action == "new" else book["name"]
+    if action == "copy":
+        initial = policy.copy_name(d.project["rule_sets"], initial, limit=48)
+    value = tk.StringVar(value=initial)
     bar = line(win.body)
     text(bar, "规则集名称", "Text", "left")
     field = entry(bar, value, 34, "name", True)
@@ -88,6 +90,8 @@ def drop_set(app):
 def _short(value, size=19):
     if len(value) <= size:
         return value
+    if value.startswith("["):
+        return value[: size - 1] + "…"
     return value[: size - 8] + "…" + value[-7:]
 
 
@@ -187,7 +191,7 @@ def scope(app, focus=None):
     text(win.body, note, "Strong", wraplength=770)
     text(
         win.body,
-        "只保存勾选的草稿，其他编辑继续保留。点行或按空格选择。只补写上次的副本时可全部不选。",
+        "点行或按空格勾选。未选的更改留在草稿，仅补写副本时可全部不选。",
         "Muted",
         wraplength=770,
     )
@@ -279,12 +283,12 @@ class Review(Dialog):
         self.referenced = set().union(*plan["node_refs"].values())
         self.warnings = self._warnings()
         self.summary = self._summary()
-        text(self.body, self.summary, "Body", wraplength=790)
+        text(self.body, self.summary, "Accent", wraplength=790)
         if self.warnings:
             text(self.body, _short(self.warnings[0], 40) + " 请查看详情。", "Warning")
         text(
             self.body,
-            "点行或按空格选择要写入的副本。此前待补写的项目需要主动勾选。只在活动副本更新后手动重启服务。",
+            "点行或按空格选择副本，待补写项需手动勾选。更新活动副本后请重启服务。",
             "Muted",
             wraplength=790,
         )

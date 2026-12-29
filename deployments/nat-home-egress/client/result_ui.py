@@ -131,7 +131,10 @@ class ResultWindow(Dialog):
             self.body,
             bg=PAPER,
             bd=0,
-            highlightthickness=0,
+            # Keep the viewport fixed when focus moves to help and back.
+            highlightthickness=1,
+            highlightbackground=PAPER,
+            highlightcolor=ACCENT,
             takefocus=True,
             height=50,
             width=50,
@@ -146,10 +149,6 @@ class ResultWindow(Dialog):
         self.canvas.bind(
             "<Configure>", lambda e: self.canvas.itemconfigure(self.panel, width=max(1, e.width - 2))
         )
-        self.canvas.bind(
-            "<FocusIn>", lambda e: self.canvas.configure(highlightthickness=1, highlightcolor=ACCENT)
-        )
-        self.canvas.bind("<FocusOut>", lambda e: self.canvas.configure(highlightthickness=0))
         self.bind("<MouseWheel>", self._wheel, add="+")
         for sequence, n in (("<Button-4>", -3), ("<Button-5>", 3)):
             self.bind(sequence, lambda e, step=n: self._move(step, "units"))

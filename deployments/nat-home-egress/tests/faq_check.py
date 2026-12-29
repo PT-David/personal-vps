@@ -51,6 +51,26 @@ QUERIES = {
     "删除组合": "remove",
     "存档": "history",
     "预览与清理": "history",
+    "组合详情": "home",
+    "首页组合列表": "home",
+    "名称显示不全": "home",
+    "编辑分流规则": "home",
+    "帮助返回": "home",
+    "返回原焦点": "home",
+    "Page Down": "home",
+    "短编号": "names",
+    "同名规则集": "names",
+    "重名规则集": "names",
+    "新建组合": "names",
+    "自动命名": "names",
+    "组合名称留空": "names",
+    "历史存档（3）": "filtered",
+    "历史搜索": "filtered",
+    "历史归属": "filtered",
+    "删除了为什么还能找到": "filtered",
+    "历史存档入口": "filtered",
+    "全库保留最近": "history",
+    "修订 6.1": "upgrade",
     "加载 核对": "inspect",
     "检查加载/核对加载": "inspect",
     "绑定与解绑": "unbind",
@@ -165,7 +185,12 @@ def check_search():
         for query, section in QUERIES.items():
             field.fill(query)
             assert page.locator("details#" + section).is_visible(), section
-        for query, section in [("删除组合", "remove"), ("旧版数据目录", "directories")]:
+        for query, section in [
+            ("删除组合", "remove"),
+            ("历史存档", "filtered"),
+            ("组合详情", "home"),
+            ("旧版数据目录", "directories"),
+        ]:
             page.locator(f'button[data-find="{query}"]').click()
             assert field.input_value() == query
             assert page.locator(f"details#{section}[open]").is_visible()

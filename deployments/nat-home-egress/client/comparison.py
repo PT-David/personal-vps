@@ -7,7 +7,7 @@ import books
 import editor
 import nodes
 import policy
-from common import digest, require
+from common import Refused, digest, require
 
 LABELS = dict(
     domain="域名", ip="IP", process="进程", protocol="协议", inboundTag="入站", network="网络", port="端口"
@@ -63,11 +63,82 @@ def normalized(book):
 
 @dataclass
 class Difference:
-    summary: str
+    repeated: bool
     links: dict[int, int]
     changes: dict[int, str]
     fields: tuple[str, ...]
     first_change: bool
+    prompt: str
+
+    @property
+    def summary(self):
+        parts = [self.title]
+        if self.first_change:
+            other = [field for field in self.fields if field != "动作"]
+            if other:
+                parts.append("、".join(other) + "不同")
+        elif self.fields in (("名称",), ("规则名称",)):
+            parts.insert(0, "规则内容相同")
+        if self.prompt:
+            parts.append(self.prompt)
+        if self.repeated:
+            parts.append("条件有重复，不推断来源")
+        return "。".join(parts)
+
+    @property
+    def title(self):
+        if self.first_change:
+            return "同一业务条件的首条动作不同"
+        if not self.fields:
+            return "规则内容相同"
+        prefix = "仅" if len(self.fields) == 1 and not self.prompt else ""
+        return prefix + "、".join(self.fields) + "不同"
+
+
+def _business(rows):
+    """Use the same ordered OR branches as the core; never rewrite a source row."""
+    if not any(row["enabled"] and row.get("ruleType") != 2 for row in rows):
+        return []
+    tags = {tag for row in rows for tag in row.get("inboundTag", ())}
+    try:
+        compiled = policy.compile_rules(rows, {key: key for key in editor.EXITS}, tags)
+    except Refused:
+        return None
+    result = []
+    for branch in compiled:
+        # Shared guards are ANDed. Lists of alternatives and the network
+        # selector are sets, so their spelling order is not a new condition.
+        key = (
+            frozenset(branch.get("network", "tcp,udp").split(",")),
+            branch.get("port", ""),
+            *(frozenset(branch.get(field, ())) for field in policy.ARRAYS),
+        )
+        result.append((key, branch["outboundTag"]))
+    return result
+
+
+def _same_route_condition(left, right):
+    """Compare the guards of two matched rules, without their actions or DNS participation."""
+    if condition(left) == condition(right):
+        return True
+    a, b = _business([left]), _business([right])
+    return bool(a and b and {key for key, _ in a} == {key for key, _ in b})
+
+
+def _dns_scopes(rows):
+    # Keep DNS participation visible without predicting resolver behaviour.
+    return {
+        (row.get("ruleType", 0), frozenset(row.get("domain", ())))
+        for row in rows
+        if row.get("ruleType") != 1
+    }
+
+
+def _first_actions(routes):
+    result = {}
+    for condition, action in routes:
+        result.setdefault(condition, action)
+    return result
 
 
 def difference(a, b):
@@ -88,18 +159,30 @@ def difference(a, b):
         changes[i] = "、".join(fields) + "不同" if fields else "内容一致"
 
     flags = []
+    routes_a, routes_b = _business(left), _business(right)
+    first_change = order_change = False
+    if routes_a is not None and routes_b is not None:
+        # Keep the first active action for each compiled condition. This is
+        # a configuration difference only: an earlier branch may preempt it.
+        actions_a, actions_b = map(_first_actions, (routes_a, routes_b))
+        common = actions_a.keys() & actions_b.keys()
+        first_change = any(actions_a[k] != actions_b[k] for k in common)
+        order_change = [k for k in actions_a if k in common] != [k for k in actions_b if k in common]
     if first != second:
         flags.append("条件或条数")
+        if _dns_scopes(left) != _dns_scopes(right):
+            flags.append("DNS 适用范围")
     if a["default"] != b["default"]:
         flags.append("默认出口")
     if a["domainStrategy"] != b["domainStrategy"]:
         flags.append("域名策略")
+
     # Compare relative order even if an action also changed. Conditions with
     # different multiplicities cannot be aligned without guessing a source.
     def order(seq):
         return [key for key, *_ in seq if first[key] == second[key]]
 
-    if (x != y and Counter(x) == Counter(y)) or order(x) != order(y):
+    if order_change or (x != y and Counter(x) == Counter(y)) or order(x) != order(y):
         flags.append("顺序")
 
     # Repeated conditions have no reliable correspondence. Compare distributions within
@@ -122,28 +205,13 @@ def difference(a, b):
         flags.append("规则名称")
     if a["name"] != b["name"] and not flags:
         flags.append("名称")
-    summary = "规则内容相同" if not flags else ("仅" if len(flags) == 1 else "") + "、".join(flags) + "不同"
-    if flags in (["名称"], ["规则名称"]):
-        summary = "规则内容相同，" + summary
-    repeats = {key for key in first.keys() | second.keys() if max(first[key], second[key]) > 1}
-    first_change = False
-    if repeats:
-        # Match outcome can change even when the number of repeated rows differs.
-        # Compare only the first enabled business action within each repeated
-        # condition. Other rules may still preempt it for a particular target.
-        def foremost(seq):
-            actions = {}
-            for key, enabled, tag in seq:
-                if key in repeats and key[0] != 2 and enabled and first[key] and second[key]:
-                    actions.setdefault(key, tag)
-            return actions
-
-        first_change = foremost(x) != foremost(y)
-        if first_change:
-            summary = summary.removeprefix("仅") + "。重复条件的首条启用动作有变，请用同一目标复核"
-        else:
-            summary += "。条件有重复，不推断来源"
-    return Difference(summary, links, changes, tuple(flags), first_change)
+    prompt = ""
+    if first_change:
+        prompt = "请用同一目标复核首条命中规则"
+    elif first != second and (routes_a is None or routes_a != routes_b):
+        prompt = "请用同一目标复核匹配结果"
+    repeated = any(n > 1 for n in (first | second).values())
+    return Difference(repeated, links, changes, tuple(flags), first_change, prompt)
 
 
 def row_text(index, row):
@@ -350,7 +418,7 @@ def explain(a, b, x, y):
     elif x.number is None or y.number is None:
         rule = ("A" if x.number is None else "B") + " 走默认出口，另一侧先命中规则"
     else:
-        same = condition(a.rows[x.number - 1]) == condition(b.rows[y.number - 1])
+        same = _same_route_condition(a.rows[x.number - 1], b.rows[y.number - 1])
         rule = "最先命中的条件相同" if same else "最先命中的规则条件不同"
     if x.tag != y.tag:
         if x.tag not in policy.EXITS or y.tag not in policy.EXITS:
@@ -462,13 +530,13 @@ def _transport_change(rows):
 
 
 def _config_title(a, b, diff, transport, notes):
-    if diff.first_change:
-        notes.insert(0, "重复条件的首条启用动作有变，请用同一目标复核")
+    if diff.prompt:
+        notes.insert(0, diff.prompt)
+    if diff.first_change and "DNS 适用范围" in diff.fields:
+        notes.insert(0, "DNS 适用范围也不同")
     rule = ""
     if diff.fields:
-        rule = "规则多项设置不同" if len(diff.fields) > 3 else "、".join(diff.fields) + "不同"
-        if len(diff.fields) == 1 and not diff.first_change:
-            rule = "仅" + rule
+        rule = "规则多项设置不同" if len(diff.fields) > 3 and not diff.first_change else diff.title
     if not a.mode or not b.mode:
         return rule or "两套规则内容相同"
     if transport:
@@ -526,7 +594,7 @@ def presentation(a, b, diff, x=None, y=None):
             elif not rows[1][3]:
                 title += "，所用基础线路相同"
     if x.number and y.number and not rows[1][3]:
-        if condition(a.rows[x.number - 1]) != condition(b.rows[y.number - 1]):
+        if not _same_route_condition(a.rows[x.number - 1], b.rows[y.number - 1]):
             rows[1] = (*rows[1][:3], True)
             notes.insert(0, "命中规则同名，但匹配条件不同")
     return Presentation(title, shared, rows, notes)

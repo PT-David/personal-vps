@@ -21,6 +21,26 @@ class Faq(unittest.TestCase):
             self.assertTrue(set(topic.links) <= topics.keys())
         for query, key in {
             "预览与清理": "history",
+            "组合详情": "home",
+            "首页组合列表": "home",
+            "名称显示不全": "home",
+            "编辑分流规则": "home",
+            "帮助返回": "home",
+            "返回原焦点": "home",
+            "Page Down": "home",
+            "短编号": "names",
+            "同名规则集": "names",
+            "重名规则集": "names",
+            "新建组合": "names",
+            "自动命名": "names",
+            "组合名称留空": "names",
+            "历史存档（3）": "filtered",
+            "历史搜索": "filtered",
+            "历史归属": "filtered",
+            "删除了为什么还能找到": "filtered",
+            "历史存档入口": "filtered",
+            "全库保留最近": "history",
+            "修订 6.1": "upgrade",
             "设置与诊断 → 预览与清理": "history",
             "重新识别": "scan",
             "解除绑定": "unbind",
@@ -56,8 +76,37 @@ class Faq(unittest.TestCase):
         self.assertFalse(faq_ui.lookup(topics, "missing.sample.987"))
         self.assertIn("按提示排查", topics["protected"].body)
         self.assertIn("移除", topics["filtered"].body)
+        self.assertIn("历史存档（N）", topics["filtered"].body)
+        self.assertIn("不会恢复", topics["filtered"].body)
+        self.assertIn("短编号", topics["names"].body)
+        self.assertIn("智能 VLESS 社交", topics["names"].body)
+        self.assertIn("组合详情", topics["home"].body)
+        self.assertIn("Page Down", topics["home"].body)
+        self.assertIn("修订 6.1", topics["upgrade"].body)
         self.assertIn("旧绑定", topics["orphan"].body)
         self.assertIn("已选中，待重载", topics["inspect"].body)
+
+    def test_closing_help_does_not_reclaim_focus_that_already_moved(self):
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        widgets.theme(root)
+        form, other = tk.Entry(root), tk.Entry(root)
+        form.pack()
+        other.pack()
+        root.update()
+        form.focus_force()
+        root.update()
+        panel = faq_ui.show(SimpleNamespace(root=root))
+        root.update()
+        self.assertIs(panel.previous, form)
+        other.focus_force()
+        root.update()
+        self.assertIs(root.focus_get(), other)
+        with patch.object(form, "focus_set") as focus:
+            panel.destroy()
+            focus.assert_not_called()
+        root.update()
+        self.assertIs(root.focus_get(), other)
 
     def test_nested_help_is_local_and_preserves_editor(self):
         root = tk.Tk()

@@ -147,7 +147,7 @@ class Compare(ResultWindow):
             if problem:
                 paragraph(self.notices, side + "　" + problem, "Body", WARN)
         notes = list(v.notes)
-        if not self.testing:
+        if not self.testing and not self.diff.prompt:
             notes.append("输入同一目标，可查看哪条规则先命中。")
         for msg in dict.fromkeys(notes):
             attention = any(

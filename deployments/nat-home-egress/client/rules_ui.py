@@ -11,6 +11,7 @@ import impact_ui
 import matcher
 import policy
 import workbench_ui
+from toolbar import divider, tool, panel as style_table
 from common import Refused, decode, require
 from setup_ui import EXITS, LABELS, Importer, rule_targets
 from widgets import (
@@ -115,53 +116,60 @@ class RuleBook:
         self.issues = {}
         self.reveal = None
         top = line(panel, space=1)
-        self.generate = button(top, "保存并更新", app.generate, "Primary", "save", True)
+        self.generate = tool(top, "保存并更新", app.generate, "Primary", "save", True, glyph="save")
         text(top, "规则集", "Strong", "left", width=8)
         self.chosen = tk.StringVar()
         self.sets = combo(top, self.chosen, (), 15, "sets", self.select_set)
         self.sets.pack_configure(fill="x", expand=True, padx=(0, 12))
-        button(top, "新建规则集", lambda: workbench_ui.edit_set(app, "new"), key="new_set")
-        button(top, "独立复制", lambda: workbench_ui.edit_set(app, "copy"), key="copy_set")
-        button(top, "改名", lambda: workbench_ui.edit_set(app, "rename"), "Link", "rename_set")
-        button(top, "查看引用", lambda: workbench_ui.references(app), "Link", "refs")
-        button(top, "删除规则集", lambda: workbench_ui.drop_set(app), "Danger", "drop_set")
-        summary = line(panel, space=0)
-        ttk.Style(panel).configure("Inline.Link.TButton", padding=(5, 1))
-        button(summary, "规则集详情", self.set_details, "Inline.Link", "set_details", True)
+        tool(top, "新建规则集", lambda: workbench_ui.edit_set(app, "new"), key="new_set", glyph="add")
+        tool(top, "独立复制", lambda: workbench_ui.edit_set(app, "copy"), key="copy_set", glyph="copy")
+        tool(top, "改名", lambda: workbench_ui.edit_set(app, "rename"), "Link", "rename_set")
+        tool(top, "查看引用", lambda: workbench_ui.references(app), "Link", "refs")
+        divider(top)
+        tool(top, "删除规则集", lambda: workbench_ui.drop_set(app), "Danger", "drop_set")
+        summary = line(panel, space=(0, 4))
+        tool(summary, "规则集详情", self.set_details, "Inline.Link", "set_details", True)
         for field in (self.version, self.usage, self.msg):
             text(summary, field, "Muted", "left").pack_configure(padx=(0, 24))
+        ttk.Separator(panel).pack(fill="x", pady=(0, 6))
         bar = line(panel, space=1)
         text(bar, "预览组合", "Strong", "left", width=8)
-        self.modes = combo(bar, self.mode, (), 16, "mode", self.set_mode)
+        self.modes = combo(bar, self.mode, (), 12, "mode", self.set_mode)
         self.modes.pack_configure(fill="x", expand=True, padx=(0, 12))
-        hint(button(bar, "试匹配", self.match, key="match"), "输入域名或 IP，离线查看哪个条件会先命中。")
         hint(
-            button(bar, "比较规则 / 组合", self.compare, key="compare"),
+            tool(bar, "试匹配", self.match, "Subtle", key="match", glyph="search"),
+            "输入域名或 IP，离线查看哪个条件会先命中。",
+        )
+        hint(
+            tool(bar, "比较规则 / 组合", self.compare, "Action", key="compare", glyph="compare"),
             "并排核对两套规则或两个组合，比较同一目标的预计出口与线路。",
         )
-        text(bar, "搜索", "Text", "left")
-        entry(bar, self.query, 9, "query", True)
+        divider(bar)
+        text(bar, "搜索", "Muted", "left")
+        entry(bar, self.query, 8, "query", True)
         combo(bar, self.group, ("全部出口", *EXITS.values(), "需留意"), 11, "filter")
-        button(bar, "清除筛选", self.clear_filter, key="clear")
-        actions = line(panel, space=1)
-        self.add_btn = button(actions, "新增规则", self.edit, key="add")
-        self.edit_btn = button(actions, "编辑", lambda: self.edit(True), key="edit")
-        self.move_btn = button(actions, "移动到第 N 条", self.move_to, key="move_to")
-        self.undo_btn = button(actions, "撤销", self.undo, key="undo")
-        self.import_btn = button(actions, "从 v2rayN 导入", self.import_rules, key="import")
-        self.clip_btn = button(actions, "剪贴板导入", lambda: self.import_rules(True), key="paste")
-        self.export_btn = button(actions, "导出规则", self.export, key="export")
-        button(actions, "默认出口和策略", self.defaults, "Link", "default", True)
+        tool(bar, "清除筛选", self.clear_filter, "Action", key="clear")
+        actions = line(panel, space=(5, 0))
+        self.add_btn = tool(actions, "新增规则", self.edit, "Action", key="add", glyph="add")
+        self.edit_btn = tool(actions, "编辑", lambda: self.edit(True), key="edit", glyph="edit")
+        self.move_btn = tool(actions, "移动到第 N 条", self.move_to, key="move_to")
+        self.undo_btn = tool(actions, "撤销", self.undo, key="undo", glyph="undo")
+        divider(actions)
+        self.import_btn = tool(actions, "从 v2rayN 导入", self.import_rules, key="import", glyph="import")
+        self.clip_btn = tool(actions, "剪贴板导入", lambda: self.import_rules(True), key="paste")
+        self.export_btn = tool(actions, "导出规则", self.export, key="export", glyph="export")
+        tool(actions, "默认出口和策略", self.defaults, "Link", "default", True)
         bottom = line(panel, side="bottom", space=0)
         self.note = text(bottom, self.detail, "Body")
         self.note.pack_configure(pady=0)
         controls = line(panel, side="bottom", space=1)
         self.batch_buttons = []
         for title, action in (("启用", "enable"), ("停用", "disable")):
-            self.batch_buttons.append(button(controls, title, lambda a=action: self.batch(a), key=action))
+            self.batch_buttons.append(tool(controls, title, lambda a=action: self.batch(a), key=action))
         self.exit_box = combo(
             controls, self.destination, EXITS.values(), 12, "dest", lambda: self.batch("exit")
         )
+        divider(controls)
         for title, action in (
             ("置顶", "top"),
             ("上移", "up"),
@@ -169,22 +177,25 @@ class RuleBook:
             ("置底", "bottom"),
             ("删除", "delete"),
         ):
+            if action == "delete":
+                divider(controls)
             self.batch_buttons.append(
-                button(
+                tool(
                     controls,
                     title,
                     lambda a=action: self.batch(a),
                     "Danger" if action == "delete" else None,
                     action,
+                    glyph={"up": "up", "down": "down", "delete": "trash"}.get(action),
                 )
             )
         self.delete_btn = self.batch_buttons[-1]
-        self.more_btn = button(controls, "更多", self.more, "Link", "more_rules", True)
+        self.more_btn = tool(controls, "更多", self.more, "Link", "more_rules", True)
         foot = line(panel, space=1, side="bottom")
-        self.detail_btn = button(foot, "规则详情", self.details, "Inline.Link", "rule_details", True)
+        self.detail_btn = tool(foot, "规则详情", self.details, "Inline.Link", "rule_details", True)
         text(foot, self.selected, "Muted", "left", fill="x")
-        self.select_all = button(foot, "全选可见", "", "Inline.Link", "all", True)
-        text(foot, "Ctrl+A 只选可见行", "Muted", "right")
+        self.select_all = tool(foot, "全选可见", "", "Inline.Link", "all", True)
+
         self.tree = grid(
             panel,
             [
@@ -201,6 +212,7 @@ class RuleBook:
             height=5,
         )
         self.tree.configure(displaycolumns=[str(i) for i in range(6)])
+        style_table(self.tree)
         self.tree.bind("<Return>", lambda e: self.details())
         self.select_all.configure(command=lambda: self.tree.selection_set(self.tree.get_children()))
         self.tree.bind("<<TreeviewSelect>>", self.selection)
@@ -227,7 +239,7 @@ class RuleBook:
         self.mid = mid
         self.app.refresh()
         self.clear_filter()
-        self.app.notice("已切换规则集。编辑、撤销和试匹配只针对当前规则集。v2rayN 活动项不变。")
+        self.app.notice("已切换规则集。")
 
     def clear_filter(self):
         self.query.set("")
@@ -310,8 +322,8 @@ class RuleBook:
             enable(w, ids)
         self.delete_btn.configure(text=f"删除所选规则（{len(ids)}）")
         self.selected.set(
-            f"已选 {len(ids)} 条。当前显示 {len(visible)} 条，共 {len(p['rules'])} 条。"
-            f"需留意 {len(self.issues)} 条。"
+            f"已选 {len(ids)} 条　　显示 {len(visible)} 条，共 {len(p['rules'])} 条"
+            + (f"　　{len(self.issues)} 条需留意" if self.issues else "")
         )
         self.alert.set("")
         if not ids:
@@ -320,9 +332,7 @@ class RuleBook:
             elif not self.mid:
                 self.detail.set("这套规则还没有组合。请回首页新建组合，指定要使用的两条基础线路。")
             else:
-                self.detail.set(
-                    "按原顺序首次匹配生效。筛选不改变优先级。选中一行按 Enter 查看完整条件和来源。"
-                )
+                self.detail.set("按原顺序匹配。按 Enter 查看详情，Ctrl+A 只选可见行。")
             if self.issues:
                 n = next(iter(self.issues))
                 self.alert.set(f"第 {n} 条需核对。按「需留意」筛选，选中该行查看原因。")

@@ -5,14 +5,59 @@ from tkinter import ttk
 
 import history
 from common import reason, require
-from widgets import Dialog, button, combo, confirm, enable, entry, line, text
+from toolbar import tool
+from widgets import ACCENT, BG, BORDER, SOFT, Dialog, button, combo, confirm, enable, entry, line, text
 
 ALL = "全部存档"
 GLOBAL = "包含已移除组合的历史和混合版本"
-POLICY = (
-    "开启后，只有发布有变化且草稿已核对时才自动清理全库。"
-    "额外保护当前版、上一版、绑定和恢复所需版本、草稿来源、在用备份及保留边界同时间的版本。"
-)
+POLICY = "仅在发布有变化且草稿已核对后，按上方保留数量清理全库。保存设置不删除文件。"
+
+
+def quantities(versions, backups):
+    counts = []
+    if versions:
+        counts.append(f"{versions} 个版本")
+    if backups:
+        counts.append(f"{backups} 份备份")
+    return " 和 ".join(counts)
+
+
+def global_scope(plan):
+    return "全库" + GLOBAL + "。" if plan["removed"] else "全库清理范围包括混合版本。"
+
+
+def protections(plan):
+    """Describe the verified plan, without treating overlapping counts as additive."""
+    mid = plan["mid"]
+    references = []
+    if plan["current"]:
+        references.append("当前版")
+    if plan["previous"]:
+        references.append("上一版")
+    if plan["draft_source"]:
+        references.append("草稿来源")
+    if plan["linked"]:
+        references.append("绑定或恢复引用")
+    lines = []
+    held = quantities(plan["protected"], plan["held"])
+    if held:
+        why = "（" + "、".join(references) + "）" if references else ""
+        lines.append(f"受保护　{held}{why}")
+    if mid in plan["removed"]:
+        lines.append("组合已从项目移除。存档和授权引用清理完后，此项自动消失。")
+    elif mid in plan["draft_only"]:
+        lines.append("仅存在于草稿，清理不会删除草稿。")
+    if mid in plan["old_bindings"]:
+        lines.append("旧绑定仍在保护存档，请到设置核对授权。")
+    if mid and plan["mixed"]:
+        lines.append(f"{plan['mixed']} 个混合版本含其他组合或规则集，不能单独清理。")
+    if plan["recent"]:
+        lines.append(f"另有 {plan['recent']} 个版本在保留范围内。")
+    if plan["unknown"]:
+        lines.append(f"全库保留 {plan['unknown']} 份归属不明的备份。")
+    if plan["ignored"]:
+        lines.append(f"全库保留 {plan['ignored']} 个未识别项。")
+    return "\n".join(lines)
 
 
 def amount(n):
@@ -39,11 +84,11 @@ class HistoryBar:
     def __init__(self, app, parent):
         self.app = app
         self.serial = 0
-        self.status = tk.StringVar(value="打开设置查看占用。尚未授权时不会自动清理。")
+        self.status = tk.StringVar(value="正在核对占用空间…")
         bar = line(parent)
         text(bar, "本地存档", "Strong", "left")
-        button(bar, "预览与清理", self.open, key="history", right=True)
-        self.disable_btn = button(bar, "关闭自动清理", self.off, "Link", "stop_auto", True)
+        tool(bar, "预览与清理", self.open, "Action", "history", True, glyph="layers")
+        self.disable_btn = tool(bar, "关闭自动清理", self.off, key="stop_auto", right=True)
         enable(self.disable_btn, False)
         text(bar, self.status, "Muted", "left", "x", wraplength=520)
 
@@ -114,57 +159,59 @@ class HistoryDialog(Dialog):
         self.search = tk.StringVar()
         self.category = tk.StringVar()
         self.found = tk.StringVar()
-        selector = line(self.body, space=2)
-        text(selector, self.category, "Strong", "left")
-        self.picker = combo(selector, self.scope, [ALL], 34, "archive_mode")
-        self.picker.pack_configure(fill="x", expand=True, padx=(0, 14))
-        self.toggle = button(selector, "查看已移除组合", self.switch, key="past", right=True)
+        heading = next(w for w in self.body.winfo_children() if w.winfo_class() == "TLabel")
+        top = line(self.body, space=(0, 12))
+        heading.pack_forget()
+        heading.pack(in_=top, side="left")
+        heading.lift()
+        self.toggle = button(top, "历史存档", self.switch, "Link", "past", True)
         self.finder = ttk.Frame(self.body)
-        text(self.finder, "历史搜索", "Text", "left")
-        entry(self.finder, self.search, 30, "archive_search")
+        text(self.finder, "历史搜索", "Strong", "left")
+        entry(self.finder, self.search, 26, "archive_search")
         text(self.finder, self.found, "Muted", "left")
-        controls = self.controls = line(self.body, space=2)
-        text(controls, "保留最近", "Text", "left")
-        entry(controls, self.limit, 6, "keep")
-        text(controls, "个全库版本", "Text", "left")
-        self.preview_btn = button(controls, "重新预览", self.preview, key="preview")
-        text(controls, "自动清理已开启" if plan["enabled"] else "自动清理已关闭", "Accent", "right")
-        ttk.Separator(self.body).pack(fill="x", pady=4)
+        controls = self.controls = line(self.body, space=(0, 14))
+        text(controls, self.category, "Strong", "left")
+        self.picker = combo(controls, self.scope, [ALL], 22, "archive_mode")
+        self.picker.pack_configure(fill="x", expand=True, padx=(0, 20))
+        text(controls, "全库保留最近", "Text", "left")
+        entry(controls, self.limit, 5, "keep")
+        text(controls, "版", "Text", "left")
+        self.preview_btn = button(controls, "重新预览", self.preview, "Primary", "preview", True)
         self.summary = tk.StringVar()
         self.detail = tk.StringVar()
         self.notes = tk.StringVar()
-        self.header = line(self.body, space=3)
+        self.header = line(self.body, space=(0, 12))
         self.prompt = text(self.header, self.summary, "Strong")
         self.metrics = ttk.Frame(self.header)
         self.counts = []
         for i, title in enumerate(("本地版本", "文件备份", "占用空间", "可释放空间")):
             self.metrics.columnconfigure(i, weight=1, uniform="stat")
-            group = ttk.Frame(self.metrics)
-            group.grid(row=0, column=i, sticky="ew")
-            text(group, title, "Muted").pack_configure(pady=0)
-            value = text(group, "", "Accent" if i == 3 else "Strong")
+            group = ttk.Frame(self.metrics, style="Bar.TFrame" if i == 3 else "Bg.TFrame", padding=(16, 10))
+            group.grid(row=0, column=i, sticky="nsew")
+            bg = SOFT if i == 3 else BG
+            text(group, title, "Muted", background=bg).pack_configure(pady=0)
+            value = text(group, "", "Heading", background=bg)
+            if i == 3:
+                value.configure(foreground=ACCENT)
             self.counts.append(value)
-        text(self.body, self.detail, "Warning", wraplength=690)
+        text(self.body, self.detail, "Strong", wraplength=690)
         text(self.body, self.notes, "Body", wraplength=690)
-        text(
-            self.body,
-            "清理不可撤销。仅处理本工具的存档，不删除 v2rayN 副本、迁移原件和未知文件。手动清理不改变自动设置。",
-            "Muted",
-            wraplength=690,
-        )
-        self.auto_btn = button(
-            self.actions,
-            "更新自动清理设置" if plan["enabled"] else "确认开启自动清理",
-            self.configure_auto,
-            key="auto",
-        )
+        self.auto = ttk.Frame(self.body)
+        tk.Frame(self.auto, bg=BORDER, height=1).pack(fill="x", pady=(10, 6))
+        heading = line(self.auto, space=0)
+        self.auto_status = text(heading, "", "Strong", "left")
+        self.auto_btn = button(heading, "确认开启自动清理", self.configure_auto, key="auto", right=True)
+        text(self.auto, POLICY, "Muted", wraplength=690)
+        tk.Frame(self.body, bg=BORDER, height=1).pack(fill="x", pady=(12, 0), side="bottom")
+        self.risk = text(self.actions, "清理不可撤销，自动设置不变。", "Warning", "left")
         if hasattr(self.app, "open_faq"):
-            button(
+            tool(
                 self.actions,
                 "常见问题",
                 lambda: self.app.open_faq("预览与清理", parent=self),
-                "Link",
+                "Action",
                 "archive_faq",
+                glyph="help",
             )
         self.present("仅清理本次…", self.manual)
         self.trace = self.limit.trace_add("write", self.invalidate)
@@ -173,9 +220,11 @@ class HistoryDialog(Dialog):
         self.render(plan)
 
     def switch(self):
+        if not self.removed:
+            return
         self.history_only = not self.history_only
         if self.history_only:
-            self.finder.pack(fill="x", before=self.controls, pady=3)
+            self.finder.pack(fill="x", before=self.controls, pady=(0, 8))
         else:
             self.finder.pack_forget()
         self.search.set("")
@@ -192,7 +241,7 @@ class HistoryDialog(Dialog):
                 if key in self.removed and (term in label.casefold() or term in key)
             }
             n = len(self.ids)
-            self.category.set("已移除组合")
+            self.category.set("历史归属")
             self.toggle.configure(text="返回当前组合")
             self.found.set(f"按名称或编号搜索，找到 {n} 项。" if n else "没有匹配项，请修改搜索词。")
         else:
@@ -200,10 +249,14 @@ class HistoryDialog(Dialog):
                 ALL: None,
                 **{label: key for key, label in self.catalog.items() if key not in self.removed},
             }
-            self.category.set("当前组合")
-            self.toggle.configure(text=f"查看已移除组合（{len(self.removed)}）")
+            self.category.set("清理范围")
+            self.toggle.configure(text=f"历史存档（{len(self.removed)}）")
         self.picker.configure(values=list(self.ids))
-        enable(self.toggle, self.history_only or self.removed)
+        if self.removed:
+            self.toggle.pack(side="right")
+        else:
+            self.toggle.pack_forget()
+        enable(self.toggle, self.removed)
         enable(self.picker, self.ids)
         self.scope.set("")
 
@@ -228,10 +281,10 @@ class HistoryDialog(Dialog):
         self.summary.set(
             "范围或保留数量已改变，请重新预览。" if selected else "请明确选择范围，再重新预览。"
         )
-        self.detail.set(
-            "全部存档" + GLOBAL + "。" if choice == ALL else "只筛选列表不会清理文件，也不改变保留规则。"
-        )
-        self.notes.set("单个组合只清独有存档。调整自动设置请明确选择「全部存档」。")
+        self.detail.set("")
+        self.notes.set("仅用于查找历史存档，不会恢复组合。" if self.history_only else "")
+        self.risk.pack_forget()
+        self.auto.pack_forget()
         enable(self.preview_btn, selected)
         enable(self.auto_btn, False)
         enable(self.accept, False)
@@ -262,6 +315,15 @@ class HistoryDialog(Dialog):
         self.removed = set(plan["removed"])
         self.catalog = plan["choices"]
         mid = plan["mid"]
+        if self.history_only and not self.removed:
+            # A concurrent restore can return the last owner to the live set.
+            # Leave the scope blank rather than silently selecting it or ALL.
+            self.history_only = False
+            self.finder.pack_forget()
+            self.search.set("")
+            self.detail.set("历史归属已改变，请重新选择范围。")
+            self.fit()
+            return
         self.filter()
         label = self.catalog[mid] if mid else ALL
         if label not in self.ids or self.ids[label] != mid:
@@ -279,21 +341,27 @@ class HistoryDialog(Dialog):
         for field, value in zip(self.counts, values):
             field.configure(text=value)
         self.metrics.pack(fill="x")
-        resume = "上次清理中断，确认后先处理已核验的剩余项目。" if plan["pending_cleanup"] else ""
         available = plan["free"] > 0 or plan["pending_cleanup"]
-        count = f"当前可清理 {plan['drop_versions']} 个完整版本、{plan['drop_backups']} 份备份。"
-        if not available:
-            count += "没有可清内容，清理按钮不可用。"
-        if mid:
-            self.detail.set(f"仅清理「{self.scope.get()}」独有存档。\n{resume}{count}")
-            self.notes.set(history.remaining(plan))
-        else:
-            self.detail.set(f"全部存档{GLOBAL}。\n{resume}{count}")
-            self.notes.set(
-                f"恢复引用保护 {plan['protected']} 个版本和 {plan['held']} 份备份。"
-                f"保留 {plan['unknown']} 份归属不明的备份及 {plan['ignored']} 个未识别项。\n"
-                "保存自动设置本次不删文件。" + POLICY
-            )
+        message = []
+        if plan["pending_cleanup"]:
+            message.append("上次清理中断，确认后先续清。")
+        counts = quantities(plan["drop_versions"], plan["drop_backups"])
+        if counts:
+            message.append("可清理 " + counts + "。")
+        elif not available:
+            message.append("当前存档不可清理。" if mid else "没有可清理的旧档。")
+        if mid and available:
+            message.append(f"仅处理「{label}」独有的存档。")
+        elif not mid:
+            message.append(global_scope(plan))
+        self.detail.set("".join(message))
+        self.notes.set(protections(plan))
+        if not mid:
+            self.auto_status.configure(text="自动清理已开启" if plan["enabled"] else "自动清理已关闭")
+            self.auto_btn.configure(text="更新自动清理设置" if plan["enabled"] else "确认开启自动清理")
+            self.auto.pack(fill="x")
+        if available:
+            self.risk.pack(side="right", padx=(0, 12))
         enable(self.auto_btn, not mid)
         enable(self.accept, available)
         self.fit()
@@ -323,7 +391,8 @@ class HistoryDialog(Dialog):
                 if result.get("remaining"):
                     win = Dialog(self.app.root, "清理结果与保留原因", "history_result", 700)
                     text(win.body, result_text(result), "Strong")
-                    text(win.body, result["remaining"], "Body", wraplength=615)
+                    details = result["remaining"].replace("。", "。\n").strip()
+                    text(win.body, details, "Body", wraplength=615)
                     win.actions.children["cancel"].pack_forget()
                     win.present("关闭", win.destroy)
 
@@ -336,11 +405,12 @@ class HistoryDialog(Dialog):
         confirm(
             self,
             "确认一次性清理",
-            f"范围为「{self.scope.get()}」。"
-            + ("" if plan["mid"] else GLOBAL + "。")
+            f"范围　{self.scope.get()}\n"
+            + (global_scope(plan) + "\n" if not plan["mid"] else "")
             + ("将先完成上次已确认的清理，即使只剩空目录或清理记录。" if plan["pending_cleanup"] else "")
-            + f"本次选中 {plan['drop_versions']} 个完整旧版本和 {plan['drop_backups']} 份旧备份，"
-            + f"预计释放 {amount(plan['free'])}。此操作不可撤销，自动清理设置不变。",
+            + f"本次清理 {plan['drop_versions']} 个完整旧版本和 {plan['drop_backups']} 份旧备份，"
+            + f"预计释放 {amount(plan['free'])}。\n"
+            + "此操作不可撤销。保留 v2rayN 副本、迁移原件和未知文件，自动设置不变。",
             "确认清理",
             go,
             True,

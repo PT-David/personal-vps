@@ -8,6 +8,7 @@ from copy import deepcopy
 from common import Refused, require, unique
 
 EXITS = ("LC", "HOME")
+KINDS = {"HY2": "固定 HY2", "HY2-hop": "跳跃 HY2", "VLESS": "VLESS"}
 TARGETS = {"LC": "ipv4.icanhazip.com", "HOME": "api.ipify.org"}
 STRATEGIES = ("AsIs", "IPIfNonMatch", "IPOnDemand")
 ARRAYS = ("domain", "ip", "process", "inboundTag", "protocol")
@@ -212,6 +213,29 @@ def target_positions(p, inbounds):
         if exact in first:
             positions[tag] = first.index(exact) + 1
     return positions
+
+
+def _proposal(entries, base, limit):
+    """Bound only generated suggestions. Keep disambiguation visible on the left."""
+    used = {entry["name"].casefold() for entry in entries.values()}
+    candidate = base[:limit].rstrip()
+    number = 2
+    while candidate.casefold() in used:
+        candidate = (f"({number}) " + base)[:limit].rstrip()
+        number += 1
+    return candidate
+
+
+def copy_name(entries, original, limit=64):
+    return _proposal(entries, "副本 " + original, limit)
+
+
+def suggest_mode_name(p, rule_name, selected):
+    # Match the visible chooser order. The longest mixed protocol description
+    # plus a space and the full rule-set name fits the 64-character budget.
+    lc, home = (KINDS[p["nodes"][selected[tag]]["kind"]] for tag in EXITS)
+    protocols = "智能 " + lc if lc == home else f"{lc} + {home}"
+    return _proposal(p["modes"], f"{protocols} {rule_name}", 64)
 
 
 def put_mode(p, name, selected, mid=None, *, rule_set=None):

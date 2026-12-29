@@ -159,7 +159,7 @@ _HINTS = {
     "仅清理本次…": "再核对一次预览范围，确认后清理不可撤销。结果见设置页的存档栏。",
     "auto": "授权以后保存时按全库策略自动清理。这次只保存设置，开关状态见设置页。",
     "stop_auto": "关闭今后发布时的自动清理。存档保留，开关状态见设置页。",
-    "past": "在当前和已移除记录间切换。范围改变后请重新预览，尚未清理。",
+    "past": "按历史归属查找旧存档。不会恢复组合，范围改变后请重新预览。",
     "常见问题": "在工作台内搜索操作说明。关闭帮助可继续编辑，草稿保留。",
     "help": "打开完整离线图解。查找某个按钮的用途，请用工作台内的常见问题。",
     "test": "先看加载和规则提示。仅主动点击联网按钮时才向指定回显站发起请求。",
@@ -214,7 +214,7 @@ class _Hints:
             if not rect:
                 return
             left, top, width, height = rect
-            value = str(w.set(row, col))
+            value = getattr(w, "full_cells", {}).get((row, col), str(w.set(row, col)))
             if (
                 left < 0
                 or left + width > w.winfo_width()
@@ -377,6 +377,7 @@ def cell_hint(table):
     """Show clipped cells without making another window or stealing focus."""
     tips = _tips(table)
     hint(table, "")
+
     def hover(e):
         row, col = table.identify_row(e.y), table.identify_column(e.x)
         key = (row, col) if row and col and col != "#0" else None
@@ -422,6 +423,8 @@ def sync(t, records, select=None, reveal=False):
     t.xview_moveto(x)
     if reveal and selected:
         t.see(selected[0])
+    if hasattr(t, "shorten"):
+        t.shorten(records)
 
 
 class Dialog(tk.Toplevel):

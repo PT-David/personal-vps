@@ -14,7 +14,7 @@ from books import prepare
 from common import atomic, digest, file_json, require, transaction
 
 EXITS = {"LC": "莱卡云出口", "HOME": "家宽出口", "direct": "本机直连", "block": "阻断"}
-KINDS = {"HY2": "固定 HY2", "HY2-hop": "跳跃 HY2", "VLESS": "VLESS"}
+KINDS = policy.KINDS
 BUILTIN = {"proxy": "LC", "direct": "direct", "block": "block"}
 
 
@@ -79,7 +79,9 @@ class Draft:
             sid = doc["focus"]
             require(doc["schema"] == 4 and sid in project["rule_sets"], books.BAD)
             stacks = doc["undo"]
-            require(isinstance(stacks, dict) and all(isinstance(v, list) for v in stacks.values()), books.BAD)
+            require(
+                isinstance(stacks, dict) and all(isinstance(v, list) for v in stacks.values()), books.BAD
+            )
         return project, sid, stacks
 
     def _encode(self, project, sid, stacks, base):
@@ -115,7 +117,9 @@ class Draft:
         )
 
     def generated(self, mid):
-        return bool(self.base and not self.warning and mid in self.saved["modes"] and not self.mode_dirty(mid))
+        return bool(
+            self.base and not self.warning and mid in self.saved["modes"] and not self.mode_dirty(mid)
+        )
 
     def _check(self):
         publish.available(self.folder)
@@ -294,7 +298,7 @@ def templates(p, sid=None, name=None):
         ):
             continue
         if name:
-            m["name"] = "智能｜" + name + "｜" + m["name"].split(" ", 1)[1]
+            m["name"] = policy.suggest_mode_name(p, name, m["selected"])
         if not any(v["name"].casefold() == m["name"].casefold() for v in p["modes"].values()):
             suggestions.append(m)
     return suggestions
