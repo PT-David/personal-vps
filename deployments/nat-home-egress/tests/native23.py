@@ -178,19 +178,22 @@ def mock_precore():
 
     table = r"""
 function Get-CimInstance($ClassName,$Filter) {
-    if ($Filter -eq 'ProcessId=123') {return [pscustomobject]@{ExecutablePath='core';ParentProcessId=45;CreationDate=2}}
-    if ($Filter -eq 'ProcessId=45') {return [pscustomobject]@{ExecutablePath='app';CreationDate=1}}
+    if ($Filter -eq 'ProcessId=123') {return [pscustomobject]@{ProcessId=123;ExecutablePath='core';ParentProcessId=45;CreationDate=2}}
+    if ($Filter -eq 'ProcessId=45') {return [pscustomobject]@{ProcessId=45;ExecutablePath='app';CreationDate=1}}
     if ($Filter -eq 'ParentProcessId=45') {
         return [pscustomobject]@{Name='sing-box.exe';ExecutablePath='mock';ProcessId=56;CreationDate=3;CommandLine=$env:SYNTHETIC}
     }
 }
 """
-    for arguments, expected in (
-        ("mock run -c configPre.json --disable-color", "seen"),
-        ('mock run -c "D:\\Test Files\\configPre.json"', "seen"),
-        ("mock run -c configPre.json.old", "none"),
-        ("mock run -c config.json", "none"),
-        ("", ""),
+    for number, (arguments, expected) in enumerate(
+        (
+            ("mock run -c configPre.json --disable-color", "seen"),
+            ('mock run -c "D:\\Test Files\\configPre.json"', "seen"),
+            ("mock run -c configPre.json.old", "none"),
+            ("mock run -c config.json", "none"),
+            ("", ""),
+        ),
+        1,
     ):
         answer = sources.windows_query(
             table + inbound_check.SIBLINGS,
@@ -201,7 +204,7 @@ function Get-CimInstance($ClassName,$Filter) {
             P3_PRE=r"D:\Test Files\configPre.json",
             SYNTHETIC=arguments,
         )
-        assert answer == expected
+        assert answer == expected, ("mock_precore", number, expected, answer)
     print("native23 local PowerShell sibling predicate 5 synthetic cases passed", flush=True)
 
 

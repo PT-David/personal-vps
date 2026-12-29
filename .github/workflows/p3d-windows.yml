@@ -67,6 +67,10 @@ jobs:
           path: ${{ runner.temp }}/evidence23/win-*.png
           retention-days: 7
           if-no-files-found: error
+      - name: Exercise all five issue 23 guards with tagged loopback receivers and no TUN adapter
+        if: github.ref == 'refs/heads/codex/workbench-inbound-checks'
+        shell: pwsh
+        run: python -B -X utf8 deployments/nat-home-egress/tests/guards23.py
       - name: Rehearse upgrade from the pinned r8.1 ZIP and restore the entire backup
         if: github.ref == 'refs/heads/codex/workbench-inbound-checks'
         shell: pwsh

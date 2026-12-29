@@ -158,6 +158,9 @@ def send(port, sinks, submitted, payload, network, dest_port, blackhole=False):
     datagram = network == "udp"
     if submitted == IP:
         assert target == b"\x01\xc0\x00\x02\x57" + dest_port.to_bytes(2, "big")
+    elif submitted == "224.0.0.1":
+        # Guard control only. A TCP SOCKS address field; no socket sends to this destination.
+        assert not datagram and target == b"\x01\xe0\x00\x00\x01" + dest_port.to_bytes(2, "big")
     else:
         assert target[0] == 3
     with socket.socket() as client, socket.socket(type=socket.SOCK_DGRAM) as udp:
