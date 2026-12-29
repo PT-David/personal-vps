@@ -14,6 +14,18 @@ GUIDE = CLIENT / "guide.html"
 
 # Keep the UI wording and common searches discoverable together.
 QUERIES = {
+    "查看哪些节点变了": "sourcechanges",
+    "拥塞控制": "sourcechanges",
+    "继承全局": "sourcechanges",
+    "仅凭 IP 无法区分": "observations",
+    "地址变化": "observations",
+    "缺少对照": "observations",
+    "本次记录": "observations",
+    "待完成删除": "localdelete",
+    "只删除测试集": "localdelete",
+    "TransportExtra": "nativefields",
+    "XhttpMode": "nativefields",
+    "应用映射": "nativefields",
     "管理出口": "multi",
     "自定义出口": "multi",
     "新增出口": "multi",

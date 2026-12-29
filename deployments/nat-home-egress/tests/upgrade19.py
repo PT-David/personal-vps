@@ -1,0 +1,170 @@
+"""Open and restore a real r7 fixture around the ZIP under test, on an isolated path."""
+
+import gc
+import hashlib
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+CLIENT = Path(__file__).resolve().parents[1] / "client"
+BASELINE = "74907a783c83c1885e3811c20db4c446462ca7c424a3e6df24b42ca51bfc73ad"
+
+
+def upgrade(stage):
+    import books
+    import editor
+    import gui
+    import probes
+    import publish
+    import test_verification19
+    from test_workbench import snapshot
+
+    before = snapshot(stage)
+    folder = stage / "tool"
+    d = editor.Draft(folder)
+    project = d.saved
+    old = publish.state(folder)
+    root = Path(project["location"]["data"])
+    assert root == stage / "合成 样例"
+    ids = {v["name"]: k for k, v in project["modes"].items()}
+    daily, backup, social = ids["日常"], ids["TCP 备用"], ids["智能｜社交｜VLESS"]
+    a, b = (project["modes"][k]["rule_set"] for k in (daily, social))
+    assert d.pending() == ({a, b}, False)
+    unchanged = d.project["rule_sets"][b], d.stacks[b]
+    grants = publish.managed(folder)
+    assert set(grants) == {daily, backup, social}
+    assert len(probes.targets(books.for_mode(project, daily))) == 4
+    assert probes.targets(books.for_mode(project, social)) == probes.LEGACY
+    top = gui.tk.Tk()
+    app = gui.App(top, folder, auto=False)
+    try:
+        top.update()
+        assert app.stage == 5 and not app.error
+        assert set(app.modes.get_children()) == set(grants)
+        assert app.draft.saved == project and app.draft.project == d.project
+    finally:
+        app.close()
+    del app, top
+    gc.collect()
+    assert snapshot(stage) == before
+    d.select(a)
+    d.change(test_verification19.prepared(d.p))
+    plan = d.plan({a}, False)
+    assert set(plan["changed"]) == set(plan["eligible"]) == {daily, backup}
+    original = snapshot(root)
+    d.publish(plan, [daily], True)
+    assert publish.scan(folder)[backup]["status"] == "outdated"
+    d.publish(d.plan({a}, False), [backup], True)
+    after = snapshot(root)
+    assert {k for k in original.keys() | after.keys() if original.get(k) != after.get(k)} == {
+        publish.bound_file(folder, k).relative_to(root) for k in (daily, backup)
+    }
+    assert {k: v["id"] for k, v in publish.managed(folder).items()} == {
+        k: v["id"] for k, v in grants.items()
+    }
+    assert publish.managed(folder)[social] == grants[social]
+    d = editor.Draft(folder)
+    assert d.pending() == ({b}, False)
+    assert (d.project["rule_sets"][b], d.stacks[b]) == unchanged
+    assert project["rule_sets"][b] == d.saved["rule_sets"][b]
+    d.select(b)
+    d.undo()
+    assert not d.dirty
+    publish.rollback(folder, workspace=d)
+    assert publish.state(folder)["active"] == old["active"] and snapshot(root) == after
+    print(
+        "upgrade19 r7 open untouched; two A copies updated separately; B active, grant, draft + undo preserved; local rollback left external files intact",
+        flush=True,
+    )
+
+
+def main():
+    assert not sys.flags.optimize
+    core = Path(os.environ["P3_CORE"]).resolve(strict=True)
+    if os.name == "nt":
+        assert os.environ["GITHUB_ACTIONS"] == "true"
+        tmp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        client = (tmp / "中文 双出口 P3D").resolve(strict=True)
+        assert client.is_relative_to(tmp) and core.is_relative_to(tmp)
+    else:
+        client = CLIENT
+        tmp = Path(tempfile.gettempdir()).resolve(strict=True)
+    archive = (CLIENT / "trials/Workbench-r7.zip").read_bytes()
+    assert hashlib.sha256(archive).hexdigest() == BASELINE
+    with tempfile.TemporaryDirectory(dir=tmp) as sandbox:
+        base = Path(sandbox).resolve()
+        older = base / "r7"
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            assert z.testzip() is None and len(z.namelist()) == len(set(z.namelist())) == 81
+            z.extractall(older)
+        sys.path.insert(0, str(older))
+        import test_multi18
+        import editor
+        import publish
+        import test_workbench
+
+        assert all(
+            Path(module.__file__).resolve().parent == older for module in (editor, publish, test_multi18)
+        )
+        fixture = test_multi18.Multi()
+        try:
+            with patch.object(tempfile, "tempdir", str(base)):
+                fixture.setUp()
+                draft = fixture.four()
+                draft.publish(draft.plan({fixture.a}, True), [fixture.ah, fixture.av], True)
+                fixture.activate(fixture.bv)
+                fixture.edit(draft, fixture.b, "keep.example.org", "block")
+                fixture.edit(draft, fixture.a, "pending.example.org", "HOME")
+            if os.name == "nt":
+                shutil.copy2(core.parents[2] / "v2rayN.exe", fixture.root / "v2rayN.exe")
+            stage = fixture.folder.parent
+            assert stage.parent == base
+            old = test_workbench.snapshot(stage)
+            backup = base / "backup"
+            shutil.copytree(stage, backup)
+            worker = (
+                "from pathlib import Path; import runpy,sys; sys.path.insert(0,sys.argv[1]); "
+                "runpy.run_path(sys.argv[2])['upgrade'](Path(sys.argv[3]))"
+            )
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-X",
+                    "utf8",
+                    "-c",
+                    worker,
+                    str(client),
+                    str(Path(__file__).resolve()),
+                    str(stage),
+                ],
+                timeout=140,
+                check=True,
+            )
+            assert test_workbench.snapshot(stage) != old and test_workbench.snapshot(backup) == old
+            stage.rename(base / "after")
+            backup.rename(stage)
+            restored = editor.Draft(fixture.folder)
+            assert restored.project == draft.project and restored.saved == draft.saved
+            assert all(
+                publish.bound_file(fixture.folder, k).read_bytes() == path.read_bytes()
+                for k, path in fixture.copies.items()
+            )
+            assert test_workbench.snapshot(stage) == old
+            print(
+                "upgrade19 previous r7 ZIP reopened full byte-identical backup with three bindings and two drafts",
+                flush=True,
+            )
+        finally:
+            assert fixture.doCleanups()
+
+
+if __name__ == "__main__":
+    main()
