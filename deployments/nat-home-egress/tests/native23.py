@@ -256,11 +256,18 @@ def main():
     with ExitStack() as reservation:
         port = port_pair(reservation)
 
-    def settings(index):
+    def settings(index, *, sniff=True, route=False):
         app = sources.app_settings(root)
         assert app["SystemProxyItem"]["SysProxyType"] == 2 and not app["TunModeItem"]["EnableTun"]
         app["IndexId"] = index
-        app["Inbound"][0].update(LocalPort=port, SecondLocalPortEnabled=True, AllowLANConn=False)
+        app["Inbound"][0].update(
+            LocalPort=port,
+            SecondLocalPortEnabled=True,
+            AllowLANConn=False,
+            SniffingEnabled=sniff,
+            RouteOnly=route,
+            DestOverride=["http", "tls"],
+        )
         official.write(root / "guiConfigs/guiNConfig.json", app)
 
     def check(live, pid):
@@ -269,10 +276,22 @@ def main():
         assert [i["tag"] for i in live["inbounds"]] == ["socks", "socks2"]
         assert all(i["listen"] == "127.0.0.1" for i in live["inbounds"])
         assert compose.baseline(root, app)[0]["inbounds"] == live["inbounds"]
-        print("native23 WPF 7.25.6 native no-TUN, independent primary and second matched", flush=True)
+        for entry in live["inbounds"]:
+            assert app["Inbound"][0]["SniffingEnabled"] is entry["sniffing"]["enabled"] is sniff
+            assert app["Inbound"][0]["RouteOnly"] is entry["sniffing"]["routeOnly"] is route
+        print(
+            "native23 WPF 7.25.6 native no-TUN, both inbounds matched, sniffing",
+            sniff,
+            "routeOnly",
+            route,
+            flush=True,
+        )
 
-    settings("1")
-    official.run(root, port, check)
+    # Independently load saved choices in the official WPF instance. The last run
+    # supplies the ordinary two-listener input for the Custom copy.
+    for sniff, route in ((False, False), (True, True), (True, False)):
+        settings("1", sniff=sniff, route=route)
+        official.run(root, port, check)
     app = sources.app_settings(root)
     project = policy.project()
     project.update(

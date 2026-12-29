@@ -90,9 +90,21 @@ def tun_mode(app):
     return "前置核心" if flag(settings.get("EnableLegacyProtect", True)) else "原生"
 
 
+def strict_route(app):
+    strict = app["TunModeItem"].get("StrictRoute", True)
+    require(type(strict) is bool, "原生 TUN 严格防漏开关格式异常，请核对 GUI 设置")
+    return strict
+
+
 def fake_enabled(app):
-    v = app["SimpleDNSItem"].get("FakeIP")
-    return False if v is None else flag(v)
+    sd = app["SimpleDNSItem"]
+    enabled = sd.get("FakeIP")
+    if enabled is None or not flag(enabled):
+        return False
+    scope, pool = sd.get("GlobalFakeIp"), sd.get("FakeIPRange")
+    require(scope is None or type(scope) is bool, "FakeDNS 全局开关格式异常，请核对 DNS 设置")
+    require(pool is None or isinstance(pool, str), "FakeDNS 地址池格式异常，请核对 DNS 设置")
+    return True
 
 
 def expectation(app):

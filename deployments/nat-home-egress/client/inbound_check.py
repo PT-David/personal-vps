@@ -151,15 +151,16 @@ def owners(cfg, seen, loc, owner):
         return results
     pid_stamp = (seen["pid"], seen["stamp"])
     for item in cfg["inbounds"]:
-        key = item["tag"]
-        if key not in NAMES or key == "tun":
+        key = item.get("tag")
+        if not isinstance(key, str) or key not in NAMES or key == "tun":
             continue
         port = item.get("port")
         if type(port) is not int or not 0 < port <= 65535:
             continue
         actual = attempt(lambda: owner(port, loc["core"]))
         if actual:
-            results[key] = "匹配" if actual[1:] == pid_stamp else MISMATCH
+            same_address = key != "socks" or actual[0] == seen["address"]
+            results[key] = "匹配" if same_address and actual[1:] == pid_stamp else MISMATCH
     return results
 
 
@@ -251,7 +252,7 @@ def inspect(folder, loc, app, profile, snapshot, records, seen, owner, verified)
                 return False
         return True
 
-    changed = changed or processes["socks"] == MISMATCH or not attempt(stable, False)
+    changed = changed or (seen is not None and processes["socks"] != "匹配") or not attempt(stable, False)
     if changed:
         cfg = custom = generated = None
         processes = dict.fromkeys(NAMES, UNKNOWN)
@@ -278,7 +279,7 @@ def inspect(folder, loc, app, profile, snapshot, records, seen, owner, verified)
     )
     if changed:
         data.update(
-            summary="检查期间配置或主监听发生变化",
+            summary="检查期间配置或主监听可能变化",
             action="本次结果已作废。请等待 v2rayN 完成重载，再检查当前节点。",
         )
     else:

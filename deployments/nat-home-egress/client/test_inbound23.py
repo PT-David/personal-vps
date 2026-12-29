@@ -6,7 +6,6 @@ from copy import deepcopy
 from ipaddress import IPv4Address
 from unittest.mock import patch
 
-import books
 import compose
 import inbound_check
 import probes
@@ -116,6 +115,24 @@ class Inheritance(unittest.TestCase):
                 self.assertRaisesRegex(Refused, "DNS", compose.baseline, self.root, self.app)
                 self.assertEqual(file_json(sources.live_path(self.root)), live)
 
+    def test_ambiguous_fake_dns_or_strict_switch_cannot_select_a_policy(self):
+        for section, field, bad, message in (
+            ("SimpleDNSItem", "GlobalFakeIp", 0, "FakeDNS"),
+            ("SimpleDNSItem", "GlobalFakeIp", "false", "FakeDNS"),
+            ("SimpleDNSItem", "FakeIPRange", False, "FakeDNS"),
+            ("TunModeItem", "StrictRoute", 0, "严格防漏"),
+            ("TunModeItem", "StrictRoute", None, "严格防漏"),
+        ):
+            with self.subTest(section=section, field=field, bad=bad):
+                live = switch(self, tun=True, fake=True)
+                if field == "FakeIPRange":
+                    live["fakedns"] = dict(ipPool="198.18.0.0/15", poolSize=131071)
+                    atomic(sources.live_path(self.root), live)
+                app = deepcopy(self.app)
+                app[section][field] = bad
+                self.assertRaisesRegex(Refused, message, compose.baseline, self.root, app)
+                self.assertEqual(file_json(sources.live_path(self.root)), live)
+
     def test_tun_off_alone_metadata_exclusions_and_destination_drift(self):
         for tag in ("socks", "socks2", "socks3", "tun"):
             for mutation in (
@@ -208,16 +225,53 @@ class Inheritance(unittest.TestCase):
     def test_primary_listener_change_invalidates_snapshot_after_process_query(self):
         switch(self)
         stamp = 999999999999999999
+        initial = ("127.0.0.1", 77, stamp)
+        for latest in (
+            ("127.0.0.1", 87, stamp + 1),
+            ("::1", 77, stamp),
+            Refused("missing"),
+            PermissionError(),
+        ):
+            with (
+                self.subTest(latest=latest),
+                patch.object(verify, "owner", side_effect=[initial, initial, latest, latest, initial]),
+                patch.object(inbound_check, "frontend", return_value="未见同源前置进程"),
+            ):
+                report, runtime, local = verify.inspect_desktop(self.folder, self.p["location"])
+                self.assertTrue(report["inboundCheck"]["changed"])
+                self.assertEqual(set(report["inboundCheck"]["owners"].values()), {"未核实"})
+                self.assertFalse(local)
+                self.assertIsNone(runtime)
+
+    def test_different_secondary_listener_is_reported_separately(self):
+        switch(self)
+        first = ("127.0.0.1", 77, 999999999999999999)
+        other = ("127.0.0.1", 88, first[2] + 1)
         with (
-            patch.object(verify, "listener", return_value=("127.0.0.1", 77, stamp)),
-            patch.object(verify, "owner", return_value=("127.0.0.1", 87, stamp + 1)),
+            patch.object(verify, "owner", side_effect=lambda port, _: first if port == self.port else other),
             patch.object(inbound_check, "frontend", return_value="未见同源前置进程"),
         ):
-            report, runtime, local = verify.inspect_desktop(self.folder, self.p["location"])
-        self.assertTrue(report["inboundCheck"]["changed"])
-        self.assertEqual(set(report["inboundCheck"]["owners"].values()), {"未核实"})
-        self.assertFalse(local)
-        self.assertIsNone(runtime)
+            info = verify.diagnose(self.folder, self.p["location"])["inboundCheck"]
+        self.assertFalse(info["changed"])
+        self.assertEqual(info["owners"]["socks"], "匹配")
+        self.assertEqual(info["owners"]["socks2"], "不一致")
+
+    def test_untagged_tun_does_not_hide_a_stable_primary(self):
+        live = switch(self)
+        live["inbounds"].append(dict(protocol="tun"))
+        atomic(sources.live_path(self.root), live)
+        with (
+            patch.object(verify, "listener", return_value=("127.0.0.1", 77, 999999999999999999)),
+            patch.object(verify, "owner", side_effect=PermissionError),
+            patch.object(inbound_check, "frontend", return_value="未见同源前置进程"),
+        ):
+            info = verify.diagnose(self.folder, self.p["location"])["inboundCheck"]
+        self.assertFalse(info["changed"])
+        self.assertEqual(info["owners"]["socks"], "匹配")
+        self.assertEqual(info["owners"]["socks2"], "未核实")
+        self.assertEqual(info["runtime"]["tun"], "未核实")
+        self.assertIn("开关与文件不一致", info["summary"])
+        self.assertRaisesRegex(Refused, "未知入站", compose.baseline, self.root, self.app)
 
     def test_reject_multicast_at_https_boundary(self):
         with patch.dict(os.environ, {"SystemRoot": "C:/synthetic"}):
@@ -253,20 +307,34 @@ class Protection(Scenarios, unittest.TestCase):
         self.assertNotIn(self.jp, self.asked)
         self.assertEqual(result["LC"], verify.MATCH)
 
-    def test_dual_four_prefix_and_no_protected_request(self):
-        self.entry_options = dict(tun=True, route=True)
-        d = self.build(dual=True)
+    def test_normal_dual_four_with_independent_no_tun_project(self):
+        self.entry_options = dict(tun=False, route=False)
+        self.build(dual=True)
         self.simulate()
         for mid, total in ((self.ah, 4), (self.bv, 2)):
             self.activate(mid)
-            view = books.for_mode(d.saved, mid)
+            cfg = file_json(sources.live_path(self.root))
+            self.assertEqual([i["tag"] for i in cfg["inbounds"]], ["socks", "socks2"])
+            info = verify.inspect_mode(self.folder, mid)
+            self.assertEqual(info["code"], "ready", info["detail"])
+            self.assertEqual(len(info["rule_positions"]), total)
+            self.assertFalse(info["protected"])
+            ref = verify.establish(self.folder, mid)
+            compared = verify.compare(self.folder, mid, ref)
+            self.assertEqual(len(compared), total)
+            self.assertEqual(set(compared.values()), {verify.MATCH})
+            self.assertEqual(file_json(sources.live_path(self.root)), cfg)
+        self.assertEqual(len(self.asked), 6)
+        self.assertEqual(len(self.sampled), 6)
+
+    def test_dual_four_prefix_and_no_protected_request(self):
+        self.entry_options = dict(tun=True, route=True)
+        self.build(dual=True)
+        self.simulate()
+        for mid, total in ((self.ah, 4), (self.bv, 2)):
+            self.activate(mid)
             cfg = file_json(sources.live_path(self.root))
             self.assertEqual(cfg["routing"]["rules"][:5], guards())
-            # Detached counterfactual. Never launched, written or used for a comparison.
-            normal = deepcopy(cfg)
-            normal["inbounds"].pop()
-            normal["routing"]["rules"] = normal["routing"]["rules"][5:]
-            self.assertEqual(len(verify._rule_state(view, normal)["rule_positions"]), total)
             info = verify.inspect_mode(self.folder, mid)
             self.assertEqual(info["code"], "ready", info["detail"])
             self.assertEqual(info["rule_positions"], {})
@@ -276,6 +344,7 @@ class Protection(Scenarios, unittest.TestCase):
             with self.assertRaisesRegex(Refused, "此模式无法确认去向，未发送本行比较请求"):
                 verify.compare(self.folder, mid, ref)
             self.assertFalse(self.asked)
+            self.assertEqual(file_json(sources.live_path(self.root)), cfg)
             for tag in ref.values:
                 self.assertEqual(info["guardRows"][tag], (2, 4))
                 self.assertEqual(verify.unavailable(tag, info, ref), verify.UNPROVEN)

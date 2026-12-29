@@ -148,7 +148,8 @@ def inspect_all(folder, loc, *, local=None):
     if app:
         report["tun"] = inbound_check.attempt(lambda: inbounds.tun_mode(app), inbounds.UNKNOWN)
         report["strictRequested"] = inbound_check.attempt(
-            lambda: bool(app["TunModeItem"]["EnableTun"] and app["TunModeItem"].get("StrictRoute", True)))
+            lambda: inbounds.flag(app["TunModeItem"]["EnableTun"]) and inbounds.strict_route(app)
+        )
     check("只读节点库", lambda: sources.profiles(root))
     check("全局入站与防护", lambda: compose.baseline(root, sources.app_settings(root)))
     process_code = "process"
@@ -230,8 +231,14 @@ def inspect_all(folder, loc, *, local=None):
                     egress="未验证",
                 )
             )
+
+    def recheck(port, core):
+        # The active verdict relies on a stable main listener, including the
+        # address family. Other ports only have an independent evidence row.
+        return listener(port, core, 1) if seen and port == seen["port"] else owner(port, core)
+
     report["inboundCheck"] = inbound_check.inspect(
-        folder, loc, app, profile, snapshot, records, seen, owner,
+        folder, loc, app, profile, snapshot, records, seen, recheck,
         all(report["steps"].get(k) == "通过" for k in ("程序与核心版本", "全局入站与防护")),
     )
     if report["inboundCheck"]["changed"]:

@@ -51,7 +51,8 @@ def baseline(root, app):
     ins = live["inbounds"]
     expected = set(allowed) | ({"tun"} if tun["EnableTun"] else set())
     require(
-        {i["tag"] for i in ins} == expected and len(ins) == len(expected),
+        all(isinstance(i.get("tag"), str) for i in ins)
+        and {i["tag"] for i in ins} == expected and len(ins) == len(expected),
         "运行入站与 GUI 的 mixed、局域网或 TUN 设置不一致。未复制未知入站",
     )
     inbound_policy.validate(app, live)
@@ -97,7 +98,7 @@ def baseline(root, app):
         )
         leaks = settings.get("autoSystemWfpBlockLeak", [])
         require(isinstance(leaks, list) and all(isinstance(v, str) for v in leaks), "原生防漏设置异常")
-        if tun.get("StrictRoute", True):
+        if inbound_policy.strict_route(app):
             require({"dns", "misconfigtun"} <= set(leaks), "原生严格防漏缺失")
         if any(v.lower() == "dns" for v in leaks):
             # Xray 26.10.10 only enforces this dependency in a Windows build.
