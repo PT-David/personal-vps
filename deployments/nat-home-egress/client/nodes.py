@@ -224,7 +224,9 @@ def from_profile(p, app, *, evidence=None):
         if p["ConfigType"] == 7 and field in ("grpcmode", "xhttpmode"):
             require(
                 isinstance(value, str),
-                "HY2 传输选项类型异常，请核对原节点的传输设置。详情　TransportExtra." + known[field] + " 需要文本",
+                "HY2 传输选项类型异常，请核对原节点的传输设置。详情　TransportExtra."
+                + known[field]
+                + " 需要文本",
             )
             continue
         label = "TransportExtra." + known[field] if field in known else "TransportExtra 中的未知字段"

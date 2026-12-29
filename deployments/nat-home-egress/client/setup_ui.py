@@ -270,8 +270,8 @@ class NodePicker:
                     "本次分组未写入。" + tip
                 ) from None
         require(
-            not evidence or settings == sources.app_settings(self.app.data()),
-            "确认期间 v2rayN 设置已变，请重新添加。原草稿未改动。",
+            sources.profiles_unchanged(self.app.data(), raw, settings),
+            "确认期间原节点或 v2rayN 设置已变，请重新打开添加页面。原草稿未改动。",
         )
         note = f"已添加 {len(raw)} 个原节点的本地引用。"
         if len(raw) == 1 and evidence:
@@ -336,7 +336,10 @@ class NodePicker:
             require(tag.get() in by_name, "请选择原节点的真实出口")
             if info["kind"].startswith("HY2"):
                 latest = nodes.read_text(
-                    value, sources.app_settings(self.app.data()), self.app.data(), location=self.app.p["location"]
+                    value,
+                    sources.app_settings(self.app.data()),
+                    self.app.data(),
+                    location=self.app.p["location"],
                 )
                 require(latest == info, "核对期间来源改变，请重新复制并导入")
             draft = deepcopy(self.app.p)

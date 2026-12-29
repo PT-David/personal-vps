@@ -190,6 +190,44 @@ class Library(unittest.TestCase):
         self.settings(24)
         self.assertRaisesRegex(Refused, "sing-box", app.refresh_nodes, [(key, "7")])
 
+    def test_add_cannot_commit_a_stale_candidate_during_the_version_probe(self):
+        self.during_probe("server")
+
+    def test_add_cannot_commit_a_malformed_setting_during_the_version_probe(self):
+        self.during_probe("settings")
+
+    def during_probe(self, changed):
+        self.add_fixture()
+        _, app, _ = self.open_gui()
+        original_check = sources.check_version
+
+        self.set_core("7", None)
+        self.settings(2)
+        before = snapshot(self.folder)
+        app.node_picker()
+        picker = app.extra_picker
+        picker.tree.selection_set("7")
+        picker.assign_group("HOME")
+
+        def change_during_check(location):
+            original_check(location)
+            if changed == "server":
+                self.set_core("7", 24)
+            else:
+                # JSON 2.0 == 2 in Python but cannot populate a .NET enum.
+                self.settings(2.0)
+
+        with patch("sources.check_version", side_effect=change_during_check):
+            with self.assertRaisesRegex(Refused, "期间.*已变"):
+                picker.done()
+            self.assertEqual(snapshot(self.folder), before)
+
+    def test_invalid_json_cannot_be_treated_as_an_absent_core_selection(self):
+        path = self.root / "guiConfigs/guiNConfig.json"
+        for damaged in ("{", "[]", "null", '{"CoreTypeItem":[],"CoreTypeItem":null}', "{}"):
+            path.write_text(damaged, encoding="utf8")
+            self.assertRaisesRegex(Refused, "全局设置", sources.app_settings, self.root)
+
     def test_missing_database_column_is_not_a_nullable_core(self):
         with closing(sqlite3.connect(sources.database(self.root))) as db:
             db.execute("ALTER TABLE ProfileItem RENAME COLUMN CoreType TO Missing")
@@ -285,6 +323,7 @@ class EffectiveCore(unittest.TestCase):
             [choice(2, True)],
             [choice(2, "7")],
             [choice(2, 7.0)],
+            [choice(2, 2**31)],
             [dict(choice(2), coreType=24)],
             [choice(24), choice(2)],
             [choice(2), choice(2)],

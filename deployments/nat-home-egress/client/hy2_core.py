@@ -77,7 +77,7 @@ def _protocol(app):
     for item in choices:
         kind = _get(item, "ConfigType", None)
         core = _get(item, "CoreType", None)
-        if type(kind) is not int or kind <= 0 or type(core) is not int or not 0 < core <= 2147483647:
+        if any(type(value) is not int or not 0 < value <= 2147483647 for value in (kind, core)):
             raise ValueError
         if kind == 7:
             if match is not None:

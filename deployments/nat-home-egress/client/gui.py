@@ -1035,9 +1035,12 @@ class App:
         app = sources.app_settings(self.data())
         nodes.check_adapter(p["location"], raw.values())
         changes = []
+        evidence = []
         for nid, key in pairs:
             old = p["nodes"][nid]
-            node = nodes.candidate(nodes.from_profile(raw[key], app), old["exit"], old["alias"], key)
+            node = nodes.candidate(
+                nodes.from_profile(raw[key], app, evidence=evidence), old["exit"], old["alias"], key
+            )
             diff = nodes.changes(old, node, raw[key])
             if diff:
                 changes.append(
@@ -1050,18 +1053,23 @@ class App:
                     )
                 )
             nodes.put(draft, node, nid, True)
+
+        def check_sources():
+            require(
+                sources.profiles_unchanged(self.data(), raw, app),
+                "核对期间来源改变，请重新刷新",
+            )
+            self.hy2_checked = evidence
+
         if not changes:
+            check_sources()
             if parent:
                 parent.destroy()
             self.notice("同一来源的节点参数未改变，保留本地别名和组合关联。")
             return
 
         def done():
-            require(
-                sources.profiles(self.data(), raw.keys()) == raw
-                and app == sources.app_settings(self.data()),
-                "核对期间来源改变，请重新刷新",
-            )
+            check_sources()
             self.commit(draft, "节点已更新，组合关联保留。请保存并更新。", node_ids=[i for i, _ in pairs])
             if parent:
                 parent.destroy()

@@ -7,7 +7,7 @@ import subprocess
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from common import Refused, decode, file_json, one, require, run_local
+from common import Refused, decode, file_json, one, packed, require, run_local
 
 
 def windows_query(script, stage, **values):
@@ -133,6 +133,17 @@ def profiles(root, ids=None):
             )
             for i in ids
         }
+
+
+def profiles_unchanged(root, rows, settings):
+    """Reject stale choices after version probes and confirmation dialogs.
+
+    Compare JSON types too. In particular 2.0 and 2 compare equal in Python,
+    but the former is not a valid integer enum in System.Text.Json.
+    """
+    return packed(profiles(root, rows.keys())) == packed(rows) and packed(app_settings(root)) == packed(
+        settings
+    )
 
 
 def routes(root, ident=None):

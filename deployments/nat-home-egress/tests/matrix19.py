@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 TRIALS = {
     "Workbench-r8.zip": "7ec612594a4b4cbdfc23c8d175b50c5ad54bd2c4e9a0cac8694d81999ae45271",
-    "Workbench-r8.1.zip": "7697bef5f3453eab99d386903b84f2fa945e4943fef68ff0375743e8af0b03f8",
+    "Workbench-r8.1.zip": "3d5cf378024dab26a1ba69858f0a326316e1517c01c3194ec80e0560964628ca",
 }
 JAPAN, USA = "x_" + "1" * 32, "x_" + "2" * 32
 TAGS = ("HOME", "LC", JAPAN, USA)
