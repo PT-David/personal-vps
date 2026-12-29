@@ -1337,7 +1337,7 @@ class App:
                 self.paint_home(focus)
         self.notice(msg)
         if checked:
-            self.diagnose(False)
+            self.diagnose(False, deletion_receipt=msg if result.get("local_deletion") else "")
 
     def open_faq(self, query="", parent=None):
         import faq_ui
@@ -1761,7 +1761,7 @@ class App:
     def diagnose_here(self):
         self.diagnose(False)
 
-    def diagnose(self, show=True):
+    def diagnose(self, show=True, *, deletion_receipt=""):
         source = self.draft.saved if self.draft.base else self.draft.project
         loc = source.get("location")
         target = self.mode_choices.get(self.pick.get()) if show else self.mode_id()
@@ -1837,7 +1837,11 @@ class App:
             if show:
                 self.tabs.select(3)
             self.paint_home()
-            if outcome == "ready":
+            # A successful automatic check must not erase the deletion receipt
+            # just because a different edit still has an unpublished draft.
+            if deletion_receipt and outcome == "ready":
+                self.notice(deletion_receipt)
+            elif outcome == "ready":
                 self.notice(
                     "核对的是已生成版，草稿尚未发布。"
                     if self.draft.dirty
@@ -1846,7 +1850,7 @@ class App:
                     else "已核对本机加载，未测试出口。"
                 )
             else:
-                self.notice(summary)
+                self.notice(("已完成本地删除。" if deletion_receipt else "") + summary)
 
         self.later("只读检查加载状态", lambda: verify.inspect_desktop(self.folder, loc), done)
 

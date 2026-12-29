@@ -14,6 +14,7 @@ import sys
 import tempfile
 import uuid
 from contextlib import closing
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -233,6 +234,139 @@ def main():
         )
 
     scenario("7", 0, confirm)
+    gc.collect()
+    for change in ("port", "interval"):
+        unrelated(root, folder, port, ids, (fixed, tcp, hop), evidence, change)
+
+
+def unrelated(seed, saved, port, ids, modes, evidence, change):
+    """A fresh six-profile fixture per case, prepared before starting its own WPF process."""
+    import editor
+    import egress
+    import nodes
+    import publish
+    import sources
+    import verify_windows as verify
+    from common import file_json, packed
+
+    fixed, tcp, hop = modes
+    assert change in ("port", "interval")
+    tmp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    assert seed.resolve(strict=True).is_relative_to(tmp) and saved.resolve(strict=True).is_relative_to(tmp)
+    workspace = Path(tempfile.mkdtemp(dir=tmp))
+    root = workspace / "仅备用来源变化"
+    folder = workspace / "独立草稿"
+    shutil.copytree(seed, root, ignore=shutil.ignore_patterns("guiLogs"))
+    p = publish.current(saved)[1]
+    p["location"] = sources.location(root, root)
+    cfg = sources.app_settings(root)
+    assert cfg["IndexId"] == ids[fixed] and cfg["SystemProxyItem"]["SysProxyType"] == 2
+    assert not cfg["TunModeItem"]["EnableTun"] and not nodes.audit(p)
+    assert publish.save(p, folder)["published"]
+    publish.enroll_many(folder, ids, True)
+    if change == "interval":
+        draft = editor.Draft(folder)
+        unused = draft.add_set("未使用的测试规则", copy=True)
+        draft.publish(draft.plan({unused}), [], True)
+        draft.select(unused)
+        draft.drop_set()
+        more = deepcopy(draft.p)
+        egress.add(more, "备用城市")
+        draft.change(more)
+
+    # Only edit this disposable copy. The previous WPF run has exited and this
+    # one has never started. Never write the v2rayN database from the workbench.
+    with closing(sqlite3.connect(sources.database(root))) as db:
+        if change == "port":
+            db.execute("UPDATE ProfileItem SET Port=Port+1 WHERE IndexId='1'")
+            target, category = tcp, "入口端口"
+        else:
+            mask = json.loads(db.execute("SELECT Finalmask FROM ProfileItem WHERE IndexId='5'").fetchone()[0])
+            mask["udp"][0]["settings"]["interval"] += 1
+            db.execute("UPDATE ProfileItem SET Finalmask=? WHERE IndexId='5'", (packed(mask),))
+            target, category = hop, "跳跃间隔"
+        db.commit()
+
+    def copies():
+        paths = [publish.bound_file(folder, mid) for mid in modes]
+        return [(f.read_bytes(), f.stat().st_mtime_ns) for f in paths]
+
+    def check(live, pid):
+        before = desktop.snapshot(root)
+        original = copies()
+        grants = publish.managed(folder)
+        settings = independent.protected(root)
+        assert live == file_json(publish.bound_file(folder, fixed))
+        changes = nodes.audit(p)
+        assert len(changes) == 1 and changes[0]["categories"] == [category]
+        assert changes[0]["modes"] == [target]
+        driver = desktop.Driver(folder, evidence)
+        try:
+            app = driver.app
+            app.paint_home(fixed)
+            app.check.invoke()
+            driver.wait()
+            assert app.codes[fixed] == "ready" and app.loaded[fixed] == "已匹配"
+            assert app.codes[target] == "other" and app.report["sourceChanges"] == [[category]]
+            assert verify.inspect_mode(folder, fixed)["code"] == "ready"
+            assert verify.running(folder, fixed)["index"] == ids[fixed]
+            driver.snap("win-inactive-" + change)
+            app.source_link.invoke()
+            driver.wait()
+            table = driver.scope().table
+            (row,) = table.get_children()
+            assert category in str(table.item(row, "values"))
+            driver.snap("win-category-" + change)
+            driver.click("cancel")
+            if change == "interval":
+                app.primary.invoke()
+                driver.wait()
+                scope = driver.scope()
+                table = desktop.find(scope, "groups")
+                assert "待完成删除" in str(table.item(unused, "values"))
+                table.focus_force()
+                table.focus(unused)
+                driver.wait()
+                table.event_generate("<space>")
+                driver.wait()
+                assert scope.chosen == {unused}
+                scope.accept.invoke()
+                driver.wait()
+                assert driver.modal("confirm")
+                driver.snap("win-delete-only")
+                driver.scope().accept.invoke()
+                driver.wait()
+                assert "已完成本地删除" in app.status.get() and app.codes[fixed] == "ready"
+                driver.snap("win-delete-receipt")
+                reopened = editor.Draft(folder)
+                assert unused not in reopened.saved["rule_sets"] and reopened.pending() == (set(), True)
+                assert "备用城市" in egress.labels(reopened.project).values()
+                assert "备用城市" not in egress.labels(reopened.saved).values()
+                assert verify.inspect_mode(folder, fixed)["code"] == "ready"
+                # One rule set remains. A new Save would now target the pending
+                # shared edit, so reopen and examine the actual project instead.
+                driver.reopen()
+                driver.tab(2)
+                assert unused not in driver.app.draft.project["rule_sets"]
+                assert driver.app.draft.pending() == (set(), True)
+                driver.snap("win-delete-done")
+        finally:
+            driver.app.close()
+        assert desktop.snapshot(root) == before and copies() == original
+        assert publish.managed(folder) == grants and nodes.audit(p) == changes
+        independent.same_settings(settings, independent.protected(root), change, native=True)
+        print(
+            "native19 WPF only inactive",
+            change,
+            "changed, active fixed HY2 ready, three copies untouched",
+            "+ local removal and unrelated draft preserved" if change == "interval" else "",
+            flush=True,
+        )
+
+    with patch.object(verify, "query", side_effect=AssertionError), patch.object(
+        verify, "reference", side_effect=AssertionError
+    ):
+        official.run(root, port, check)
     gc.collect()
 
 

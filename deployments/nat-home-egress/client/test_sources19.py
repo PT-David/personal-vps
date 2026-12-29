@@ -408,6 +408,52 @@ class Drift(unittest.TestCase):
         self.assertIn("已完成本地删除", app.status.get())
         self.assertEqual(original, snapshot(self.root))
 
+    def test_auto_recheck_preserves_the_local_deletion_receipt(self):
+        unused, _ = self.pending_removal()
+        self.activate(self.hy)
+        root, app, idle = self.open_gui()
+        snapshot_before = snapshot(self.root)
+        with patch("verify_windows.listener", return_value=self.listener()):
+            app.paint_home(self.hy)
+            app.check.invoke()
+            idle()
+            self.assertEqual(app.codes[self.hy], "ready")
+            app.preview_scope({unused}, False)
+            idle()
+            self.assertEqual(root.grab_current().winfo_name(), "confirm")
+            root.grab_current().accept.invoke()
+            idle()
+            self.assertEqual(app.codes[self.hy], "ready")
+            self.assertNotIn(unused, editor.Draft(self.folder).saved["rule_sets"])
+            self.assertEqual(app.draft.pending(), (set(), True))
+            self.assertIn("已完成本地删除", app.status.get())
+            self.assertIn("其他未发布的草稿仍保留", app.status.get())
+            self.assertEqual(snapshot_before, snapshot(self.root))
+            app.check.invoke()
+            idle()
+            self.assertNotIn("已完成本地删除", app.status.get())
+
+    def test_deletion_receipt_keeps_the_active_source_warning(self):
+        unused, _ = self.pending_removal()
+        self.activate(self.hy)
+        self.source(3, Port=53111)
+        root, app, idle = self.open_gui()
+        before = snapshot(self.root)
+        with patch("verify_windows.listener", return_value=self.listener()):
+            app.paint_home(self.hy)
+            app.check.invoke()
+            idle()
+            self.assertEqual(app.codes[self.hy], "source")
+            app.preview_scope({unused}, False)
+            idle()
+            root.grab_current().accept.invoke()
+            idle()
+            self.assertEqual(app.codes[self.hy], "source")
+            self.assertIn("已完成本地删除", app.status.get())
+            self.assertIn("源节点有变化", app.status.get())
+            self.assertNotIn(unused, app.draft.saved["rule_sets"])
+            self.assertEqual(before, snapshot(self.root))
+
     def original_rules(self):
         data = [
             dict(test_workbench.site("news.example.org", "香港日常"), remarks="资讯"),
