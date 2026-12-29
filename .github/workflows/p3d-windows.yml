@@ -47,6 +47,10 @@ jobs:
           & '.\start.cmd' --smoke
           if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
           python -B -X utf8 -m unittest -v test_widgets test_widgets.Hints.test_keyboard_table_hint_and_actual_cell
+      - name: Check four-exit order and conflicting rules in the pinned r8 archive offline
+        if: github.ref == 'refs/heads/codex/workbench-verify-exits'
+        shell: pwsh
+        run: python -I -B -X utf8 deployments/nat-home-egress/tests/matrix19.py deployments/nat-home-egress/client/trials/Workbench-r8.zip
       - name: Exercise issue 19 WPF switches and four isolated receivers
         if: github.ref == 'refs/heads/codex/workbench-verify-exits'
         shell: pwsh
