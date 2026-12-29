@@ -1,4 +1,4 @@
-"""Open and restore a real r7 fixture around the ZIP under test, on an isolated path."""
+"""Open and restore a pinned previous trial around the ZIP under test, on an isolated path."""
 
 import gc
 import hashlib
@@ -13,7 +13,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 CLIENT = Path(__file__).resolve().parents[1] / "client"
-BASELINE = "74907a783c83c1885e3811c20db4c446462ca7c424a3e6df24b42ca51bfc73ad"
+BASELINES = {
+    "r7": (81, "74907a783c83c1885e3811c20db4c446462ca7c424a3e6df24b42ca51bfc73ad"),
+    "r8": (87, "7ec612594a4b4cbdfc23c8d175b50c5ad54bd2c4e9a0cac8694d81999ae45271"),
+}
 
 
 def upgrade(stage):
@@ -79,7 +82,7 @@ def upgrade(stage):
     publish.rollback(folder, workspace=d)
     assert publish.state(folder)["active"] == old["active"] and snapshot(root) == after
     print(
-        "upgrade19 r7 open untouched; two A copies updated separately; B active, grant, draft + undo preserved; local rollback left external files intact",
+        "upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact",
         flush=True,
     )
 
@@ -95,13 +98,15 @@ def main():
     else:
         client = CLIENT
         tmp = Path(tempfile.gettempdir()).resolve(strict=True)
-    archive = (CLIENT / "trials/Workbench-r7.zip").read_bytes()
-    assert hashlib.sha256(archive).hexdigest() == BASELINE
+    prior = sys.argv[1] if len(sys.argv) == 2 else "r7"
+    count, fingerprint = BASELINES[prior]
+    archive = (CLIENT / f"trials/Workbench-{prior}.zip").read_bytes()
+    assert hashlib.sha256(archive).hexdigest() == fingerprint
     with tempfile.TemporaryDirectory(dir=tmp) as sandbox:
         base = Path(sandbox).resolve()
-        older = base / "r7"
+        older = base / prior
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
-            assert z.testzip() is None and len(z.namelist()) == len(set(z.namelist())) == 81
+            assert z.testzip() is None and len(z.namelist()) == len(set(z.namelist())) == count
             z.extractall(older)
         sys.path.insert(0, str(older))
         import test_multi18
@@ -159,7 +164,7 @@ def main():
             )
             assert test_workbench.snapshot(stage) == old
             print(
-                "upgrade19 previous r7 ZIP reopened full byte-identical backup with three bindings and two drafts",
+                f"upgrade19 previous {prior} ZIP reopened full byte-identical backup with three bindings and two drafts",
                 flush=True,
             )
         finally:

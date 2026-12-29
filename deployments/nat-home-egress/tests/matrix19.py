@@ -1,4 +1,4 @@
-"""Run read-only route planning checks against a pinned r8 archive with sockets disabled.
+"""Run read-only route planning checks against a pinned archive with sockets disabled.
 
 From client/ run python -I -B -X utf8 ../tests/matrix19.py trials/Workbench-r8.zip
 All domains used for decisions are strings. No name is resolved and no core is invoked.
@@ -11,7 +11,10 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
-TRIAL = "7ec612594a4b4cbdfc23c8d175b50c5ad54bd2c4e9a0cac8694d81999ae45271"
+TRIALS = {
+    "Workbench-r8.zip": "7ec612594a4b4cbdfc23c8d175b50c5ad54bd2c4e9a0cac8694d81999ae45271",
+    "Workbench-r8.1.zip": "3d5cf378024dab26a1ba69858f0a326316e1517c01c3194ec80e0560964628ca",
+}
 JAPAN, USA = "x_" + "1" * 32, "x_" + "2" * 32
 TAGS = ("HOME", "LC", JAPAN, USA)
 INBOUNDS = {"socks", "socks2"}
@@ -150,7 +153,7 @@ def exercise(path):
 if __name__ == "__main__":
     assert not sys.flags.optimize and sys.flags.isolated
     path = Path(sys.argv[1]).resolve(strict=True)
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == TRIAL
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == TRIALS[path.name]
     sys.path.insert(0, str(path))
     with (
         patch("socket.socket.connect", side_effect=AssertionError),

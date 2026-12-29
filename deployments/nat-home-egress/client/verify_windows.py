@@ -172,7 +172,10 @@ def inspect_all(folder, loc, *, local=None):
         if seen:
             runtime = digest((directory.name, seen))
         report["generatedUTC"] = manifest["utc"]
-        changes = check("只读核对源节点", lambda: nodes.audit(p))
+        evidence = []
+        changes = check("只读核对源节点", lambda: nodes.audit(p, evidence=evidence))
+        if evidence:
+            report["hy2Sources"] = [item.safe() for item in evidence]
         if local is not None:
             local["changes"] = changes or []
         report["sourceChanges"] = [item["categories"] for item in changes or ()]
