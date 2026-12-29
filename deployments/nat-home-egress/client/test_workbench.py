@@ -765,7 +765,7 @@ class Workbench(unittest.TestCase):
         d.select(self.b)
         d.rename_set("日常")
         self.assertEqual(len(set(d.labels().values())), 2)
-        self.assertTrue(all(" · " in v for v in d.labels().values()))
+        self.assertTrue(all(k[:6] in v and "（编号 " in v for k, v in d.labels().items()))
         del saved["rule_sets"][self.b]
         current = deepcopy(d.project)
         del current["rule_sets"][self.a]

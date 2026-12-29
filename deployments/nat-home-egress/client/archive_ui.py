@@ -24,7 +24,7 @@ def amount(n):
 
 def totals(p):
     return (
-        f"{p['versions']} 个版本　{p['backups']} 份备份　占用 {amount(p['bytes'])}　"
+        f"{p['versions']} 个版本和 {p['backups']} 份备份共占用 {amount(p['bytes'])}，"
         f"可释放 {amount(p['free'])}" + ("。有待续清理" if p.get("pending_cleanup") else "")
     )
 
@@ -45,11 +45,11 @@ class HistoryBar:
         button(bar, "预览与清理", self.open, key="history", right=True)
         self.disable_btn = button(bar, "关闭自动清理", self.off, "Link", "stop_auto", True)
         enable(self.disable_btn, False)
-        text(bar, self.status, "Muted", "left", "x", wraplength=570)
+        text(bar, self.status, "Muted", "left", "x", wraplength=520)
 
     def display(self, plan):
         mode = f"自动保留 {plan['keep']} 版" if plan["enabled"] else "自动清理已关"
-        self.status.set(totals(plan) + "。" + mode)
+        self.status.set(totals(plan) + "。" + mode + "。")
         enable(self.disable_btn, plan["enabled"])
 
     def refresh(self):
@@ -117,6 +117,7 @@ class HistoryDialog(Dialog):
         selector = line(self.body, space=2)
         text(selector, self.category, "Strong", "left")
         self.picker = combo(selector, self.scope, [ALL], 34, "archive_mode")
+        self.picker.pack_configure(fill="x", expand=True, padx=(0, 14))
         self.toggle = button(selector, "查看已移除组合", self.switch, key="past", right=True)
         self.finder = ttk.Frame(self.body)
         text(self.finder, "历史搜索", "Text", "left")
@@ -132,7 +133,17 @@ class HistoryDialog(Dialog):
         self.summary = tk.StringVar()
         self.detail = tk.StringVar()
         self.notes = tk.StringVar()
-        text(self.body, self.summary, "Strong")
+        self.header = line(self.body, space=3)
+        self.prompt = text(self.header, self.summary, "Strong")
+        self.metrics = ttk.Frame(self.header)
+        self.counts = []
+        for i, title in enumerate(("本地版本", "文件备份", "占用空间", "可释放空间")):
+            self.metrics.columnconfigure(i, weight=1, uniform="stat")
+            group = ttk.Frame(self.metrics)
+            group.grid(row=0, column=i, sticky="ew")
+            text(group, title, "Muted").pack_configure(pady=0)
+            value = text(group, "", "Accent" if i == 3 else "Strong")
+            self.counts.append(value)
         text(self.body, self.detail, "Warning", wraplength=690)
         text(self.body, self.notes, "Body", wraplength=690)
         text(
@@ -212,6 +223,8 @@ class HistoryDialog(Dialog):
         self.plan = None
         choice = self.scope.get()
         selected = choice in self.ids
+        self.metrics.pack_forget()
+        self.prompt.pack(fill="x", pady=3)
         self.summary.set(
             "范围或保留数量已改变，请重新预览。" if selected else "请明确选择范围，再重新预览。"
         )
@@ -256,20 +269,29 @@ class HistoryDialog(Dialog):
             return
         self.scope.set(label)
         self.plan = plan
-        self.summary.set(totals(plan))
+        self.prompt.pack_forget()
+        values = (
+            f"{plan['versions']} 个版本",
+            f"{plan['backups']} 份备份",
+            amount(plan["bytes"]),
+            amount(plan["free"]),
+        )
+        for field, value in zip(self.counts, values):
+            field.configure(text=value)
+        self.metrics.pack(fill="x")
         resume = "上次清理中断，确认后先处理已核验的剩余项目。" if plan["pending_cleanup"] else ""
         available = plan["free"] > 0 or plan["pending_cleanup"]
         count = f"当前可清理 {plan['drop_versions']} 个完整版本、{plan['drop_backups']} 份备份。"
         if not available:
             count += "没有可清内容，清理按钮不可用。"
         if mid:
-            self.detail.set(f"仅清理「{self.scope.get()}」独有存档。{resume}{count}")
+            self.detail.set(f"仅清理「{self.scope.get()}」独有存档。\n{resume}{count}")
             self.notes.set(history.remaining(plan))
         else:
-            self.detail.set(f"全部存档{GLOBAL}。{resume}{count}")
+            self.detail.set(f"全部存档{GLOBAL}。\n{resume}{count}")
             self.notes.set(
                 f"恢复引用保护 {plan['protected']} 个版本和 {plan['held']} 份备份。"
-                f"保留 {plan['unknown']} 份归属不明的备份及 {plan['ignored']} 个未识别项。"
+                f"保留 {plan['unknown']} 份归属不明的备份及 {plan['ignored']} 个未识别项。\n"
                 "保存自动设置本次不删文件。" + POLICY
             )
         enable(self.auto_btn, not mid)

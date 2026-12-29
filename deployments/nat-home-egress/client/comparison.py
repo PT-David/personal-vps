@@ -27,16 +27,16 @@ def mode_labels(project):
     names = {mid: m["name"] for mid, m in project["modes"].items()}
     if len(set(n.casefold() for n in names.values())) == len(names):
         return names
-    return {mid: f"{number} · {name}" for number, (mid, name) in enumerate(names.items(), 1)}
+    return {mid: f"第 {number} 项　{name}" for number, (mid, name) in enumerate(names.items(), 1)}
 
 
 def choices(project):
     return {
         **{
-            "组合 · " + name: (project["modes"][mid]["rule_set"], mid)
+            "组合　" + name: (project["modes"][mid]["rule_set"], mid)
             for mid, name in mode_labels(project).items()
         },
-        **{"规则集 · " + name: (sid, None) for sid, name in books.labels(project).items()},
+        **{"规则集　" + name: (sid, None) for sid, name in books.labels(project).items()},
     }
 
 
@@ -66,6 +66,8 @@ class Difference:
     summary: str
     links: dict[int, int]
     changes: dict[int, str]
+    fields: tuple[str, ...]
+    first_change: bool
 
 
 def difference(a, b):
@@ -119,6 +121,7 @@ def difference(a, b):
     if flags in (["名称"], ["规则名称"]):
         summary = "规则内容相同，" + summary
     repeats = {key for key in first.keys() | second.keys() if max(first[key], second[key]) > 1}
+    first_change = False
     if repeats:
         # Match outcome can change even when the number of repeated rows differs.
         # Compare only the first enabled business action within each repeated
@@ -130,15 +133,16 @@ def difference(a, b):
                     actions.setdefault(key, tag)
             return actions
 
-        if foremost(x) != foremost(y):
+        first_change = foremost(x) != foremost(y)
+        if first_change:
             summary = summary.removeprefix("仅") + "。重复条件的首条启用动作有变，请用同一目标复核"
         else:
             summary += "。条件有重复，不推断来源"
-    return Difference(summary, links, changes)
+    return Difference(summary, links, changes, tuple(flags), first_change)
 
 
 def row_text(index, row):
-    condition_text = "  ".join(
+    condition_text = "\n".join(
         label + " " + ("、".join(row[key]) if isinstance(row[key], list) else row[key])
         for key, label in LABELS.items()
         if row.get(key)
@@ -146,7 +150,7 @@ def row_text(index, row):
     name = row.get("remarks") or "未命名"
     state = "启用" if row["enabled"] else "停用"
     return (
-        f"第 {index} 条「{name}」  {state} · {SCOPES[row.get('ruleType', 0)]} → {editor.EXITS[row['outboundTag']]}\n"
+        f"第 {index} 条「{name}」　{state}\n范围　{SCOPES[row.get('ruleType', 0)]}\n动作　{editor.EXITS[row['outboundTag']]}\n"
         + (condition_text or "缺少条件")
     )
 
@@ -155,7 +159,7 @@ def exceptions(rows, default):
     active = [r for r in rows if r["enabled"] and r.get("ruleType") != 2]
     counts = Counter(r["outboundTag"] for r in active if r["outboundTag"] != default)
     off = sum(not r["enabled"] for r in rows)
-    return f"共 {len(rows)} 条 · 停用 {off} · 仅 DNS {len(rows) - len(active) - off} · 路由例外 " + (
+    return f"共 {len(rows)} 条，停用 {off} 条，仅 DNS {len(rows) - len(active) - off} 条。路由例外　" + (
         "、".join(f"{editor.EXITS[k]} {v}" for k, v in counts.items()) or "无"
     )
 
@@ -187,9 +191,18 @@ class Side:
         dirty = not saved or self.book != saved or (self.mid and draft.mode_dirty(self.mid))
         self.source = "草稿尚未发布" if dirty else "与生成版一致"
         if saved:
-            self.source += f" · 规则集最近生成 v{saved['revision']}"
+            self.source += f"。规则集最近生成 v{saved['revision']}"
         if draft.warning:
             self.source = "有不同步草稿，当前按生成版查看"
+        self.alerts = []
+        if policy.generation_issue(self.p):
+            self.alerts.append("未通过生成检查")
+        if draft.warning:
+            self.alerts.append("草稿不同步，按生成版查看")
+        elif dirty and saved:
+            self.alerts.append("草稿未发布")
+        elif not saved:
+            self.alerts.append("规则集尚未生成")
         self.lines = []
         self.scope = []
         self.status = ""
@@ -200,22 +213,46 @@ class Side:
                 node = self.p["nodes"][node_id]
                 require(node["exit"] == tag and node["kind"] in editor.KINDS, "节点与出口或协议不一致。")
                 hop = "跳跃开启" if node["kind"] == "HY2-hop" else "无跳跃"
-                self.lines.append(f"{editor.EXITS[tag]}　{editor.label(self.p, self.mode, tag)} · {hop}")
+                self.lines.append(f"{editor.EXITS[tag]}　{editor.label(self.p, self.mode, tag)}，{hop}")
                 linked = [
                     names[m] for m, item in project["modes"].items() if node_id in item["selected"].values()
                 ]
                 self.scope.append(f"更换{editor.EXITS[tag]}的共享基础节点会影响　" + "、".join(linked))
             prior = draft.saved["modes"].get(self.mid) if draft.base else None
             if prior:
-                note = copy_status(scanned.get(self.mid, {}))
-                runtime = verification_ui.REASONS.get(codes.get(self.mid), "未核对")
-                self.status = f"生成版副本　{note} · 运行　{runtime}"
+                record = scanned.get(self.mid, {})
+                note = copy_status(record)
+                code = codes.get(self.mid)
+                runtime = verification_ui.REASONS.get(code, "未核对")
+                status = record.get("status")
+                if status != "bound":
+                    self.alerts.append(
+                        {
+                            "new": "未找到副本",
+                            "found": "副本未绑定",
+                            "unverified": "旧版副本未绑定" if record.get("old_match") else "副本归属待核对",
+                            "outdated": "副本待写入",
+                            "drift": "绑定异常",
+                        }.get(status, "副本未核对")
+                    )
+                duplicate = (code, status) in {
+                    ("missing", "new"),
+                    ("drift", "drift"),
+                    ("outdated", "outdated"),
+                }
+                if code not in ("ready", "other", "ordinary") and not duplicate:
+                    self.alerts.append("运行尚未核对" if runtime == "未核对" else runtime)
+                self.status = f"生成版副本　{note}\n上次运行核对　{runtime}"
                 if prior["rule_set"] != self.sid:
                     self.status += "（生成版仍引用其他规则集）"
+                    self.alerts.append("生成版仍引用其他规则集")
             else:
                 self.status = "此组合尚无生成版，未写入副本"
+                if saved:
+                    self.alerts.append("组合尚未生成")
         else:
             self.status = "未选择组合，线路未定，不推测绑定或运行状态。"
+            self.alerts.append("未选择组合，线路未定")
 
     def assess(self, target, port, net):
         import matcher
@@ -320,3 +357,171 @@ def explain(a, b, x, y):
         return rule + "，出口相同。未选择组合的一侧无法确定线路。"
     delta = line_delta(a.p, a.mode, b.p, b.mode, x.tag)
     return rule + "，出口相同，" + delta.note + "。"
+
+
+@dataclass
+class Presentation:
+    title: str
+    shared: str
+    rows: list[tuple[str, str, str, bool]]
+    notes: list[str]
+
+
+_ACTION = {"HOME": "家宽", "LC": "莱卡云", "direct": "本机直连", "block": "阻断"}
+
+
+def _protocol(side, tag):
+    if tag is None:
+        return "待核对", "待核对"
+    if tag not in policy.EXITS:
+        return "不适用", "不适用"
+    if not side.mode:
+        return "未选组合", "未选组合"
+    kind = side.p["nodes"][side.mode["selected"][tag]]["kind"]
+    return ("VLESS" if kind == "VLESS" else "HY2", "开启" if kind == "HY2-hop" else "关闭")
+
+
+def _configuration(side):
+    def group(lc, home):
+        return lc if lc == home else f"莱卡云　{lc}\n家宽　{home}"
+
+    return (
+        _ACTION[side.book["default"]],
+        f"{len(side.rows)} 条",
+        *(group(*values) for values in zip(*(_protocol(side, tag) for tag in policy.EXITS))),
+    )
+
+
+def _target(side, result):
+    if not result:
+        return "无法预览", "待核对", "待核对", "待核对"
+    first = result.path[0]
+    rule = first.title if first.number else "采用默认出口"
+    if not result.tag:
+        rule = f"第 {first.number} 条待核对"
+    return (_ACTION.get(result.tag, "暂时无法确定"), rule, *_protocol(side, result.tag))
+
+
+def _alerts(left, right):
+    """Keep the scope of each warning. Report a shared limitation only once."""
+    groups = (
+        ("两侧", [msg for msg in left if msg in right]),
+        ("左侧", [msg for msg in left if msg not in right]),
+        ("右侧", [msg for msg in right if msg not in left]),
+    )
+    return [label + "　" + "，".join(items) for label, items in groups if items]
+
+
+def _unknown(result):
+    if not result:
+        return "无法预览"
+    why = result.path[0].reason
+    # Values and full condition lists remain available in the expanded rationale.
+    for key, short in (
+        ("实际解析 IP", "缺少解析 IP"),
+        ("地理域名库", "缺少域名库"),
+        ("地理 IP 库", "缺少地理库"),
+        ("进程", "缺少进程信息"),
+        ("入站", "需核对入站"),
+        ("协议", "需核对协议"),
+        ("表达式", "需核对表达式"),
+    ):
+        if key in why:
+            return short + (" 和地理库" if key == "实际解析 IP" and "地理 IP 库" in why else "")
+    return "缺少运行信息"
+
+
+def _uncertain(x, y):
+    left = _unknown(x) if not x or not x.tag else ""
+    right = _unknown(y) if not y or not y.tag else ""
+    if left == right:
+        return "两侧" + left + "，去向暂时不确定"
+    if left and right:
+        return "两侧暂时不确定，左侧" + left + "，右侧" + right
+    return ("左侧" + left if left else "右侧" + right) + "，去向暂时不确定"
+
+
+def _route(tag):
+    if tag == "direct":
+        return "由本机直连"
+    return "阻断连接" if tag == "block" else "走" + _ACTION[tag]
+
+
+def _transport_change(rows):
+    protocol, hop = (row[3] for row in rows[-2:])
+    if protocol and hop:
+        return "协议和跳跃设置不同"
+    if protocol or hop:
+        return "协议不同" if protocol else "端口跳跃设置不同"
+    return ""
+
+
+def _config_title(a, b, diff, transport, notes):
+    if diff.first_change:
+        notes.insert(0, "重复条件的首条启用动作有变，请用同一目标复核")
+    rule = ""
+    if diff.fields:
+        rule = "规则多项设置不同" if len(diff.fields) > 3 else "、".join(diff.fields) + "不同"
+        if len(diff.fields) == 1 and not diff.first_change:
+            rule = "仅" + rule
+    if not a.mode or not b.mode:
+        return rule or "两套规则内容相同"
+    if transport:
+        return (rule.removeprefix("仅") + "，" if rule else "") + transport
+    by_exit = {}
+    for tag in policy.EXITS:
+        delta = line_delta(a.p, a.mode, b.p, b.mode, tag)
+        if delta.changed:
+            by_exit.setdefault(delta.note, []).append(_ACTION[tag])
+    if not by_exit:
+        return rule or "两侧规则和基础线路配置相同"
+    if not rule and len(by_exit) == 1:
+        return next(iter(by_exit))
+    for note, exits in by_exit.items():
+        notes.append("、".join(exits) + "　" + note)
+    return rule.removeprefix("仅") or "两侧基础节点需分别核对"
+
+
+def presentation(a, b, diff, x=None, y=None):
+    """Produce a single aligned table. Unknown is never evidence of a difference."""
+    target = x is not None or y is not None
+    shared = ""
+    if a.sid == b.sid:
+        shared = f"共用「{a.title}」" if len(a.title) <= 12 else "共用同一套规则"
+        if len(a.title) <= 12 and not a.title.endswith(("规则", "规则集")):
+            shared += "规则"
+    notes = _alerts(a.alerts, b.alerts)
+    if target:
+        labels = ("预计出口", "命中规则", "协议", "端口跳跃")
+        left, right = _target(a, x), _target(b, y)
+    else:
+        labels = ("默认出口", "规则数量", "协议", "端口跳跃")
+        left, right = _configuration(a), _configuration(b)
+    definite = not target or bool(x and y and x.tag and y.tag)
+    paired = bool(a.mode and b.mode)
+    rows = [
+        (label, l, r, definite and l != r and (i < 2 or paired))
+        for i, (label, l, r) in enumerate(zip(labels, left, right))
+    ]
+    if not definite:
+        return Presentation(_uncertain(x, y), shared, rows, notes)
+    transport = _transport_change(rows) if paired else ""
+    if not target:
+        return Presentation(_config_title(a, b, diff, transport, notes), shared, rows, notes)
+    if x.tag != y.tag:
+        title = "左侧预计" + _route(x.tag) + "，右侧预计" + _route(y.tag)
+    else:
+        title = "两边预计都" + _route(x.tag)
+        if x.tag in policy.EXITS and paired:
+            delta = line_delta(a.p, a.mode, b.p, b.mode, x.tag)
+            if transport:
+                title += "，" + transport
+            elif delta.changed:
+                notes.insert(0, delta.note)
+            elif not rows[1][3]:
+                title += "，所用基础线路相同"
+    if x.number and y.number and not rows[1][3]:
+        if condition(a.rows[x.number - 1]) != condition(b.rows[y.number - 1]):
+            rows[1] = (*rows[1][:3], True)
+            notes.insert(0, "命中规则同名，但匹配条件不同")
+    return Presentation(title, shared, rows, notes)

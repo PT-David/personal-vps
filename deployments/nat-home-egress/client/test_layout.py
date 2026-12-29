@@ -53,12 +53,14 @@ class Layout(unittest.TestCase):
 
     def scenario(self, scale):
         d = self.pair()
-        d.rename_set("很长的中文规则集名称" * 4)
+        title = "很长的中文规则集名称" * 4 + "·甲｜乙"
+        d.rename_set(title)
         p = deepcopy(d.p)
         mode = p["modes"][self.bv]
-        policy.put_mode(p, "很长的中文测试组合名称" * 5, mode["selected"], self.bv)
+        policy.put_mode(p, "很长的中文测试组合名称" * 5 + "｜原.名", mode["selected"], self.bv)
+        mode = p["modes"][self.bv]
         for tag, node in mode["selected"].items():
-            p["nodes"][node]["alias"] = "独立测试的长中文节点别名" * 5 + tag
+            p["nodes"][node]["alias"] = "独立测试的长中文节点别名" * 5 + "·｜" + tag
         d.change(p)
         before = fixtures.snapshot(self.root)
         # Reuse the disposable auto=False fixture after setting Tk scaling.
@@ -95,9 +97,28 @@ class Layout(unittest.TestCase):
                 "unbind_home",
                 "refresh",
             ],
-            [app.message.get(), app.progress.get(), app.pair.get(), app.instructions.get()],
+            [
+                app.current_node.get(),
+                app.checked_at.get(),
+                app.progress.get(),
+                *(name.get() for name in app.route_names.values()),
+                app.instructions.get(),
+            ],
         )
         self.assertTrue(app.modes.bbox(self.bv))
+        for tag, name in app.route_names.items():
+            self.assertIn(p["nodes"][mode["selected"][tag]]["alias"], name.get())
+        self.assertEqual(app.current_node.get(), app.active_summary)
+        self.assertEqual(app.checked_at.get(), app.last_check)
+        self.assertFalse(app.mode_field.winfo_viewable())
+        root.geometry("1120x752")
+        idle()
+        self.check_widgets(
+            app.home, ["check", "primary", "unbind_home"], [v.get() for v in app.route_names.values()]
+        )
+        self.assertTrue(app.modes.bbox(self.bv))
+        root.geometry("940x630")
+        idle()
         app.tabs.select(1)
         idle()
         self.check_widgets(app.lib, ["add", "rename", "delete", "refresh"])
@@ -123,6 +144,10 @@ class Layout(unittest.TestCase):
         idle()
         book = app.book
         tree = book.tree
+        self.assertEqual(book.sets.get(), title)
+        self.assertEqual(book.modes.get(), mode["name"])
+        self.assertEqual(book.set_ids[book.sets.get()], d.sid)
+        self.assertEqual(book.options[book.modes.get()], self.bv)
         tree.focus_force()
         idle()
         tree.selection_remove(*tree.selection())
@@ -134,6 +159,12 @@ class Layout(unittest.TestCase):
         self.check_widgets(
             app.rules_page,
             [
+                "sets",
+                "mode",
+                "compare",
+                "query",
+                "filter",
+                "clear",
                 "new_set",
                 "copy_set",
                 "rename_set",
@@ -147,8 +178,27 @@ class Layout(unittest.TestCase):
                 "default",
                 "match",
             ],
-            [book.detail.get(), book.msg.get(), book.selected.get()],
+            [book.version.get(), book.usage.get(), book.detail.get(), book.msg.get(), book.selected.get()],
         )
+        self.assertEqual(book.sets.winfo_rootx(), book.modes.winfo_rootx())
+        before_width = book.sets.winfo_width(), book.modes.winfo_width()
+        root.geometry("1120x752")
+        idle()
+        self.check_widgets(app.rules_page, ["sets", "mode", "match", "compare", "clear", "set_details"])
+        self.assertGreater(book.sets.winfo_width(), before_width[0])
+        self.assertGreater(book.modes.winfo_width(), before_width[1])
+        root.geometry("940x630")
+        idle()
+        book.set_details()
+        idle()
+        detail = root.grab_current()
+        self.assertIn(title, detail.contents.get("1.0", "end"))
+        self.assertIn(mode["name"], detail.contents.get("1.0", "end"))
+        self.assertTrue(detail.contents.tag_ranges("section"))
+        self.assertTrue(detail.contents.tag_ranges("field"))
+        detail.event_generate("<Escape>")
+        idle()
+        self.assertIsNone(root.grab_current())
         book.more_btn.invoke()
         idle()
         more = root.grab_current()
@@ -162,7 +212,10 @@ class Layout(unittest.TestCase):
         idle()
         win = root.grab_current()
         self.assertEqual(win.winfo_name(), "rule_details")
-        self.assertIn("很长的中文规则集名称" * 4, win.contents.get("1.0", "end"))
+        self.assertIn(title, win.contents.get("1.0", "end"))
+        self.assertIn(mode["name"], win.contents.get("1.0", "end"))
+        self.assertTrue(win.contents.tag_ranges("section"))
+        self.assertTrue(win.contents.tag_ranges("field"))
         win.event_generate("<Escape>")
         idle()
         self.assertIsNone(root.grab_current())

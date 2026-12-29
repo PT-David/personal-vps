@@ -108,7 +108,7 @@ class Panel(Dialog):
         self.minsize(605, 360)
         self.items = items
         self.actions.children["cancel"].pack_forget()
-        text(self.actions, "离线问答   ·   F1 另开完整图解   ·   Esc 返回", "Muted", "left")
+        text(self.actions, "按 F1 查看完整图解，按 Esc 返回原窗口", "Muted", "left")
         bar = line(self.body)
         text(bar, "搜索按钮或关键词", "Text", "left")
         self.query = tk.StringVar(self, initial)

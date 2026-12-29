@@ -1,224 +1,203 @@
-"""Issue 13. Side-by-side view of in-memory configuration, independent of publication."""
+"""One shared, vertically scrolling comparison. The inputs are in-memory snapshots."""
 
 import tkinter as tk
-from tkinter import ttk
-from tkinter.scrolledtext import ScrolledText
+from tkinter import font
 
 import comparison
 import editor
-import policy
 from common import reason
-from widgets import (
-    ACCENT,
-    BG,
-    INK,
-    MUTE,
-    SOFT,
-    WARN,
-    Dialog,
-    button,
-    combo,
-    entry,
-    hint,
-    line,
-    text,
-)
+from result_ui import ResultWindow, cell, grid, paragraph, label, HEADER, BLUE, BLUE_INK
+from widgets import clear, ACCENT, INK, MUTE, PAPER, WARN, button, combo, enable
 
 
-def column(frame, index):
-    area = ScrolledText(
-        frame,
-        name="comparison_" + str(index),
-        font="TkDefaultFont",
-        relief="flat",
-        wrap="word",
-        width=32,
-        height=8,
-        padx=12,
-        pady=8,
-        spacing2=3,
-        spacing3=4,
-        bg=BG,
-        fg=INK,
-        exportselection=False,
-    )
-    area.grid(row=1, column=index, sticky="nsew", padx=(0, 6) if index == 0 else (6, 0))
-    area.tag_configure("heading", foreground=ACCENT, font="TkHeadingFont", spacing1=4, spacing3=5)
-    area.tag_configure("hit", foreground=ACCENT, background=SOFT, font="TkHeadingFont", spacing3=7)
-    area.tag_configure("note", foreground=MUTE)
-    area.tag_configure("warning", foreground=WARN)
-    return area
-
-
-def populate(area, side, result, expanded, links, changes, error):
-    def write(content, style=""):
-        area.insert("end", content + "\n", style)
-
-    area.configure(state="normal")
-    area.delete("1.0", "end")
-    if error:
-        write(error, "warning")
-    if result and not expanded:
-        write(result.headline(side.p, side.mode), "hit" if result.tag else "warning")
-    if side:
-        issue = policy.generation_issue(side.p)
-        if issue:
-            write(issue, "warning")
-        write(side.title + "  ·  " + side.source, "heading")
-        if not expanded:
-            write(f"默认　{editor.EXITS[side.book['default']]}  ·  {side.book['domainStrategy']}")
-            write(comparison.exceptions(side.rows, side.book["default"]))
-            if side.mode:
-                write(side.name, "heading")
-                for link in side.lines:
-                    write(link)
-            write(side.status, "note")
-            write("改规则影响　" + ("、".join(side.refs) or "暂无引用组合"))
-        else:
-            if result:
-                write("同一目标的匹配依据", "heading")
-                write(result.describe(side.p, side.mode))
-            write("共享基础节点的影响", "heading")
-            for scope in side.scope or ["选择具体组合后，才能核对各基础节点的引用范围。"]:
-                write(scope)
-            write("完整规则顺序", "heading")
-            write("按唯一匹配条件对照。重复或无法可靠配对的条目，保留原序号，不推断来源。", "note")
-            if not side.rows:
-                write("本套暂无规则。", "warning")
-            for i, row in enumerate(side.rows, 1):
-                if i in links:
-                    caption = f"对应另一侧第 {links[i]} 条 · {changes[i]}"
-                else:
-                    caption = "没有唯一对应项"
-                write(caption, "heading")
-                write(comparison.row_text(i, row))
-    area.configure(state="disabled")
-    area.yview_moveto(0)
-
-
-class Compare(Dialog):
+class Compare(ResultWindow):
     def __init__(self, book):
-        self.app = book.app
-        self.choices = comparison.choices(self.app.draft.project)
-        super().__init__(self.app.root, "比较规则集与组合", "compare", 922, 618)
-        self.minsize(750, 490)
-        self.actions.children["cancel"].pack_forget()
-        self.expanded = False
-        self.results = ()
-        self.testing = False
-        self.details = button(self.actions, "展开详情", self.toggle, key="details")
-        hint(self.details, "按完整规则表查看两侧的顺序、启停、匹配依据和共享节点影响。")
-        text(
-            self.actions,
-            "仅离线估算业务路由。未做完整生成校验，未模拟仅 DNS、TUN 前置保护或核对真实加载和出口。",
-            "Muted",
-            "left",
-            wraplength=490,
-        )
-        bar = line(self.body)
-        text(bar, "域名或目标 IP", "Text", "left")
-        self.target = tk.StringVar(self)
-        self.port = tk.StringVar(self, "443")
-        self.network = tk.StringVar(self, "tcp")
-        self.field = entry(bar, self.target, 18, "target", True)
-        self.field.configure(exportselection=False)
-        text(bar, "端口", "Text", "left")
-        port = entry(bar, self.port, 6, "port")
-        combo(bar, self.network, ["tcp", "udp"], 5, "network")
-        self.run = button(bar, "比较同一目标", self.evaluate, key="compare_target")
-        button(bar, "清空", lambda: self.target.set(""), "Link", "clear_target")
-        for widget in (self.field, port):
-            widget.bind("<Return>", lambda e: self.evaluate())
-        self.summary = tk.StringVar(self)
-        self.reason = tk.StringVar(self)
-        text(self.body, self.summary, "Accent", wraplength=690)
-        self.description = text(self.body, self.reason, "Body", wraplength=690)
-        panel = ttk.Frame(self.body)
-        panel.pack(fill="both", expand=True)
-        panel.rowconfigure(1, weight=1)
-        panel.columnconfigure((0, 1), weight=1, uniform="compare")
-        first = (self.app.draft.sid, book.mid)
-        a = next((name for name, pair in self.choices.items() if pair == first), next(iter(self.choices)))
+        app = book.app
+        self.choices = comparison.choices(app.draft.project)
+        super().__init__(app, app.root, "比较规则与组合", "compare", "比较同一目标", self.evaluate)
+        self.accept = self.actions.children["cancel"]
+        self.accept.configure(text="返回", style="TButton")
+        button(self.run.master, "清空", lambda: self.target.set(""), "Link", "clear_target")
+        first = (app.draft.sid, book.mid)
+        a = next((k for k, v in self.choices.items() if v == first), next(iter(self.choices)))
         b = next(
-            (
-                name
-                for name, (sid, mid) in self.choices.items()
-                if sid != first[0] and bool(mid) == bool(first[1])
-            ),
-            next((name for name in self.choices if name != a), a),
+            (k for k, (sid, mid) in self.choices.items() if sid != first[0] and bool(mid) == bool(first[1])),
+            next((k for k in self.choices if k != a), a),
         )
         self.left, self.right = tk.StringVar(self, a), tk.StringVar(self, b)
-        for i, v in enumerate((self.left, self.right)):
-            header = ttk.Frame(panel)
-            header.grid(row=0, column=i, sticky="ew", pady=(4, 8), padx=(0, 6) if i == 0 else (6, 0))
-            text(header, "AB"[i], "Strong", "left")
-            select = combo(header, v, self.choices, 27, "compare_" + "ab"[i])
-            select.pack_configure(fill="x", expand=True, padx=0)
-        self.columns = [column(panel, i) for i in range(2)]
+        self.header = grid(self.inner, (3, 7, 7))
+        cell(self.header, 0, 0, "比较项", "Strong", MUTE, HEADER)
+        self.selectors = []
+        for i, var in enumerate((self.left, self.right)):
+            group = tk.Frame(self.header, bg=HEADER)
+            group.grid(row=0, column=i + 1, sticky="nsew", pady=(0, 1))
+            group.columnconfigure(0, weight=1)
+            field = combo(group, var, self.choices, 12, "compare_" + "ab"[i])
+            field.pack_forget()
+            field.grid(row=0, column=0, padx=8, pady=7, sticky="ew")
+            field.bind("<FocusIn>", lambda _: self.canvas.yview_moveto(0), add="+")
+            self.selectors.append(field)
+        self.table = grid(self.inner, (3, 7, 7))
+        self.notices = tk.Frame(self.inner, bg=PAPER)
+        self.notices.pack(fill="x", pady=(5, 0))
+        self.testing = False
         self.traces = [
-            (var, var.trace_add("write", callback))
-            for var, callback in (
-                (self.target, self.clear),
-                (self.port, self.clear),
-                (self.network, self.clear),
+            (v, v.trace_add("write", cb))
+            for v, cb in (
                 (self.left, self.refresh),
                 (self.right, self.refresh),
+                (self.target, self.clear_result),
+                (self.port, self.clear_result),
+                (self.net, self.clear_result),
             )
         ]
         self.refresh()
-        self.present("返回", self.destroy)
-        self.field.focus_set()
+        self.ready()
 
-    def clear(self, *_):
+    def clear_result(self, *_):
         if self.testing:
             self.testing = False
             self.refresh()
 
-    def toggle(self):
-        self.expanded = not self.expanded
-        self.details.configure(text="收起详情" if self.expanded else "展开详情")
-        self.refresh()
-
     def evaluate(self):
-        self.testing = True
+        self.testing = bool(self.target.get().strip())
         self.refresh()
 
     def refresh(self, *_):
         self.results = ()
-        self.description.configure(style="Body.TLabel")
+        self.view = None
+        clear(self.table)
+        clear(self.notices)
+        self.set_more("展开详情　完整规则、基础节点和更新状态")
+        enable(self.details, False)
+        # A read-only combobox cannot wrap. Preserve the complete original
+        # name in a separate, wrapping line whenever its text might be clipped.
+        for item in self.selectors:
+            self._long_value(item)
         try:
-            sides = [
+            self.sides = [
                 comparison.Side(self.app.draft, self.choices[v.get()], self.app.scanned, self.app.codes)
                 for v in (self.left, self.right)
             ]
-            diff = comparison.difference(sides[0].book, sides[1].book)
-            self.summary.set(comparison.summary(*sides, diff))
+            a, b = self.sides
+            self.diff = comparison.difference(a.book, b.book)
+            if self.testing:
+                self.results = tuple(
+                    s.assess(self.target.get(), self.port.get(), self.net.get()) for s in self.sides
+                )
+            v = self.view = comparison.presentation(a, b, self.diff, *self.results)
         except (KeyError, ValueError, IndexError, TypeError) as exc:
-            self.summary.set("暂时无法比较")
-            self.reason.set(reason(exc))
-            for column in self.columns:
-                populate(column, None, None, False, {}, {}, reason(exc))
+            self.results = ()
+            self.result("暂时无法比较", warn=True)
+            paragraph(self.notices, reason(exc), "Body", WARN)
             return
-        errors = ["", ""]
-        message = "可选填同一域名、IPv4 或 IPv6，点「比较同一目标」查看两侧预计的首条命中。"
-        results = [None, None]
-        if self.testing:
-            for i, side in enumerate(sides):
-                try:
-                    results[i] = side.assess(self.target.get(), self.port.get(), self.network.get())
-                except (ValueError, KeyError, TypeError, IndexError) as exc:
-                    errors[i] = reason(exc)
-            if any(errors):
-                message = "无法完整比较，请核对下方提示。"
-                self.description.configure(style="Warning.TLabel")
-            else:
-                message = comparison.explain(*sides, *results)
-                self.results = tuple(results)
-        self.reason.set(message)
-        for i, area in enumerate(self.columns):
-            links = {v: k for k, v in diff.links.items()} if i else diff.links
-            changes = {v: diff.changes[k] for k, v in diff.links.items()} if i else diff.changes
-            populate(area, sides[i], results[i], self.expanded, links, changes, errors[i])
+        self.result(v.title, v.shared, any(not r.tag for r in self.results))
+        enable(self.details, True)
+        identical = self.left.get() == self.right.get()
+        for i, (caption, left, right, different) in enumerate(v.rows):
+            bg = BLUE if different else PAPER
+            ink = BLUE_INK if different else INK
+            cell(
+                self.table,
+                i,
+                0,
+                caption + ("  不同" if different else ""),
+                "Strong" if different else "Text",
+                BLUE_INK if different else MUTE,
+                bg,
+            )
+            values = (left,) if identical else (left, right)
+            for j, value in enumerate(values):
+                if caption == "命中规则" and len(value) > 18:
+                    value = value.replace("条「", "条\n「", 1)
+                pending = self.results and not self.results[j].tag
+                item = cell(
+                    self.table,
+                    i,
+                    j + 1,
+                    value,
+                    "Strong" if different or i == 0 else "Text",
+                    WARN if pending else ink,
+                    bg,
+                    span=2 if identical else 1,
+                )
+                if identical:
+                    item.configure(anchor="center", justify="center")
+        notes = list(v.notes)
+        if not self.testing:
+            notes.append("输入同一目标，可查看哪条规则先命中。")
+        for msg in dict.fromkeys(notes):
+            attention = any(
+                k in msg for k in ("待写入", "未通过", "异常", "待重载", "不同步", "未发布", "无法")
+            )
+            paragraph(self.notices, msg, "Body", WARN if attention else MUTE)
+        self.canvas.yview_moveto(0)
+
+    def _long_value(self, item):
+        parent = item.master
+        if not hasattr(item, "full"):
+            item.full = label(parent, "", "Body", MUTE, HEADER)
+            item.bind("<Configure>", lambda _: self._measure(item), add="+")
+        self._measure(item)
+
+    def _measure(self, item):
+        wide = item.winfo_width()
+        # During a write trace Tcl has committed the variable but the widget
+        # may still return the previous selection until traces finish.
+        current = str(item.getvar(item["textvariable"]))
+        length = font.nametofont("TkDefaultFont", root=self).measure(current)
+        if wide > 1 and length > wide - 36:
+            item.full.configure(text=current.split("　", 1)[-1])
+            item.full.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        else:
+            item.full.configure(text="")
+            item.full.grid_remove()
+
+    def show_more(self):
+        a, b = self.sides
+        paragraph(self.more, comparison.summary(a, b, self.diff), "Strong", ACCENT, 10)
+        groups = []
+        if self.results:
+            groups.append(("判断过程", [r.describe(s.p, s.mode) for r, s in zip(self.results, self.sides)]))
+        groups.extend(
+            [
+                ("基础节点", ["\n".join(s.lines) or "未选择组合，线路未定" for s in self.sides]),
+                ("更新状态", [s.source + "\n" + s.status for s in self.sides]),
+                ("规则集引用", ["、".join(s.refs) or "暂无引用组合" for s in self.sides]),
+                ("共享节点", ["\n".join(s.scope) or "选择组合后查看" for s in self.sides]),
+                ("默认出口", [editor.EXITS[s.book["default"]] for s in self.sides]),
+                ("域名策略", [s.book["domainStrategy"] for s in self.sides]),
+                ("规则概况", [comparison.exceptions(s.rows, s.book["default"]) for s in self.sides]),
+            ]
+        )
+        table = grid(self.more, (2, 5, 5), 10)
+        for i, (key, values) in enumerate(groups):
+            self._pair(table, i, key, *values)
+        paragraph(self.more, "完整规则顺序", "Strong", ACCENT, 14)
+        paragraph(self.more, "按原序号列出。相同内容合并显示，重复条件不推断来源。", "Body", MUTE)
+        left = self.diff.links
+        right = {v: k for k, v in left.items()}
+        rules = grid(self.more, (2, 5, 5), 8)
+        for i in range(1, max(len(a.rows), len(b.rows)) + 1):
+            values = []
+            for s, links in zip(self.sides, (left, right)):
+                if i > len(s.rows):
+                    values.append("—")
+                    continue
+                line = comparison.row_text(i, s.rows[i - 1])
+                if i in links and links[i] != i:
+                    line += f"\n对应另一侧第 {links[i]} 条"
+                values.append(line)
+            self._pair(rules, i - 1, f"第 {i} 条", *values)
+
+    @staticmethod
+    def _pair(table, i, key, left, right):
+        cell(table, i, 0, key, "Strong", MUTE, HEADER)
+        if left == right:
+            cell(table, i, 1, left, span=2)
+        else:
+            cell(table, i, 1, left)
+            cell(table, i, 2, right)
 
     def destroy(self):
         for var, trace in self.traces:

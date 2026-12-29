@@ -153,11 +153,11 @@ def labels(project, previous=None):
     counts = Counter(name.casefold() for name in names.values())
     # Avoid collisions with both other short IDs and user-supplied literal names.
     for size in range(6, 33, 2):
-        values = {sid: name if counts[name.casefold()] == 1 else name + " · " + sid[:size]
+        values = {sid: name if counts[name.casefold()] == 1 else name + "（编号 " + sid[:size] + "）"
                   for sid, name in names.items()}
         if len({label.casefold() for label in values.values()}) == len(values):
             return values
-    return {sid: name + " · " + sid for sid, name in names.items()}
+    return {sid: name + "（编号 " + sid + "）" for sid, name in names.items()}
 
 
 def refs(project, sid):

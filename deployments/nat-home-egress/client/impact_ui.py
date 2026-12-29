@@ -1,8 +1,7 @@
-"""Read-only projections of edits, drafts and the last local generation."""
+"""Read-only comparison of proposed, current and generated business routes."""
 
-import tkinter as tk
-from tkinter.scrolledtext import ScrolledText
 from copy import deepcopy
+import tkinter as tk
 
 import books
 import comparison
@@ -10,237 +9,231 @@ import editor
 import matcher
 import policy
 from common import Refused
-from widgets import WARN, Dialog, button, combo, enable, entry, line, text, ACCENT, INK, SOFT
+from result_ui import ResultWindow, cell, detail, grid, paragraph, HEADER
+from widgets import clear, button, enable, ACCENT, INK, MUTE, PAPER, SOFT, WARN
+
+ACTIONS = {"LC": "莱卡云", "HOME": "家宽", "direct": "本机直连", "block": "阻断", None: "暂时无法确定"}
 
 
-def _change(old, new, focus, view, previous, mode, prior, proposal):
-    if not new.tag or (old and not old.tag):
-        answers = []
-        for prefix, item in (
-            ("调整前" if proposal else "最近生成版", old),
-            ("调整后" if proposal else "当前", new),
+def _decision(result):
+    if not result:
+        return "无法判断"
+    return ACTIONS[result.tag]
+
+
+def _basis(result):
+    first = result.path[0]
+    if result.tag is None:
+        return first.reason + "，无法排除" + first.title
+    if result.number is None:
+        return "没有规则命中，按默认出口处理"
+    return first.title + "先命中"
+
+
+def _heading(result, prefix):
+    if result.tag is None:
+        return prefix + "暂时无法确定去向"
+    if result.tag == "block":
+        return prefix + "预计阻断连接"
+    if result.tag == "direct":
+        return prefix + "预计由本机直连"
+    return prefix + "预计走" + _decision(result)
+
+
+def _focus(view, key, result):
+    if key not in view["rule_ids"]:
+        return ""
+    index = view["rule_ids"].index(key) + 1
+    row = view["rules"][index - 1]
+    if not row["enabled"]:
+        return f"第 {index} 条已停用，不参与业务路由。"
+    if row.get("ruleType") == 2:
+        return f"第 {index} 条仅用于 DNS，不参与业务路由。"
+    if not result.number or index <= result.number:
+        return ""
+    if result.tag == "block":
+        return f"第 {result.number} 条已阻断，第 {index} 条不会执行。"
+    if not result.tag:
+        return f"第 {result.number} 条可能先命中，第 {index} 条未必生效。"
+    return f"第 {result.number} 条先命中，第 {index} 条不会执行。"
+
+
+class Preview(ResultWindow):
+    def __init__(self, book, parent, before, after, focus_id):
+        self.book = book
+        self.editing = parent is not None
+        d = book.app.draft
+        self.sid, self.mid = d.sid, book.mid
+        self.prior = deepcopy(before) if after is not None else None
+        self.current = deepcopy(after if after is not None else before if before is not None else book.app.p)
+        self.name = d.labels()[self.sid]
+        self.mode = self.selected(self.current)
+        generated = d.saved["rule_sets"].get(self.sid) if d.base else None
+        dirty = generated != d.project["rule_sets"][self.sid] or bool(self.mid and d.mode_dirty(self.mid))
+        self.version = "草稿" if dirty else "已生成"
+        self.latest = f"最近生成 v{generated['revision']}" if generated else "尚未生成"
+        self.saved = deepcopy(books.view(d.saved, self.sid)) if generated and dirty else None
+        self.stamp = "尚未保存" if self.prior else "草稿未发布" if dirty else ""
+        self.issue = policy.generation_issue(self.current)
+        selection = book.tree.selection()
+        self.focus_id = focus_id or (selection[0] if not self.prior and len(selection) == 1 else None)
+        super().__init__(
+            book.app,
+            parent or book.app.root,
+            "试匹配前后" if self.prior else "离线试匹配",
+            "match",
+            "预览结果",
+            self.evaluate,
+        )
+        self.accept = self.run
+        self.actions.children["cancel"].configure(text="返回编辑" if self.editing else "返回")
+        self.locate = button(self.actions, "定位规则", self.find_rule, key="locate", right=True)
+        self.content = tk.Frame(self.inner, bg=PAPER)
+        self.content.pack(fill="x")
+        self.context = grid(self.inner, (1, 3, 1, 5), 12)
+        for i, v in enumerate(
+            ["规则集", self.name, "组合", self.mode["name"] if self.mode else "未选组合，线路未定"]
         ):
-            if item is None:
-                continue
-            if item.tag is None:
-                answers.append(prefix + "暂时无法确定，" + item.path[0].reason)
-            else:
-                answers.append(
-                    prefix + (f"第 {item.number} 条已确定命中" if item.number else "使用默认出口")
-                )
-        return "。".join(answers) + "。"
+            cell(
+                self.context,
+                0,
+                i,
+                v,
+                "Body" if i % 2 == 0 else "Text",
+                MUTE if i % 2 == 0 else INK,
+                HEADER,
+                pady=7,
+            )
+        if d.warning:
+            paragraph(self.inner, "另有不同步草稿，当前按生成版查看。", "Body", WARN)
+        self.traces = [(v, v.trace_add("write", self.reset)) for v in (self.target, self.net, self.port)]
+        self.reset()
+        self.ready()
 
-    if focus in view["rule_ids"] and new.number:
-        i = view["rule_ids"].index(focus)
-        row = view["rules"][i]
-        if not row["enabled"] or row.get("ruleType") == 2:
-            return f"关注的第 {i + 1} 条已停用或仅用于 DNS，不参与业务匹配。"
-        if i + 1 > new.number:
-            verb = "已先命中，后面的规则不再参与" if new.tag else "可能先命中，后面的规则未必生效"
-            return f"第 {new.number} 条{verb}。关注的是第 {i + 1} 条。"
-    if not old:
-        return "仅对当前配置作出预计。"
-    if old.tag != new.tag:
-        return "预计动作改变　" + editor.EXITS[old.tag] + " → " + editor.EXITS[new.tag] + "。"
-    same = old.row_id == new.row_id
-    reason = (
-        "同一条规则先命中"
-        if same and new.number
-        else "仍使用默认出口"
-        if same
-        else "最先命中的规则或默认路径改变，出口相同"
-    )
-    if new.tag in policy.EXITS and previous and mode:
-        delta = comparison.line_delta(prior, previous, view, mode, new.tag)
-        if delta.changed:
-            reason += "。" + delta.note
-    return reason + "。"
+    def selected(self, p):
+        item = p["modes"].get(self.mid)
+        return item if item and item.get("rule_set") == self.sid else None
+
+    def reset(self, *_):
+        self.rid = None
+        self.reports = []
+        clear(self.content)
+        self.locate.pack_forget()
+        enable(self.locate, False)
+        self.set_more("查看判断过程")
+        enable(self.details, False)
+        self.result("输入目标，预览规则去向", self.stamp, issue=self.issue)
+        paragraph(self.content, "每次输入一个域名或单个 IPv4、IPv6 地址。网段只用作规则条件。", "Body", MUTE)
+
+    def show_more(self):
+        if not self.saved:
+            paragraph(self.more, self.latest, "Body", MUTE)
+        for title, p, item, problem in self.reports:
+            if not item:
+                detail(self.more, title, problem)
+                continue
+            description = item.describe(p, self.selected(p))
+            detail(self.more, title, description)
+
+    def find_rule(self):
+        book = self.book
+        if not self.rid or self.rid not in self.app.p["rule_ids"]:
+            return
+        if not book.tree.exists(self.rid):
+            book.clear_filter()
+        book.tree.selection_set(self.rid)
+        book.tree.focus(self.rid)
+        book.tree.see(self.rid)
+        self.destroy()
+        book.tree.focus_set()
+
+    def evaluate(self):
+        self.reset()
+        clear(self.content)
+        args = self.target.get(), self.port.get(), self.net.get()
+        current = self.current
+        old = None
+        try:
+            result = matcher.analyze(current, *args)
+        except Refused as exc:
+            self.result("无法预览", self.stamp, True, self.issue)
+            paragraph(self.content, str(exc), "Body", WARN)
+            return
+        if self.prior:
+            old = self.another("调整前（" + self.version + "）", self.prior, args)
+        self.reports.append(("调整后（尚未保存）" if self.prior else self.version, current, result, ""))
+        saved = self.another(self.latest, self.saved, args) if self.saved else None
+        self.set_more("查看判断过程和上次生成结果" if self.saved else "查看判断过程")
+        enable(self.details, True)
+        self.result(_heading(result, "调整后" if self.prior else ""), self.stamp, not result.tag, self.issue)
+        if self.prior:
+            self.table = grid(self.content, (2, 3, 8))
+            for i, heading in enumerate(("时间", "预计去向", "判断依据")):
+                cell(self.table, 0, i, heading, "Strong", MUTE, HEADER)
+            for index, (caption, outcome, bg) in enumerate(
+                [("调整前", old, PAPER), ("调整后", result, SOFT)], 1
+            ):
+                ink = (ACCENT if index == 2 else INK) if outcome and outcome.tag else WARN
+                basis = _basis(outcome) if outcome else self.reports[0][3]
+                cell(self.table, index, 0, caption, "Strong", INK, bg, pady=12)
+                cell(self.table, index, 1, _decision(outcome), "Strong", ink, bg, pady=12)
+                cell(self.table, index, 2, basis, "Text", ink, bg, pady=12)
+        else:
+            paragraph(self.content, _basis(result), "Strong", INK if result.tag else WARN)
+        focus = _focus(current, self.focus_id, result)
+        if focus:
+            paragraph(self.content, focus, "Strong", WARN if result.tag in (None, "block") else INK, 12)
+        if result.tag in policy.EXITS and self.mode:
+            paragraph(
+                self.content, "预计线路　" + editor.label(current, self.mode, result.tag), "Body", MUTE, 10
+            )
+        elif result.tag == "direct":
+            paragraph(self.content, "不使用代理线路。", "Body", WARN, 10)
+        if not focus and old and result.tag and result.tag == old.tag and old.row_id == result.row_id:
+            paragraph(
+                self.content,
+                "调整前后由同一条规则决定。" if result.number else "两次都使用默认出口。",
+                "Body",
+                MUTE,
+            )
+        if self.saved and saved and result.tag in policy.EXITS and saved.tag == result.tag:
+            delta = comparison.line_delta(
+                self.saved, self.selected(self.saved), current, self.mode, result.tag
+            )
+            if delta.changed and self.mode:
+                paragraph(self.content, "与上次生成相比，" + delta.note + "。", "Body", WARN)
+        self.position(result)
+
+    def another(self, title, p, args):
+        try:
+            value = matcher.analyze(p, *args)
+            self.reports.append((title, p, value, ""))
+            return value
+        except Refused as exc:
+            self.reports.append((title, p, None, str(exc)))
+            return None
+
+    def position(self, result):
+        rid = result.row_id
+        original = self.prior or self.current
+        if not rid or rid not in original["rule_ids"]:
+            return
+        self.rid = rid
+        number = original["rule_ids"].index(rid) + 1
+        hidden = not self.book.tree.exists(rid)
+        if self.editing:
+            tip = "清除筛选后" if hidden else ""
+            paragraph(self.content, f"返回规则表，{tip}可查看原第 {number} 条。", "Body", MUTE)
+        else:
+            self.locate.configure(text=("清除筛选并" if hidden else "") + f"定位第 {number} 条")
+            enable(self.locate, True)
+            self.locate.pack(side="right", padx=(6, 0))
+
+    def destroy(self):
+        for var, trace in self.traces:
+            var.trace_remove("write", trace)
+        super().destroy()
 
 
 def show(book, parent=None, before=None, after=None, focus_id=None):
-    app = book.app
-    d = app.draft
-    sid = d.sid
-    mid = book.mid
-    baseline = deepcopy(before if before is not None else app.p)
-    proposed = deepcopy(after) if after is not None else None
-    current = proposed if proposed is not None else baseline
-    source = d.project["rule_sets"][sid]
-    generated = d.saved["rule_sets"].get(sid) if d.base else None
-    saved = deepcopy(books.view(d.saved, sid)) if generated else None
-
-    def selected(p):
-        item = p["modes"].get(mid)
-        return item if item and item.get("rule_set") == sid else None
-
-    mode = selected(current)
-    dirty = source != generated or bool(mid and d.mode_dirty(mid))
-    name = mode["name"] if mode else "未选组合"
-    version = "草稿" if dirty else f"已生成 v{generated['revision']}"
-    if not generated:
-        version += " · 尚未生成"
-    if d.warning:
-        version += " · 另有不同步的草稿"
-    selected_ids = book.tree.selection()
-    if focus_id is None and len(selected_ids) == 1 and proposed is None:
-        focus_id = selected_ids[0]
-
-    win = Dialog(parent or app.root, "离线试匹配", "match", 832, 534)
-    text(
-        win.body,
-        f"规则集「{d.labels()[sid]}」 · {version}　　组合「{name}」"
-        + ("　 ·  调整预览，未保存" if proposed is not None else ""),
-        "Strong",
-        wraplength=775,
-    )
-    text(win.body, "仅离线估算业务路由。未模拟仅 DNS、TUN 前置保护，未核对真实加载或公网出口。", "Muted")
-    issue = policy.generation_issue(current)
-    win.check = tk.StringVar(win, issue or "未做完整生成校验。")
-    text(win.body, win.check, "Warning" if issue else "Muted", wraplength=770)
-    band = line(win.body, space=(8, 12))
-    target = win.target = tk.StringVar(win)
-    port = win.port = tk.StringVar(win, value="443")
-    net = win.net = tk.StringVar(win, value="tcp")
-    text(band, "域名或 IP", "Text", "left")
-    field = entry(band, target, 25, "domain", True)
-    text(band, "端口", "Text", "left")
-    entry(band, port, 7, "port")
-    combo(band, net, ("tcp", "udp"), 7, "net")
-    headline = win.headline = tk.StringVar(win)
-    summary = win.summary = tk.StringVar(win)
-    bar = line(win.body, style="Bar", pad=9)
-    caption = text(bar, headline, "Bar", wraplength=748)
-    caption.configure(font="TkHeadingFont")
-    text(win.body, summary, "Body", wraplength=770)
-    details = win.body_text = ScrolledText(
-        win.body,
-        wrap="char",
-        padx=10,
-        pady=8,
-        font="TkDefaultFont",
-        height=5,
-        width=48,
-        relief="flat",
-        fg=INK,
-        highlightthickness=1,
-        highlightbackground="#d9e3e9",
-        spacing1=4,
-        spacing3=3,
-    )
-    details.pack(fill="both", expand=True, pady=(5, 0))
-    details.tag_configure("title", foreground=ACCENT, background=SOFT, spacing1=8, spacing3=5)
-    details.configure(state="disabled")
-
-    def locate():
-        if not win.rid or win.rid not in app.p["rule_ids"]:
-            return
-        if not book.tree.exists(win.rid):
-            book.clear_filter()
-        book.tree.selection_set(win.rid)
-        book.tree.focus(win.rid)
-        book.tree.see(win.rid)
-        book.tree.focus_set()
-        win.destroy()
-
-    win.locate = button(win.actions, "定位规则", locate, key="locate")
-    button(win.actions, "常见问题", lambda: app.open_faq("试匹配", parent=win), "Link", "match_faq")
-
-    def clear(*_):
-        win.rid = None
-        enable(win.locate, False)
-        win.locate.configure(text="定位规则")
-        details.configure(state="normal")
-        details.delete("1.0", "end")
-        details.configure(state="disabled")
-        caption.configure(foreground=ACCENT)
-        headline.set("")
-        summary.set("请输入一个域名或单个 IPv4 / IPv6 地址。网段只能作为规则条件。")
-
-    def display():
-        clear()
-        args = target.get(), port.get(), net.get()
-        try:
-            result = matcher.analyze(current, *args)
-            conclusion = result.headline(current, mode)
-        except Refused as e:
-            caption.configure(foreground=WARN)
-            headline.set(str(e))
-            summary.set("暂时无法给出预测。请核对输入和整套规则。")
-            return
-        if result.tag is None:
-            caption.configure(foreground=WARN)
-        headline.set(conclusion if len(conclusion) <= 146 else conclusion[:143] + "…")
-        details.configure(state="normal")
-        # Show every outcome before the full reasoning. A long earlier table must
-        # not push the previous or generated outcome hundreds of rows below it.
-        reports = []
-
-        def section(label, p, r, error=""):
-            if r:
-                report = r.describe(p, selected(p))
-                reports.append((label, report.partition("\n")[2]))
-                if work or len(conclusion) > 146:
-                    details.insert("end", label + "　", "title")
-                    details.insert("end", report.partition("\n")[0] + "\n")
-            else:
-                details.insert("end", label + "　" + error + "\n")
-
-        earlier = None
-        old_mode = None
-        work = [("调整前 · " + version, baseline)] if proposed is not None else []
-        if saved and dirty:
-            work.append(
-                (
-                    f"最近生成 v{generated['revision']} · "
-                    + (selected(saved)["name"] if selected(saved) else "未选组合，线路未定"),
-                    saved,
-                )
-            )
-        section("调整后 · 尚未保存" if proposed is not None else version, current, result)
-        for index, (title, p) in enumerate(work):
-            try:
-                r = matcher.analyze(p, *args)
-                section(title, p, r)
-            except Refused as err:
-                r = None
-                section(title, p, r, str(err))
-            if index == 0:
-                earlier, old_mode = r, selected(p)
-        for label, report in reports:
-            details.insert("end", label + " · 匹配依据\n", "title")
-            details.insert("end", report + "\n")
-        details.configure(state="disabled")
-        explanation = _change(
-            earlier,
-            result,
-            focus_id,
-            current,
-            old_mode,
-            mode,
-            work[0][1] if work else None,
-            proposed is not None,
-        )
-        rid = result.row_id
-        if rid and rid in baseline["rule_ids"]:
-            win.rid = rid
-            number = baseline["rule_ids"].index(rid) + 1
-            hidden = not book.tree.exists(rid)
-            if parent:
-                explanation += f" 返回原表后可{'清除筛选，' if hidden else ''}查看原第 {number} 条。"
-                win.locate.configure(text=f"原第 {number} 条")
-            else:
-                win.locate.configure(text=("清除筛选并" if hidden else "") + f"定位第 {number} 条")
-                enable(win.locate, True)
-        elif rid:
-            explanation += " 新行尚未保存。"
-        summary.set(explanation)
-        details.yview_moveto(0)
-
-    for var in (target, port, net):
-        var.trace_add("write", clear)
-    clear()
-    win.actions.children["cancel"].configure(text="返回")
-    win.present("预览结果", display)
-    field.bind("<Return>", lambda _: display())
-    field.focus_set()
-    return win
+    return Preview(book, parent, before, after, focus_id)
