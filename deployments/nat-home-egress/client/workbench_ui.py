@@ -353,6 +353,9 @@ class Review(Dialog):
         self.warnings = self._warnings()
         self.summary = self._summary()
         text(self.body, self.summary, "Accent", wraplength=790)
+        self.effect = self._line_effects()
+        if self.effect:
+            text(self.body, self.effect, "Body", wraplength=785)
         if self.warnings:
             text(self.body, _short(self.warnings[0], 40) + " 请查看详情。", "Warning")
         text(
@@ -402,6 +405,24 @@ class Review(Dialog):
         if self.referenced:
             message += f"节点库变更涉及 {len(self.referenced)} 个组合。"
         return message
+
+    def _line_effects(self):
+        """Show the first changed exit for an existing combination before confirmation."""
+        affected = {}
+        previous = self.app.draft.saved["modes"]
+        for mid, mode in editor.display_modes(self.project):
+            if mid not in previous:
+                continue
+            for tag, nid in mode["selected"].items():
+                if previous[mid]["selected"].get(tag) != nid or nid in self.plan["node_refs"]:
+                    affected.setdefault((mode["rule_set"], tag), mid)
+        if not affected:
+            return ""
+        (_, tag), mid = next(iter(affected.items()))
+        view = books.for_mode(self.project, mid)
+        prefix = _short(egress.labels(view)[tag], 14)
+        other = f" 等 {len(affected)} 处，详见「查看详情」" if len(affected) > 1 else ""
+        return f"{prefix}　·　{_short(egress.impact(view, tag), 49)}{other}"
 
     def _warnings(self):
         result = []

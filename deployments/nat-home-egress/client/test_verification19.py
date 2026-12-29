@@ -59,6 +59,21 @@ class Routing(unittest.TestCase):
                 self.assertEqual(ready, {"LC": 2} if safe else {})
                 self.assertEqual(conflict, {} if safe else {"LC": (10, "direct")})
 
+    def test_previous_business_rules_keep_working_but_new_helpers_cannot_count_as_business(self):
+        for domain in probes.EXTRA:
+            with self.subTest(domain=domain):
+                p = policy.project()
+                jp = egress.add(p, "日本")
+                p["rules"] = [site(domain, jp)]
+                self.assertTrue(policy.validate(p, {"socks"}))
+        p = editor.prepare(policy.project())
+        jp = egress.add(p, "日本")
+        editor.edit_rule(p, site("example.org", jp))
+        p = prepared(p)
+        p["rules"][-1]["enabled"] = False
+        with self.assertRaisesRegex(Refused, "业务|测试或取参"):
+            policy.validate(p, {"socks"})
+
     def test_stations_stable_and_optional(self):
         p = policy.project()
         p["rules"] = [site("a.example.org", "LC"), site("b.example.org", "HOME")]
@@ -269,8 +284,15 @@ class Observations(Fixture, unittest.TestCase):
         before = snapshot(self.root.parent)
         root, app, idle, win = self.open()
         self.assertEqual(win.state_info["conflicts"][self.jp], (1, "direct"))
+        self.assertIn("第 1 条", win.rules.get())
+        self.assertIn("本机直连", win.rules.get())
+        self.assertEqual(win.values["comparison"][self.jp].get(), verify.BLOCKED)
+        self.assertEqual(win.values["comparison"]["HOME"].get(), "未请求")
         win.start_btn.invoke()
         idle()
+        self.assertEqual(win.values["comparison"]["HOME"].get(), verify.NO_SAMPLE)
+        self.assertEqual(win.values["comparison"][self.jp].get(), verify.BLOCKED)
+        self.assertFalse(self.asked)
         win.accept.invoke()
         idle()
         self.assertEqual(set(self.asked), {"LC", self.us})
@@ -352,6 +374,39 @@ class Observations(Fixture, unittest.TestCase):
         self.assertEqual(probes.targets(books.for_mode(d.saved, self.bv)), policy.TARGETS)
         self.activate(self.ah)
         self.assertEqual(snapshot(self.root.parent), before)
+
+    def test_shared_custom_alias_cannot_hide_actual_workbench_selection(self):
+        d = self.build(dual=True)
+        self.simulate()
+        with closing(sqlite3.connect(sources.database(self.root))) as db:
+            db.execute("UPDATE ProfileItem SET Remarks=? WHERE ConfigType=2", ("同名配置",))
+            db.commit()
+        before = snapshot(self.root.parent)
+        root, app, idle, win = self.open(self.av)
+        self.assertEqual(win.state_info["code"], "other")
+        self.assertEqual(win.state_info["active"], "同名配置")
+        self.assertIn(d.saved["modes"][self.ah]["name"], win.activity.get())
+        self.assertIn(d.saved["modes"][self.av]["name"], win.activity.get())
+        self.assertIn(d.saved["modes"][self.ah]["name"], app.active_summary)
+        self.assertTrue(win.accept.instate(["disabled"]))
+        self.assertFalse(self.asked or self.sampled)
+        self.assertEqual(before, snapshot(self.root.parent))
+
+    def test_listener_change_while_sampling_cannot_supply_a_new_baseline(self):
+        self.build()
+        self.simulate()
+
+        def swap(*args):
+            ip = self.sample(*args)
+            address, pid, stamp = self.live
+            self.live = address, pid + 1, stamp
+            return ip
+
+        with patch.object(verify, "reference", side_effect=swap):
+            with self.assertRaisesRegex(verify.Gate, "取样|监听进程"):
+                verify.establish(self.folder, self.ah)
+        self.assertEqual(len(self.sampled), 1)
+        self.assertFalse(self.asked)
 
     def test_shared_expected_ip_is_not_a_pass_even_with_distinct_results(self):
         self.build()
@@ -493,7 +548,7 @@ class Observations(Fixture, unittest.TestCase):
         self.assertFalse(app.tests)
         self.assertNotIn("符合预期", packed(ui.redacted(app)))
 
-    def test_japan_only_changes_list_both_modes_with_rule_numbers_not_b(self):
+    def japan_preview(self):
         d = self.build()
         self.edit(d, self.b, "pending.example.org", "block")
         d.select(self.a)
@@ -511,7 +566,15 @@ class Observations(Fixture, unittest.TestCase):
         idle()
         win = root.grab_current()
         self.assertEqual(win.winfo_name(), "publish")
+        return win, idle, view, before
+
+    def test_japan_only_changes_list_both_modes_with_rule_numbers_not_b(self):
+        win, idle, view, before = self.japan_preview()
         self.assertEqual(set(win.plan["changed"]), {self.ah, self.av})
+        self.assertIn("日本", win.effect)
+        self.assertIn("第 7 条", win.effect)
+        self.assertIn("c.example.org", win.effect)
+        self.assertNotIn("a.example.org", win.effect)
         details = win.details()
         self.assertIn("东京 · 新线路", details)
         self.assertIn("日常", details)

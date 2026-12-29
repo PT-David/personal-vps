@@ -439,7 +439,14 @@ class Cases(unittest.TestCase):
             patch.dict(os.environ, {"SystemRoot": "test", "NO_PROXY": "*"}),
             patch.object(verify, "run_local", side_effect=Refused("模拟失败")) as call,
         ):
-            self.assertRaises(Refused, verify.query, LOCAL, self.port, "local.example")
+            for host, port, domain in (
+                (LOCAL, self.port, "local.example"),
+                ("192.0.2.1", self.port, policy.TARGETS["LC"]),
+                (LOCAL, 0, policy.TARGETS["LC"]),
+            ):
+                self.assertRaises(Refused, verify.query, host, port, domain)
+            call.assert_not_called()
+            self.assertRaises(Refused, verify.query, LOCAL, self.port, policy.TARGETS["LC"])
             call.assert_called_once()
             self.assertIn("--socks5-hostname", call.call_args.args[1])
             self.assertNotIn("NO_PROXY", call.call_args.kwargs["env"])

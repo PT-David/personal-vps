@@ -1058,7 +1058,7 @@ class App:
             msg += "请先独立核实入口、身份与证书。"
         if any("继承全局" in v for v in lines):
             msg += "继承值随 v2rayN 全局带宽设置变化。"
-        confirm(parent or self.root, "核对节点变化", msg, "确认更新", done, True)
+        source_ui.confirmation(parent or self.root, msg, done)
 
     def rename(self):
         nid = self.library.selection()[0]
@@ -1700,6 +1700,7 @@ class App:
         loc = self.p.get("location") or sources.location(saved["root"])
         root = Path(loc["data"])
         raw = sources.profiles(root, list(saved["ids"].values()))
+        nodes.check_adapter(loc, raw.values())
         draft = deepcopy(self.p)
         draft["location"] = loc
         lines = []
@@ -1739,7 +1740,9 @@ class App:
         self.last_check = datetime.fromisoformat(stamp).astimezone().strftime("%m-%d %H:%M:%S")
         kind = local.get("kind", "未知")
         self.active_label = kind + "「" + local["active"] + "」" if kind != "未知" else "无法确认"
-        self.active_mode = ""
+        self.active_mode = local.get("related", "")
+        if self.active_mode == local.get("active"):
+            self.active_mode = ""
         for mid, code in codes.items():
             if code in ("ready", "reload", "process", "source") and mid in self.draft.saved["modes"]:
                 name = self.draft.saved["modes"][mid]["name"]
@@ -1795,7 +1798,7 @@ class App:
             if outcome == "ready":
                 summary = f"正在使用，配置一致\n上次核对的组合　{title}"
             elif outcome == "other" or (outcome == "wrong_copy" and "已匹配" in self.loaded.values()):
-                summary = f"当前正在使用另一组合。{self.active_summary}。要使用「{title}」，请在 v2rayN 设为活动并重启服务。"
+                summary = f"v2rayN 选中另一组合。{self.active_summary}。要使用「{title}」，请在 v2rayN 设为活动并重启服务。"
             elif outcome == "source":
                 summary = "已加载生成版，所用源节点有变化\n请查看哪些节点变了，核实后再刷新。"
             elif outcome == "ordinary":

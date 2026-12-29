@@ -8,7 +8,7 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 | matcher | `analyze(p, target, port=443, net="tcp")` 读取单套 schema 3 视图。复用 `policy.indexed_rules` 的实际分支顺序。返回首个可能或确定的行号、稳定编号及条件路径。tag 为空表示尚不能确定。无行号且有 tag 表示使用默认出口。 |
 | comparison | `difference(a,b)` 对照两份规则集，`Side` 引用草稿和内存中的上次副本状态。只说明配置差异，不证明实际加载。 |
 | policy | `project()` 提供兼容的 schema 3 单套起点，调用者传入 location。规则导出含 schema、default、domainStrategy、rules 和可选 exits。见 [最小示例](example-rules.json)，不要用示例替换原白名单。导入先 `import_plan(data,legacy_names)` 预览保留行及旧辅助项，再 `import_rules(rows,mapping,logical)` 明确映射。logical 仅用于本工具导出。单独的协议锁定规则不支持。 |
-| nodes | `from_profile(row,app)` 或 `from_text(text,app,data_path)` 生成单个出站。用 `candidate(outbound,group,alias,source)` 构造候选，`changes(old,new)` 返回脱敏类别，获得本地确认后 `put(project,entry,nid,confirmed)` 返回节点 ID。刷新用原 IndexId，替换保留本地 ID，别名不参与路由。 |
+| nodes | `from_profile(row,app)` 或 `from_text(text,app,data_path,location=loc)` 生成单个出站。用 `candidate(outbound,group,alias,source)` 构造候选，`changes(old,new)` 返回脱敏类别，获得本地确认后 `put(project,entry,nid,confirmed)` 返回节点 ID。刷新用原 IndexId，替换保留本地 ID，别名不参与路由。 |
 | books | `upgrade(source,folder)` 投影旧项目。`check(project)` 核实引用和稳定标识。`for_mode(project,mid)` 按组合选择规则、策略、默认出口和来源。`refs(project,sid)` 返回引用它的组合 ID。 |
 | editor | `Draft(folder)` 持有完整工作副本、上次发布版、当前规则集和草稿校验标记。选择规则集只在内存中进行。详见下方更新顺序。 |
 | compose | `generate(project)` 返回组合 ID 到完整私有配置的映射。一次读取节点及全局基线，按组合引用的规则集分别编译路由、DNS、保护项和未命中时的首个出站。只生成明确建立的组合。 |
@@ -53,7 +53,7 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 
 1. `d = editor.Draft(folder)` 读取兼容的草稿。`d.select(sid)` 切换，`add_set(name,copy=True)` 独立复制，`rename_set(name)` 和 `drop_set()` 操作当前套。对 `d.p` 深拷贝后调用 `d.change(copy)`。`d.p` 是当前单套编辑视图，禁止当作整版写回。每套内存最多保留 15 步，重开可撤销各套最近的独立编辑。逆向变更记录含当前值摘要，共享节点与规则编辑分开保留。保存时核对当前版本和草稿摘要，拒绝陈旧窗口覆盖。
 2. `editor.imported(p,data,name,strategy,mapping,replace,legacy,ident)` 返回候选项目与被识别的旧辅助行。当前工具规则与只读原始来源分开保存，`origins` 记录原序号、原名、原出站、初始映射与导入时间。 `batch(p,selected,visible,action,target)` 只接受可见 ID 的子集。按实际顺序交换可见位置。 `warnings(p)` 和 `preview_domain(p,name,port,network)` 只提示风险，不调用网络，不代替实际内核验证。
-3. `nodes.read_text(text,app,data_path)` 在显示对话框之前完成一次解析，返回 form、alias、kind、note 和私有 outbound。仅保留本地用户确认的快照，不用分享中的索引绑定原节点。7.25.6 内部分享使用 Base64URL 的单条 ProfileItem。标准 HY2 无 Finalmask 时，只接受入口、身份、SNI、证书等字段唯一匹配的本机原节点。端口缺省按标准 HTTPS 端口处理。订阅、拼接、未知参数、歧义或不受支持的信任设置均不自动兼容。只接受一份 Xray 出站或唯一 proxy 出站。
+3. `nodes.read_text(text,app,data_path,location=loc)` 在显示对话框之前完成一次解析，返回 form、alias、kind、note 和私有 outbound。仅保留本地用户确认的快照，不用分享中的索引绑定原节点。7.25.6 内部分享使用 Base64URL 的单条 ProfileItem。标准 HY2 无 Finalmask 时，只接受入口、身份、SNI、证书等字段唯一匹配的本机原节点。端口缺省按标准 HTTPS 端口处理。订阅、拼接、未知参数、歧义或不受支持的信任设置均不自动兼容。只接受一份 Xray 出站或唯一 proxy 出站。
 4. 首次生成写入私有版本目录。 `scan(folder)` 按组合返回 new、found、bound、outdated、drift 及候选。available 排除已授权给其他组合的记录，ambiguous 标记多份命中或同内容的多组合。界面不预选这类候选。 `enroll_many(folder,{mid:index_id},True)` 在用户确认后记录一对一匹配，`unbind(folder,mids,True)` 只解除授权。原生节点、非 GUID、自定义出站、共享文件、重解析点、硬链接、带前置端口或非 Xray 的配置不允许更新。
 5. `d.pending()` 返回待确认规则集 ID 与共享变更标记。先 `plan = d.plan(selection={sid}, shared=False)`。从最近生成版出发，仅合入所选规则集及其组合。改绑归目标套，删除原套时须确保无剩余引用。首次生成要包含所需共享节点。仅补写旧副本可传空集合和 False。预览的 creates_version 表示本次需要新版本，changed 为本次生成文件差异，eligible 为确需写入的已授权项，backlog 为此前未写且本次内容未变的项，outstanding 包括本次也发生变化的原欠更新项。node_refs 按实际基础节点列引用范围。
    - 确认后调用 `d.publish(plan,mids,True)`，mids 只决定实际写入哪些副本。锁内复核预览、核心语法、来源、绑定及文件。备份通过后才写 `pending.json`，逐个替换同目录文件并同步指针与剩余草稿。其他套保留未确认内容和撤销点。文件系统无法同时原子替换多个文件，操作中不要重载。

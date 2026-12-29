@@ -416,6 +416,15 @@ class Shares(unittest.TestCase):
         self.assertEqual(item["alias"], "")
         self.assertEqual(item["kind"], "HY2-hop")
         self.assertNotIn("IndexId", item["outbound"])
+        stale = internal(dict(row, TransportExtraObj=dict(GrpcMode="multi", XhttpMode="auto")))
+        self.assertRaisesRegex(Refused, "版本", nodes.read_text, stale, self.app)
+        with patch("sources.check_version", side_effect=Refused("版本不匹配")):
+            self.assertRaisesRegex(
+                Refused, "版本不匹配", nodes.read_text, stale, self.app, location={"core": "fixture"}
+            )
+        with patch("sources.check_version") as check:
+            self.assertEqual(nodes.read_text(stale, self.app, location={"core": "fixture"}), item)
+            check.assert_called_once_with({"core": "fixture"})
         for bad in (
             dict(row, ConfigVersion=3),
             dict(row, Other=True),

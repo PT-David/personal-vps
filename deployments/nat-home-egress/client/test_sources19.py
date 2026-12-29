@@ -9,6 +9,7 @@ from unittest.mock import patch
 import editor
 import egress
 import nodes
+import policy
 import publish
 import sources
 import test_modes
@@ -43,6 +44,10 @@ class Adapter(unittest.TestCase):
                 nodes.from_profile,
                 dict(test_modes.profile(1), TransportExtra=packed(residual)),
                 self.app,
+            )
+        for malformed in (False, 0, "false", "0", "[]", "null"):
+            self.assertRaisesRegex(
+                Refused, "TransportExtra", nodes.from_profile, dict(row, TransportExtra=malformed), self.app
             )
         for value in (0, False, "unknown", "none"):
             with self.assertRaisesRegex(Refused, "TransportExtra"):
@@ -175,6 +180,40 @@ class Drift(unittest.TestCase):
         self.assertIn(unused, editor.Draft(self.folder).saved["rule_sets"])
         self.assertEqual(snapshot(self.root), before)
 
+    def test_pure_deletion_preserves_unwritten_copies_other_draft_and_undo(self):
+        d = self.d
+        unused = d.add_set("测试", copy=True)
+        d.publish(d.plan({unused}), [], True)
+        self.edit(d, self.a, "tracked.example.org", "HOME")
+        d.publish(d.plan({self.a}), [self.hy], True)
+        deferred = self.first - {self.hy}
+        self.assertEqual(set(d.plan()["outstanding"]), deferred)
+        d.select(unused)
+        d.drop_set()
+        self.edit(d, self.b, "pending.example.org", "block")
+        pending = deepcopy(d.project["rule_sets"][self.b])
+        self.source(1, Port=31113)
+        before = snapshot(self.root)
+        records = publish.managed(self.folder)
+        plan = d.plan({unused}, False)
+        self.assertTrue(plan["local_deletion"])
+        self.assertEqual(plan["eligible"], [])
+        self.assertEqual(set(plan["outstanding"]), deferred)
+        d.publish(plan, [], True)
+        reopened = editor.Draft(self.folder)
+        self.assertNotIn(unused, reopened.saved["rule_sets"])
+        self.assertEqual(reopened.project["rule_sets"][self.b], pending)
+        self.assertEqual(reopened.pending(), ({self.b}, False))
+        reopened.select(self.b)
+        reopened.undo()
+        self.assertFalse(reopened.dirty)
+        self.assertNotIn(unused, reopened.project["rule_sets"])
+        self.assertEqual(publish.managed(self.folder), records)
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual(
+            {k for k, v in publish.scan(self.folder).items() if v["status"] == "outdated"}, deferred
+        )
+
     def bandwidth(self):
         self.app["HysteriaItem"].update(UpMbps=100, DownMbps=100)
         atomic(self.root / "guiConfigs/guiNConfig.json", self.app)
@@ -219,10 +258,10 @@ class Drift(unittest.TestCase):
             idle()
             win = root.grab_current()
             self.assertEqual(len(win.table.get_children()), 1)
-            self.assertIn("日常固定 3", win.detail.get())
-            self.assertIn("继承全局", win.detail.get())
-            self.assertIn("拥塞控制", win.detail.get())
-            self.assertNotRegex(win.detail.get(), "入口|身份|端口|认证")
+            self.assertIn("日常固定 3", win.detail.cget("text"))
+            self.assertIn("继承全局", win.detail.cget("text"))
+            self.assertIn("拥塞控制", win.detail.cget("text"))
+            self.assertNotRegex(win.detail.cget("text"), "入口|身份|端口|认证")
             exported = packed(verification_ui.redacted(app))
             self.assertIn("拥塞控制", exported)
             self.assertNotIn("日常固定", exported)
@@ -262,8 +301,44 @@ class Drift(unittest.TestCase):
         data = packed(local["changes"])
         self.assertIn("认证或证书", data)
         self.assertIn("传输字段未适配", data)
+        self.assertIn("Network", data)
+        self.assertIn("TransportExtra", data)
+        self.assertNotIn("unsupported", data)
+        self.assertNotIn("Other", data)
         self.assertNotIn("credential", data)
         self.assertRaises(Refused, self.d.plan)
+        self.assertEqual(before, snapshot(self.root.parent))
+
+    def test_long_shared_source_keeps_table_visible_and_full_confirmation_scrollable(self):
+        project = deepcopy(self.d.p)
+        for i in range(22):
+            last = "同一出口的长名称测试组合" * 3 + str(i)
+            policy.put_mode(project, last, project["modes"][self.av]["selected"], rule_set=self.a)
+        self.d.change(project)
+        self.source(1, Port=33411)
+        before = snapshot(self.root.parent)
+        root, app, idle = self.open_gui()
+        app.source_link.invoke()
+        idle()
+        win = root.grab_current()
+        win.geometry("760x390")
+        idle()
+        self.assertGreater(win.table.winfo_height(), 70)
+        more = win.actions.children["source_details"]
+        self.assertTrue(more.winfo_viewable())
+        more.invoke()
+        idle()
+        detail = root.grab_current()
+        self.assertIn(last, detail.contents.get("1.0", "end"))
+        detail.destroy()
+        win.accept.invoke()
+        idle()
+        confirm = root.grab_current()
+        self.assertLess(confirm.contents.yview()[1], 1)
+        self.assertIn(last, confirm.contents.get("1.0", "end"))
+        confirm.destroy()
+        win.destroy()
+        idle()
         self.assertEqual(before, snapshot(self.root.parent))
 
     def test_local_deletion_transient_failure_and_interruption(self):
@@ -487,6 +562,18 @@ class Drift(unittest.TestCase):
         self.assertEqual(len(app.p["nodes"]), count)
         self.assertEqual(editor.Draft(self.folder).p["exits"][tag], "新出口")
         self.assertEqual(snapshot(self.root), original)
+        for invalid in ("{", "[]", '{"GrpcMode": false}', '{"Path":"hidden","Path":"other"}'):
+            self.source(7, TransportExtra=invalid)
+            app.node_picker()
+            picker = app.extra_picker
+            picker.tree.selection_set("7")
+            picker.assign_group(tag)
+            with self.assertRaisesRegex(Refused, "TransportExtra.*原草稿未改动") as err:
+                picker.done()
+            self.assertNotIn("hidden", str(err.exception))
+            picker.dialog.destroy()
+            idle()
+            self.assertEqual(len(app.p["nodes"]), count)
         self.source(7, TransportExtra=packed(dict(GrpcMode="multi", XhttpMode="auto")))
         original = snapshot(self.root)
         app.node_picker()

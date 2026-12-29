@@ -14,7 +14,9 @@ from copy import deepcopy
 from ipaddress import IPv4Address
 from unittest.mock import patch
 
+import matcher
 import policy
+import probes
 import test_modes
 import test_verification19
 import verify_windows as verify
@@ -191,6 +193,37 @@ class Receivers:
 
 @unittest.skipUnless(test_modes.CORE, "verified core required")
 class Loopback(test_verification19.Fixture, unittest.TestCase):
+    def test_two_proxies_plus_explicit_direct_has_exactly_two_probes(self):
+        # Third policy destination for the two-line setup. Even direct is a
+        # local non-forwarding test receiver, never the host's actual network.
+        d = self.build(dual=True)
+        self.edit(d, self.b, "third.example.org", "direct")
+        plan = d.plan({self.b})
+        self.assertEqual(plan["eligible"], [self.bv])
+        d.publish(plan, [self.bv], True)
+        self.activate(self.bv)
+        self.hook("listener", lambda *_: self.live)
+        targets = probes.targets(d.p)
+        self.assertEqual(targets, policy.TARGETS)
+        before = {mid: path.read_bytes() for mid, path in self.copies.items()}
+        with ExitStack() as stack:
+            lab = Receivers(stack, file_json(self.copies[self.bv]), targets)
+            self.assertEqual(set(lab.sinks), {"direct", "LC", "HOME"})
+            lab.address["direct"] = IPv4Address("192.0.2.150")
+            ref = verify.establish(self.folder, self.bv)
+            self.assertEqual(set(ref.values), {"LC", "HOME"})
+            self.assertEqual(verify.compare(self.folder, self.bv, ref), {k: verify.MATCH for k in targets})
+            self.assertEqual([tag for _, tag, _ in lab.records], ["LC", "HOME"] * 2)
+            for host, tag in (
+                ("third.example.org", "direct"),
+                ("example.org", "LC"),
+                ("default.test", "HOME"),
+            ):
+                self.assertEqual(matcher.analyze(d.p, host, 443, "tcp").tag, tag)
+                self.assertEqual(lab.exchange(lab.entry, tag, host, "combination"), lab.address[tag])
+            self.assertFalse(lab.ready(0.15))
+        self.assertEqual({mid: path.read_bytes() for mid, path in self.copies.items()}, before)
+
     def test_4_receivers_success_timeout_rejection_missing_shared_changed_and_default(self):
         self.build()
         self.hook("listener", lambda *_: self.live)

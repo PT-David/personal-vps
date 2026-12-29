@@ -187,20 +187,30 @@ def validate(p, inbounds):
     )
     rows = normalize(p["rules"])
     egress.check(p.get("exits", {}))
-    compiled = compile_rules(rows, {k: k for k in egress.labels(p, True)}, inbounds)
+    indexed = indexed_rules(rows, {k: k for k in egress.labels(p, True)}, inbounds)
+    # An optional new station can be an existing business destination. Only
+    # reserve the two legacy hosts and the new dedicated helpers we created.
+    legacy = {"full:" + domain for domain in TARGETS.values()}
+    optional = {"full:" + domain for domain in probes.EXTRA}
+    helpers = {
+        n
+        for n, rid in enumerate(p.get("rule_ids", ()), 1)
+        if p.get("origins", {}).get(rid, {}).get("kind") == "手动添加的出口检测"
+    }
     require(
         any(
             not r.get("domain")
             or any(
-                v not in {"full:" + s for s in probes.HOSTS}
+                v not in legacy
+                and not (n in helpers and v in optional)
                 and not re.fullmatch(r"full:p3-[a-z-]+\.invalid", v)
                 for v in r["domain"]
             )
-            for r in compiled
+            for n, r in indexed
         ),
         "当前只有测试或取参规则，缺少原安全与直连策略。请重新导入正常规则集",
     )
-    return compiled
+    return [r for _, r in indexed]
 
 
 def generation_issue(p):

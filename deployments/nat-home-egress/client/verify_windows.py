@@ -177,6 +177,8 @@ def inspect_all(folder, loc, *, local=None):
             local["changes"] = changes or []
         report["sourceChanges"] = [item["categories"] for item in changes or ()]
         records = check("绑定记录", lambda: publish.managed(folder))
+        if profile and records and local is not None:
+            local["related"] = _bound_name(p, records, profile[0], profile[2])
         for n, (mid, h) in enumerate(manifest["files"].items(), 1):
             affected = changes is None or any(mid in item["modes"] for item in changes)
             stage = f"组合 {n} 生成版与防护基线"
@@ -329,6 +331,16 @@ def _profile(root):
     return index, _label(item["Remarks"]), kind
 
 
+def _bound_name(project, records, index, kind):
+    """Local hint only. Resolve an alias through a unique binding, never by name."""
+    if kind != "自定义配置" or not index:
+        return ""
+    owners = [k for k, r in records.items() if r["id"] == index]
+    if len(owners) != 1:
+        return ""
+    return project["modes"].get(owners[0], {}).get("name", "")
+
+
 def _selection(folder, p, info, mid, index, kind):
     """Classify the actual IndexId and GUID copy separately from the live process."""
     records = publish.managed(folder)
@@ -398,6 +410,7 @@ def inspect_mode(folder, mid):
     target, code, detail = _selection(folder, p, info, mid, index, kind)
     cfg = file_json(root / "import" / (mid + ".json"))
     rules = _rule_state(books.for_mode(p, mid), cfg)
+    affected = False
     runtime = None
     try:
         sources.check_version(loc)
@@ -419,6 +432,8 @@ def inspect_mode(folder, mid):
     return dict(
         target=target,
         active=active,
+        related=_bound_name(p, publish.managed(folder), index, kind),
+        source_changed=affected,
         kind=kind,
         code=code,
         detail=detail,
@@ -463,6 +478,10 @@ def unchanged(folder, mid, version, runtime):
 
 
 def query(host, port, domain, auth=""):
+    require(
+        host in ("127.0.0.1", "::1") and type(port) is int and 0 < port < 65536 and domain in probes.HOSTS,
+        "仅能通过已核对的回环端口连接指定检测站",
+    )
     server = ("[" + host + "]" if ":" in host else host) + ":" + str(port)
     curl = str(Path(os.environ["SystemRoot"]) / "System32/curl.exe")
     data = ('proxy-user = "' + auth + '"\n').encode() if auth else b""
@@ -584,6 +603,33 @@ def repeated(values):
     return {k for k, v in values.items() if list(values.values()).count(v) > 1}
 
 
+def unavailable(tag, route, baseline):
+    """One source of truth for the skipped row and the preflight explanation."""
+    if not route["targets"].get(tag):
+        return NO_STATION
+    if baseline and tag not in baseline.values:
+        return NO_SAMPLE
+    if tag in route["protected"]:
+        return UNPROVEN
+    if tag not in route["rule_positions"]:
+        return BLOCKED
+    return None
+
+
+def _sample_listener(loc):
+    # Sampling uses its own core. An ordinary node or no main listener is fine.
+    # If a main listener is visible, also detect a restart with unchanged files.
+    port = sources.app_settings(Path(loc["data"]))["Inbound"][0]["LocalPort"]
+    try:
+        return listener(port, loc["core"], 1)
+    except (Refused, OSError):
+        return None
+    except AttributeError:
+        if os.name == "nt":
+            raise
+        return None  # No WinDLL on non-Windows test hosts.
+
+
 def establish(folder, mid, progress=None):
     """Only the user-initiated independent sampling path can start a one-line core."""
     publish.available(folder)
@@ -596,6 +642,13 @@ def establish(folder, mid, progress=None):
     targets = probes.targets(books.for_mode(p, mid))
     require(targets, "此组合没有需要独立取样的代理出口")
     initial = _source_stamp(loc)
+    watched = _sample_listener(loc)
+
+    def check():
+        _stable(folder, root, info, mid, initial)
+        if _sample_listener(loc) != watched:
+            raise Gate("reload", "独立取样期间主监听进程变化，对照作废。请重新核对加载。")
+
     values = {}
     created = time.monotonic()
     for tag, domain in targets.items():
@@ -605,7 +658,7 @@ def establish(folder, mid, progress=None):
             continue
         if progress:
             progress(tag, "正在独立取样")
-        _stable(folder, root, info, mid, initial)
+        check()
         try:
             if policy.TARGETS.get(tag) == domain:
                 values[tag] = reference(loc, config, tag)
@@ -616,7 +669,7 @@ def establish(folder, mid, progress=None):
             # an alternate exit or fall back to a machine-wide proxy.
             if progress:
                 progress(tag, "独立取样失败")
-        _stable(folder, root, info, mid, initial)
+        check()
         if progress and tag in values:
             progress(tag, "独立取样成功")
     require(values, "没有取得独立对照。请核实所选线路及回显站后重新取样。")
@@ -656,14 +709,9 @@ def compare(folder, mid, baseline, progress=None, *, on_ip=None, expected_runtim
             raise Gate("reload", "检测期间监听进程变化，结果作废，请重新核对")
 
     for tag, domain in targets.items():
-        if not domain:
-            result[tag] = NO_STATION
-        elif tag not in baseline.values:
-            result[tag] = NO_SAMPLE
-        elif tag in route["protected"]:
-            result[tag] = UNPROVEN
-        elif tag not in route["rule_positions"]:
-            result[tag] = BLOCKED
+        skipped = unavailable(tag, route, baseline)
+        if skipped:
+            result[tag] = skipped
         else:
             if progress:
                 progress(tag, "核对当前线路")

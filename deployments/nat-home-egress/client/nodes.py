@@ -143,17 +143,29 @@ def inspect(ob):
     return mask_kind(st.get("finalmask", {}), s["port"]), [h["auth"], tls]
 
 
+def _transport(row):
+    raw = row.get("TransportExtra")
+    if raw in (None, ""):
+        return {}
+    try:
+        extra = decode(raw)
+    except (TypeError, ValueError, RecursionError):
+        raise Refused("TransportExtra 格式无效，请核对原节点的传输设置") from None
+    require(isinstance(extra, dict), "TransportExtra 格式无效")
+    return extra
+
+
 def check_adapter(location, rows):
     """An inactive HY2 option is meaningful only in the pinned Xray adapter."""
     for row in rows:
         if row.get("ConfigType") != 7:
             continue
-        extra = decode(row.get("TransportExtra") or "{}")
-        if isinstance(extra, dict) and any(
-            k.lower() in ("grpcmode", "xhttpmode") and v not in (None, "") for k, v in extra.items()
-        ):
+        extra = _transport(row)
+        if any(k.lower() in ("grpcmode", "xhttpmode") and v not in (None, "") for k, v in extra.items()):
+            require(location, "请先定位 v2rayN，核对 HY2 传输字段适用的程序版本")
             sources.check_version(location)
-            break
+            return True
+    return False
 
 
 def from_profile(p, app):
@@ -170,8 +182,7 @@ def from_profile(p, app):
     require(
         p.get("Network") in (None, "", "raw", "tcp", "hysteria"), "Network 传输类型未适配，请在原节点核对"
     )
-    transport = decode(p.get("TransportExtra") or "{}")
-    require(isinstance(transport, dict), "TransportExtra 格式无效")
+    transport = _transport(p)
     # 7.25.6 V2rayOutboundService.FillBoundStreamSettings forces hysteria
     # before reading the transport switch. Only these string fields are inert.
     known = {
@@ -342,7 +353,7 @@ def pin_of(tls):
     return tls["pinnedPeerCertSha256"].replace(":", "").lower()
 
 
-def standard(url, app, data):
+def standard(url, app, data, *, location=None):
     """7.25.6 standard HY2 omits Finalmask even for hopping. Never infer a fixed profile."""
     require(
         url.scheme in ("hy2", "hysteria2", "vless"),
@@ -421,6 +432,7 @@ def standard(url, app, data):
         for row in profiles:
             if row.get("Password") != raw["Password"] or row.get("Sni") != raw["Sni"]:
                 continue
+            check_adapter(location, [row])
             full = from_profile(row, app)
             stream = full["streamSettings"]
             incoming = link["streamSettings"]
@@ -452,7 +464,7 @@ def standard(url, app, data):
     return link, "未匹配本地原节点。VLESS 标准链接不携带复用设置，按链接关闭复用。需保留原设置时请用内部分享"
 
 
-def read_text(text, app, data=None):
+def read_text(text, app, data=None, *, location=None):
     """Parse once before prompting. Only alias, protocol, source class and notes belong in the UI."""
     text = text.strip().lstrip("\ufeff").strip()
     require(text, "剪贴板为空。请在 v2rayN 选中一条普通节点，复制后再试")
@@ -482,11 +494,12 @@ def read_text(text, app, data=None):
             )
             if url.scheme == "v2rayn":
                 raw = inner_profile(url)
+                check_adapter(location, [raw])
                 ob = from_profile(raw, app)
                 form, note = "v2rayN 内部分享", "以链接中的节点字段为准，不沿用分享中的原始编号"
                 alias = raw.get("Remarks", "")
             else:
-                ob, note = standard(url, app, data)
+                ob, note = standard(url, app, data, location=location)
                 form = "标准分享"
                 alias = unquote(url.fragment, errors="strict")
         kind, _ = inspect(ob)
@@ -497,8 +510,8 @@ def read_text(text, app, data=None):
         raise Refused("分享内容不完整或编码无效。请复制单节点内部分享，或从 v2rayN 本地节点库选择") from None
 
 
-def from_text(text, app, data=None):
-    return read_text(text, app, data)["outbound"]
+def from_text(text, app, data=None, *, location=None):
+    return read_text(text, app, data, location=location)["outbound"]
 
 
 def candidate(ob, group, alias, source=None):
@@ -554,14 +567,10 @@ def changes(a, b, row=None):
         diff.append("拥塞控制")
     if before.get("mux") != after.get("mux"):
         diff.append("多路复用")
-    if (
-        not diff
-        or not any(key in diff for key in ("认证或证书 / REALITY", "协议或跳跃"))
-        and (
-            {k: v for k, v in qa.items() if k not in ("brutalUp", "brutalDown", "congestion")}
-            != {k: v for k, v in qb.items() if k not in ("brutalUp", "brutalDown", "congestion")}
-        )
-    ):
+    known = {"brutalUp", "brutalDown", "congestion"}
+    if not diff or {k: v for k, v in qa.items() if k not in known} != {
+        k: v for k, v in qb.items() if k not in known
+    }:
         diff.append("其他出站参数")
     return diff
 
@@ -588,7 +597,7 @@ def audit(p):
                 if "证书" in msg or "认证" in msg or "REALITY" in msg:
                     categories = ["认证或证书 / REALITY", "无法转换"]
                 elif "TransportExtra" in msg or "Network" in msg:
-                    categories = ["传输字段未适配"]
+                    categories = ["传输字段未适配", "Network" if "Network" in msg else "TransportExtra"]
                 else:
                     categories = ["节点参数无法转换"]
         if categories:

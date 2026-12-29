@@ -96,11 +96,21 @@ def capture(out, trial):
         case.simulate()
         old = snapshot(case.root.parent)
         root, app, idle, win = case.open()
+        assert win.values["comparison"][case.jp].get() == verify.BLOCKED
+        shot(win, out, "blocked")
         win.rule_btn.invoke()
         idle()
         shot(root.grab_current(), out, "priority")
         root.grab_current().destroy()
         assert snapshot(case.root.parent) == old
+
+    with fixture(test_verification19.Observations) as case:
+        preview, idle, _, before = case.japan_preview()
+        assert "c.example.org" in preview.effect and "社交" in preview.deferred
+        shot(preview, out, "japan-preview")
+        preview.destroy()
+        idle()
+        assert snapshot(case.root.parent) == before
 
     with (
         fixture(test_sources19.Drift) as case,
@@ -117,7 +127,7 @@ def capture(out, trial):
         app.source_link.invoke()
         idle()
         diff = root.grab_current()
-        assert "继承全局" in diff.detail.get() and len(diff.table.get_children()) == 1
+        assert "继承全局" in diff.detail.cget("text") and len(diff.table.get_children()) == 1
         shot(diff, out, "source")
         diff.accept.invoke()
         idle()

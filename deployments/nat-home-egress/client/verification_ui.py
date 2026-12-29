@@ -399,8 +399,10 @@ class Panel(Dialog):
         stamp = publish.now()
         observe_activity(self.app, info["code"], info["runtime"], stamp, bool(info["rule_positions"]))
         self.app.local_status(info, stamp, {info["mid"]: info["code"]})
+        name = self.app.draft.saved["modes"][info["mid"]]["name"]
+        suffix = f"（组合「{name}」）" if name != info["target"] else ""
         self.activity.set(
-            f"v2rayN 当前选中　{info['kind']}「{info['active']}」　核对目标「{info['target']}」"
+            f"v2rayN 当前选中　{self.app.active_summary}　核对目标「{info['target']}」{suffix}"
         )
         self.tun.set("TUN 已启用" if info["tun"] else "TUN 未开启，无需开启")
         self.loading.set(
@@ -413,16 +415,16 @@ class Panel(Dialog):
         count = len(self.targets)
         self.source_btn.pack_forget()
         self.rule_btn.pack_forget()
-        if info["code"] in ("source", "config"):
+        if info.get("source_changed"):
             self.source_btn.pack(side="right")
         if info["rules_ok"]:
             self.rules.set(f"{count} 个出口的检测规则就绪　·　仅请求下表 HTTPS 回显站")
             self.rule_btn.configure(text="规则已就绪")
         else:
             labels = []
-            checks = editor.probe_checks(
-                books.for_mode(self.app.draft.saved, info["mid"]), ready, self.targets
-            )
+            view = books.for_mode(self.app.draft.saved, info["mid"])
+            checks = editor.probe_checks(view, ready, self.targets)
+            destinations = egress.labels(view, True)
             for tag in self.targets:
                 if tag in ready:
                     continue
@@ -432,9 +434,15 @@ class Panel(Dialog):
                     msg = "无法排除前置保护规则"
                 else:
                     check = checks[tag]
-                    msg = (f"第 {check['number']} 条" if check["number"] else "") + check["reason"].split(
-                        "、"
-                    )[0]
+                    row = f"第 {check['number']} 条" if check["number"] else ""
+                    if conflict := info["conflicts"].get(tag):
+                        number, other = conflict
+                        earlier = f"第 {number} 条可能先走" + probe_ui.compact(destinations[other], 88)
+                        msg = (row + " 之前，" if row and number < check["number"] else "") + earlier
+                        if row and number == check["number"]:
+                            msg = row + " " + check["reason"].split("、")[0]
+                    else:
+                        msg = (row + " " + check["reason"].split("、")[0]).strip()
                 labels.append(probe_ui.compact(self.tags[tag], 104) + " " + msg)
             self.rules.set(
                 f"可比较 {len(ready)}/{count}　" + "。".join(labels[:2]) + ("…" if len(labels) > 2 else "")
@@ -513,7 +521,10 @@ class Panel(Dialog):
         for key, results in self.values.items():
             addresses = (ref.values if key == "sample" else state["measured"]) if ref else {}
             for tag, var in results.items():
-                var.set(state[key][tag])
+                status = state[key][tag]
+                if key == "comparison" and status == "未请求" and self.state_info:
+                    status = verify.unavailable(tag, self.state_info, ref) or status
+                var.set(status)
                 self.ips[key][tag].set(str(addresses.get(tag, "")))
         self.rows.styles()
 
@@ -539,7 +550,7 @@ class Panel(Dialog):
             parts = [self.tags[tag]]
             for key, label in (("sample", "对照"), ("comparison", "实测")):
                 ip = self.ips[key][tag].get()
-                status = state[key][tag]
+                status = self.values[key][tag].get()
                 parts.append(f"{label} {ip}（{status}）" if ip else status)
             lines.append("　".join(parts))
         lines.append(self.detail.get())
@@ -745,7 +756,7 @@ class Panel(Dialog):
                     first_issue = next((k for k in self.targets if value[k] != verify.MATCH), None)
                     if first_issue:
                         self.rows.reveal(first_issue)
-                elif state["outcome"] == "未完成":
+                elif state["outcome"] == "未完成" and state["code"] not in ("source", "config"):
                     state.update(summary="已重新核对本机状态。", detail="", outcome="未比较")
             except Exception as exc:
                 state["outcome"] = "未完成"

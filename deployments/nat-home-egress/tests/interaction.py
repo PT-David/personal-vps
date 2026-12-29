@@ -150,17 +150,18 @@ def main():
     def run(live, pid):
         native[1] = live["outbounds"][0]
         links = copy_links(tmp, pid)
+        loc = sources.location(root, root)
         assert len(links) == 3
         for index, pair in links.items():
             for value in pair:
                 official.verify_outbound(
-                    native[index], nodes.from_text(value, sources.app_settings(root), root)
+                    native[index], nodes.from_text(value, sources.app_settings(root), root, location=loc)
                 )
             print("confirmed real clipboard and matching native Xray fields", index, flush=True)
         parsed = urlsplit(links[3][0])
         assert parsed.port in (None, HTTPS_PORT)
         missing = parsed._replace(netloc=parsed.netloc.removesuffix(":" + str(HTTPS_PORT))).geturl()
-        official.verify_outbound(native[3], nodes.from_text(missing, sources.app_settings(root), root))
+        official.verify_outbound(native[3], nodes.from_text(missing, sources.app_settings(root), root, location=loc))
         print("confirmed fixed HY2 default port in URI without explicit port", flush=True)
         desktop.drive(root, files, links, tmp / "evidence", lambda src, label: import_file(pid, src, label))
 

@@ -242,14 +242,16 @@ class NodePicker:
         draft = deepcopy(self.app.p)
         raw = sources.profiles(self.app.data(), self.groups)
         settings = sources.app_settings(self.app.data())
-        nodes.check_adapter(draft["location"], raw.values())
+        checked = False
         for j, (source, tag) in enumerate(self.groups.items()):
             row = raw[source]
-            require(
-                all(row.get(k) == v for k, v in self.options[source].items()),
-                "选择期间节点库已改变，请重新打开添加页面",
-            )
             try:
+                require(
+                    all(row.get(k) == v for k, v in self.options[source].items()),
+                    "选择期间节点库已改变，请重新打开添加页面",
+                )
+                if not checked:
+                    checked = nodes.check_adapter(draft["location"], [row])
                 item = nodes.candidate(nodes.from_profile(row, settings), tag, self.names[source], source)
                 nodes.put(draft, item, confirmed=True)
             except Exception as exc:
@@ -271,7 +273,9 @@ class NodePicker:
             value = self.app.root.clipboard_get()
         except tk.TclError:
             raise Refused("剪贴板没有文本。请先在 v2rayN 复制一条原节点的分享链接") from None
-        info = nodes.read_text(value, sources.app_settings(self.app.data()), self.app.data())
+        info = nodes.read_text(
+            value, sources.app_settings(self.app.data()), self.app.data(), location=self.app.p["location"]
+        )
         win = Dialog(
             self.dialog or self.app.root, "确认替换节点" if self.old else "确认添加节点", "paste_preview"
         )
