@@ -54,7 +54,7 @@ out=$(mktemp -d)
 capture_trial() {
     xvfb-run -a -s '-screen 0 1280x840x24' python3 -I -B -X utf8 ../tests/screens16.py "$@"
 }
-r6=564e7832c036270b3c7d444997688df12462f522baad2ea87d0291ebd9fb9994
+r6=854939eda4aa41be4feecf8367e303621a3b299dcd4d7ebf2907b27e76f52818
 capture_trial trials/Workbench-r5.zip "$out/before"
 capture_trial trials/Workbench-r5.1.zip "$out/corrected" --sha256 ceb18bb93fcf3de7b758b4f65c5c2386204698263fbd792cd78457f41c19c092
 capture_trial trials/Workbench-r6.zip "$out/after" --sha256 "$r6"
@@ -68,12 +68,12 @@ python3 -B -X utf8 ../tests/faq_check.py
 ```
 
 - [截图脚本](screens16.py) 独立解压、检查 CRC 和导入来源，创建私有合成库及四个绑定。禁止 Python 解析域名和建立连接。只截目标窗口并剥离元数据。切换、预览、展开、帮助返回、取消和关闭后比较草稿、已生成版本、绑定、副本、活动项和运行文件。额外核对内存中的工程、已保存内容、撤销栈、当前规则及筛选。脚本中的示例规则仅传给本地分析，核心只在准备阶段做语法检查。
-- [结果窗回归](../client/test_result_ui.py) 覆盖下拉框跨两轮检查、Enter、翻页、Esc、帮助返回恢复滚动位置和选择、长短名称交替及清除旧结果。主界面另测 940×630 与 1120×752。配置比较和单目标比较分别覆盖未选组合、不可生成、未发布、旧副本、待重载和切换时失效。
+- [结果窗回归](../client/test_result_ui.py) 覆盖下拉框跨两轮检查、Enter、翻页、Esc、帮助返回恢复滚动位置和选择、长短名称交替及清除旧结果。主界面另测 940×630 与 1120×752。配置比较和单目标比较分别覆盖未选组合、不可生成、未发布、旧副本、待重载和切换时失效。另测空表在左、在右、两边均为空以及非法端口，确认只保留本次能判断的一侧，详情保留两边的规则集名称。条件重复且动作与顺序同时变化时，两项都要标出。
 - [核心回归](stage2.py) 单独使用真实 Xray 及回环接收端，11 组 36 个请求。Windows 作业从中文临时目录启动核对过的 74 成员 ZIP，保留官方 v2rayN 7.25.6 的 WPF、导入、绑定、独立写入、恢复、清理、活动项和路由回归。原生 Windows 旧版隔离升级扩展至 3、4、5、5.1。FAQ 浏览器检查可在安装 Playwright 和 Chromium 后加 `--browser`。
 - 仅作业务路由预览。未验证用户的公网出口、DNS、TUN、实际传输或防漏。未接入 PPM，未改 VPS 或个人客户端，未进入第三阶段。
 
 ## 升级与回退
 
 1. 关闭工作台，保留旧程序。在数据目录外私密备份整个 `%LOCALAPPDATA%\VPS-P3D2` 和同一时点的 v2rayN 自定义副本。勿上传备份或并开新旧版。
-2. 在 PowerShell 执行 `Get-FileHash .\Workbench-r6.zip -Algorithm SHA256`，核对 `564e7832c036270b3c7d444997688df12462f522baad2ea87d0291ebd9fb9994`。完整解压到新目录，用带 Tcl/Tk 的 Python 3.10+ 双击 `start.cmd`。确认标题为“修订 6 试用”。原项目无需重绑，离线核对无需保存、发布或重载。
+2. 在 PowerShell 执行 `Get-FileHash .\Workbench-r6.zip -Algorithm SHA256`，核对 `854939eda4aa41be4feecf8367e303621a3b299dcd4d7ebf2907b27e76f52818`。完整解压到新目录，用带 Tcl/Tk 的 Python 3.10+ 双击 `start.cmd`。确认标题为“修订 6 试用”。原项目无需重绑，离线核对无需保存、发布或重载。
 3. 退回前先关闭新版并另存现状。用升级前的原程序、完整项目备份和对应副本在隔离环境恢复核对。若已写入外部副本，逐一核实同一时点的文件。切换程序不会撤销写入。来源无法对应时暂停恢复，避免覆盖或混用。[更多说明](../client/README.md)

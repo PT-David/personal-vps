@@ -65,6 +65,16 @@ class Rows(unittest.TestCase):
         with self.assertRaises(Refused):
             comparison.difference(book([r]), book([dict(r, enabled="no")]))
 
+    def test_repeated_condition_does_not_obscure_simultaneous_order_and_action_changes(self):
+        home = site("example.org", "HOME")
+        lc = dict(home, outboundTag="LC")
+        block = dict(enabled=True, port="443", outboundTag="block")
+        diff = comparison.difference(book([home, lc, block]), book([block, home, home]))
+        self.assertIn("顺序", diff.fields)
+        self.assertIn("动作", diff.fields)
+        self.assertEqual(diff.links, {3: 1})
+        self.assertNotIn("仅", diff.summary)
+
     def test_repeated_conditions_need_target_check_even_if_counts_differ(self):
         first, second = site("example.org"), site("example.org", "LC")
         for left, right in (
@@ -417,6 +427,9 @@ class Fixture(unittest.TestCase):
             idle()
             info = self.rendered(dlg.more)
             self.assertIn("动作", info)
+            self.assertIn("所用规则集", info)
+            for index, side in enumerate(dlg.sides, 1):
+                self.assertIn(side.title, self.expanded_side(dlg, index))
             self.assertIn("线路相同", info)
             self.assertIn("待重载", self.expanded_side(dlg, 1))
             self.assertIn("尚未发布", self.expanded_side(dlg, 2))
@@ -542,11 +555,25 @@ class Fixture(unittest.TestCase):
         panel.left.set(labels[(empty, None)])
         self.assertFalse(panel.results)
         self.assertIn("无法", panel.title_text.get())
-        self.assertIn("为空", self.rendered(panel.notices))
+        self.assertRegex(panel.title_text.get(), "左侧.*无法")
+        self.assertRegex(self.rendered(panel.notices), "左侧.*为空")
+        self.assertIn("无法预览", self.column(panel.table, 1))
+        self.assertIn("家宽", self.column(panel.table, 2))
+        self.assertFalse(any(row[-1] for row in panel.view.rows))
         self.assertNotIn("2001:db8", self.rendered(panel.inner))
         self.assertFalse(panel.expanded)
         self.assertFalse(panel.more.winfo_children())
+        panel.right.set(labels[(empty, None)])
         self.assertFalse(panel.table.grid_slaves())
+        self.assertIn("为空", self.rendered(panel.notices))
+        panel.left.set(labels[(self.b, None)])
+        self.assertFalse(panel.results)
+        self.assertRegex(panel.title_text.get(), "右侧.*无法")
+        self.assertRegex(self.rendered(panel.notices), "右侧.*为空")
+        self.assertIn("家宽", self.column(panel.table, 1))
+        self.assertIn("无法预览", self.column(panel.table, 2))
+        panel.details.invoke()
+        self.assertIn("为空", self.expanded_side(panel, 2))
         panel.port.set("65536")
         panel.run.invoke()
         self.assertIn("端口", self.rendered(panel.notices))

@@ -5,7 +5,7 @@ from tkinter import font
 
 import comparison
 import editor
-from common import reason
+from common import Refused, reason
 from result_ui import ResultWindow, cell, grid, paragraph, label, HEADER, BLUE, BLUE_INK
 from widgets import clear, ACCENT, INK, MUTE, PAPER, WARN, button, combo, enable
 
@@ -63,8 +63,30 @@ class Compare(ResultWindow):
         self.testing = bool(self.target.get().strip())
         self.refresh()
 
+    def assess(self):
+        # A problem with one book must never erase or borrow the other result.
+        outcomes, issues = [], []
+        for side in self.sides:
+            try:
+                result = side.assess(self.target.get(), self.port.get(), self.net.get())
+            except (KeyError, ValueError, IndexError, TypeError) as exc:
+                outcomes.append(None)
+                issues.append(reason(exc))
+            else:
+                outcomes.append(result)
+                issues.append("")
+        if all(issues):
+            if issues[0] == issues[1]:
+                raise Refused(issues[0])
+            raise Refused(f"左侧　{issues[0]}\n右侧　{issues[1]}")
+        self.issues = issues
+        self.outcomes = tuple(outcomes)
+        if not any(issues):
+            self.results = self.outcomes
+
     def refresh(self, *_):
-        self.results = ()
+        self.results = self.outcomes = ()
+        self.issues = ["", ""]
         self.view = None
         clear(self.table)
         clear(self.notices)
@@ -82,16 +104,14 @@ class Compare(ResultWindow):
             a, b = self.sides
             self.diff = comparison.difference(a.book, b.book)
             if self.testing:
-                self.results = tuple(
-                    s.assess(self.target.get(), self.port.get(), self.net.get()) for s in self.sides
-                )
-            v = self.view = comparison.presentation(a, b, self.diff, *self.results)
+                self.assess()
+            v = self.view = comparison.presentation(a, b, self.diff, *self.outcomes)
         except (KeyError, ValueError, IndexError, TypeError) as exc:
             self.results = ()
             self.result("暂时无法比较", warn=True)
             paragraph(self.notices, reason(exc), "Body", WARN)
             return
-        self.result(v.title, v.shared, any(not r.tag for r in self.results))
+        self.result(v.title, v.shared, any(not r or not r.tag for r in self.outcomes))
         enable(self.details, True)
         identical = self.left.get() == self.right.get()
         for i, (caption, left, right, different) in enumerate(v.rows):
@@ -110,7 +130,7 @@ class Compare(ResultWindow):
             for j, value in enumerate(values):
                 if caption == "命中规则" and len(value) > 18:
                     value = value.replace("条「", "条\n「", 1)
-                pending = self.results and not self.results[j].tag
+                pending = self.outcomes and (not self.outcomes[j] or not self.outcomes[j].tag)
                 item = cell(
                     self.table,
                     i,
@@ -123,6 +143,9 @@ class Compare(ResultWindow):
                 )
                 if identical:
                     item.configure(anchor="center", justify="center")
+        for side, problem in zip(("左侧", "右侧"), self.issues):
+            if problem:
+                paragraph(self.notices, side + "　" + problem, "Body", WARN)
         notes = list(v.notes)
         if not self.testing:
             notes.append("输入同一目标，可查看哪条规则先命中。")
@@ -156,9 +179,13 @@ class Compare(ResultWindow):
     def show_more(self):
         a, b = self.sides
         paragraph(self.more, comparison.summary(a, b, self.diff), "Strong", ACCENT, 10)
-        groups = []
-        if self.results:
-            groups.append(("判断过程", [r.describe(s.p, s.mode) for r, s in zip(self.results, self.sides)]))
+        groups = [("所用规则集", [s.title for s in self.sides])]
+        if self.outcomes:
+            reasons = [
+                problem or r.describe(s.p, s.mode)
+                for problem, r, s in zip(self.issues, self.outcomes, self.sides)
+            ]
+            groups.append(("判断过程", reasons))
         groups.extend(
             [
                 ("基础节点", ["\n".join(s.lines) or "未选择组合，线路未定" for s in self.sides]),

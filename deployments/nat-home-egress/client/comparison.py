@@ -94,7 +94,12 @@ def difference(a, b):
         flags.append("默认出口")
     if a["domainStrategy"] != b["domainStrategy"]:
         flags.append("域名策略")
-    if (x != y and Counter(x) == Counter(y)) or list(links.values()) != sorted(links.values()):
+    # Compare relative order even if an action also changed. Conditions with
+    # different multiplicities cannot be aligned without guessing a source.
+    def order(seq):
+        return [key for key, *_ in seq if first[key] == second[key]]
+
+    if (x != y and Counter(x) == Counter(y)) or order(x) != order(y):
         flags.append("顺序")
 
     # Repeated conditions have no reliable correspondence. Compare distributions within
