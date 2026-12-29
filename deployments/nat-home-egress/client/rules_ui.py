@@ -7,13 +7,14 @@ from tkinter import ttk
 
 import compare_ui
 import editor
+import egress
 import impact_ui
 import matcher
 import policy
 import workbench_ui
 from toolbar import divider, tool, panel as style_table
 from common import Refused, decode, require
-from setup_ui import EXITS, LABELS, Importer, rule_targets
+from setup_ui import Importer, rule_targets
 from widgets import (
     ACCENT,
     INK,
@@ -54,8 +55,30 @@ def _short(value, width):
     return value if len(value) <= width else value[: width - 1] + "…"
 
 
+class _RuleDialog(Dialog):
+    """Restore the originating field while this modal still owns focus."""
+
+    def __init__(self, parent, *args):
+        self.previous = self._focused(parent)
+        super().__init__(parent, *args)
+
+    @staticmethod
+    def _focused(owner):
+        try:
+            field = owner.focus_get()
+            if field and field.winfo_toplevel() is owner:
+                return field
+        except (KeyError, tk.TclError):
+            pass
+
+    def destroy(self):
+        if self.previous and self.previous.winfo_exists() and self._focused(self):
+            self.previous.focus_set()
+        super().destroy()
+
+
 def _details(parent, title, key, lines):
-    win = Dialog(parent, title, key, 690, 490)
+    win = _RuleDialog(parent, title, key, 690, 490)
     panel = ttk.Frame(win.body)
     panel.pack(fill="both", expand=True)
     win.contents = tk.Text(
@@ -147,7 +170,7 @@ class RuleBook:
         divider(bar)
         text(bar, "搜索", "Muted", "left")
         entry(bar, self.query, 8, "query", True)
-        combo(bar, self.group, ("全部出口", *EXITS.values(), "需留意"), 11, "filter")
+        self.filter_box = combo(bar, self.group, (), 11, "filter")
         tool(bar, "清除筛选", self.clear_filter, "Action", key="clear")
         actions = line(panel, space=(5, 0))
         self.add_btn = tool(actions, "新增规则", self.edit, "Action", key="add", glyph="add")
@@ -166,9 +189,7 @@ class RuleBook:
         self.batch_buttons = []
         for title, action in (("启用", "enable"), ("停用", "disable")):
             self.batch_buttons.append(tool(controls, title, lambda a=action: self.batch(a), key=action))
-        self.exit_box = combo(
-            controls, self.destination, EXITS.values(), 12, "dest", lambda: self.batch("exit")
-        )
+        self.exit_box = combo(controls, self.destination, (), 12, "dest", lambda: self.batch("exit"))
         divider(controls)
         for title, action in (
             ("置顶", "top"),
@@ -266,15 +287,23 @@ class RuleBook:
         self.modes.configure(values=list(self.options))
         self.mode.set(p["modes"][self.mid]["name"] if self.mid else "尚未创建组合")
         enable(self.modes, self.mid)
+        # Preserve the selected ID across a rename; never follow a reused label.
+        previous = getattr(self, "tags", {}).get(self.group.get())
+        self.exits = egress.labels(p, True)
+        self.tags = {name: tag for tag, name in self.exits.items()}
+        self.filter_box.configure(values=("全部出口", *self.tags, "需留意"))
+        self.exit_box.configure(values=list(self.tags))
         self.issues = editor.warnings(p)
         self.position = {k: i for i, k in enumerate(p["rule_ids"])}
+        if previous and self.group.get() != self.exits.get(previous):
+            self.group.set(self.exits.get(previous, "全部出口"))
         published = d.saved["rule_sets"].get(d.sid) if d.base else None
         revision = f"已生成第 {published['revision']} 版" if published else "未生成"
         if d.sid in d.pending()[0]:
             revision += "，有草稿"
         self.version.set(revision)
         self.usage.set(f"{len(self.options)} 个智能节点使用")
-        self.msg.set(f"未匹配时走{EXITS[p['default']]}")
+        self.msg.set(_short(f"未匹配时走{self.exits[p['default']]}", 30))
         self.generate.configure(text="保存并更新" if d.base else "保存并生成")
         enable(self.generate, self.app.needed() == 5)
         enable(self.import_btn, p.get("location"))
@@ -292,7 +321,7 @@ class RuleBook:
             tag = r["outboundTag"]
             if group == "需留意" and j not in self.issues:
                 continue
-            if group in LABELS and tag != LABELS[group]:
+            if group in self.tags and tag != self.tags[group]:
                 continue
             origin = p["origins"][k]
             src = origin["kind"] + ("（已编辑）" if origin.get("edited") else "")
@@ -302,7 +331,7 @@ class RuleBook:
             elif r.get("ruleType") == 2:
                 actual = "仅 DNS"
             status = "需留意" if j in self.issues else "启用" if r["enabled"] else "停用"
-            vals = (j, status, r.get("remarks") or "未命名", rule_targets(r), EXITS[tag], actual, src)
+            vals = (j, status, r.get("remarks") or "未命名", rule_targets(r), self.exits[tag], actual, src)
             if word and word not in " ".join(str(v) for v in vals).casefold():
                 continue
             rows.append((k, vals, "muted" if not r["enabled"] else "warn" if j in self.issues else ""))
@@ -330,7 +359,7 @@ class RuleBook:
             if not p["rules"]:
                 self.detail.set("请导入已有规则或新增规则。没有业务规则的组合不能生成。")
             elif not self.mid:
-                self.detail.set("这套规则还没有组合。请回首页新建组合，指定要使用的两条基础线路。")
+                self.detail.set("这套规则还没有组合。请回首页新建组合，为所需出口选择基础线路。")
             else:
                 self.detail.set("按原顺序匹配。按 Enter 查看详情，Ctrl+A 只选可见行。")
             if self.issues:
@@ -342,9 +371,9 @@ class RuleBook:
             k = ids[0]
             j = self.position[k]
             row = p["rules"][j]
-            summary = "目标为" + EXITS[row["outboundTag"]] + "。"
+            summary = "目标为" + self.exits[row["outboundTag"]] + "。"
             original = p["origins"][k].get("original")
-            if original and original not in (row["outboundTag"], EXITS[row["outboundTag"]]):
+            if original and original not in (row["outboundTag"], self.exits[row["outboundTag"]]):
                 summary += f"原出站为{original}。"
             self.detail.set(_short(summary, 34) + " 按 Enter 查看规则详情。")
             if j + 1 in self.issues:
@@ -356,7 +385,7 @@ class RuleBook:
 
     def more(self):
         visible = self.tree.get_children()
-        win = Dialog(self.app.root, "更多规则操作", "more_rules")
+        win = _RuleDialog(self.app.root, "更多规则操作", "more_rules")
         text(
             win.body,
             f"仅清空当前规则集可见的 {len(visible)} 条规则。"
@@ -386,7 +415,7 @@ class RuleBook:
             "规则集",
             ("规则集名称", d.labels()[d.sid]),
             ("生成状态", self.version.get()),
-            ("默认出口", EXITS[p["default"]]),
+            ("默认出口", self.exits[p["default"]]),
             ("域名策略", p["domainStrategy"]),
             ("", STRATEGIES[p["domainStrategy"]]),
         ]
@@ -418,7 +447,7 @@ class RuleBook:
             ("名称", row.get("remarks") or "未命名"),
             ("状态", "启用" if row["enabled"] else "停用"),
             ("适用范围", SCOPES[row.get("ruleType", 0)]),
-            ("目标出口", EXITS[row["outboundTag"]]),
+            ("目标出口", self.exits[row["outboundTag"]]),
             ("预览组合", self.mode.get()),
             ("预计使用", self.tree.item(rid, "values")[5]),
             "匹配条件",
@@ -438,10 +467,13 @@ class RuleBook:
             lines.append(("导入前位置", f"第 {info['number']} 条"))
         if info.get("name") and info["name"] != row.get("remarks"):
             lines.append(("原名", info["name"]))
-        if info.get("original") and info["original"] not in (row["outboundTag"], EXITS[row["outboundTag"]]):
+        if info.get("original") and info["original"] not in (
+            row["outboundTag"],
+            self.exits[row["outboundTag"]],
+        ):
             lines.append(("原出站", info["original"]))
         if info.get("mapped") and info["mapped"] != row["outboundTag"]:
-            lines.append(("最初对应", EXITS[info["mapped"]]))
+            lines.append(("最初对应", self.exits.get(info["mapped"], "旧出口已移除")))
         if info.get("utc"):
             lines.append(("记录时间", info["utc"] + " UTC"))
         _details(self.app.root, f"第 {j + 1} 条规则详情", "rule_details", lines)
@@ -468,7 +500,7 @@ class RuleBook:
         require(ids, "请先选择可见规则")
         p = self.app.p
         draft = deepcopy(p)
-        target = LABELS.get(self.destination.get())
+        target = self.tags.get(self.destination.get())
         self.destination.set("批量改出口")
         editor.batch(draft, ids, visible, "delete" if action == "clear" else action, target)
         if draft == p:
@@ -496,7 +528,7 @@ class RuleBook:
             "clear": "清空可见范围",
             "enable": "启用",
             "disable": "停用",
-            "exit": "改为" + EXITS.get(target, ""),
+            "exit": "改为" + self.exits.get(target, ""),
             "top": "置顶",
             "bottom": "置底",
             "up": "上移",
@@ -670,7 +702,9 @@ class RuleBook:
     def edit(self, existing=False):
         p = self.app.p
         rid = self.tree.selection()[0] if existing else None
-        old = p["rules"][self.position[rid]] if existing else dict(enabled=True, outboundTag="HOME")
+        choice = p["modes"].get(self.mid)
+        initial = "HOME" if not choice or "HOME" in choice["selected"] else p["default"]
+        old = p["rules"][self.position[rid]] if existing else dict(enabled=True, outboundTag=initial)
         win = Dialog(self.app.root, "编辑本工具规则" if rid else "新增本工具规则", "rule_edit", width=700)
 
         def row(label, in_panel=None):
@@ -680,10 +714,10 @@ class RuleBook:
 
         name = tk.StringVar(value=old.get("remarks", ""))
         enabled = tk.BooleanVar(value=old["enabled"])
-        dest = tk.StringVar(value=EXITS[old["outboundTag"]])
+        dest = tk.StringVar(value=self.exits[old["outboundTag"]])
         entry(row("规则名称"), name, 34, "name", True)
         main = row("目标出口")
-        combo(main, dest, EXITS.values(), 18, "exit")
+        combo(main, dest, self.exits.values(), 18, "exit")
         ttk.Checkbutton(main, text="启用", variable=enabled, name="enabled").pack(side="left")
         text(
             win.body,
@@ -750,7 +784,7 @@ class RuleBook:
             for key, v in (
                 ("remarks", name.get()),
                 ("enabled", enabled.get()),
-                ("outboundTag", LABELS[dest.get()]),
+                ("outboundTag", self.tags[dest.get()]),
                 ("ruleType", next(k for k, v in scopes.items() if v == scope.get())),
             ):
                 if basis.get(key, 0 if key == "ruleType" else "") != v:
@@ -810,11 +844,11 @@ class RuleBook:
                     raise Refused(f"第 {exc.lineno} 行第 {exc.colno} 列的 JSON 无效，请检查标点") from None
                 row = policy.normalize([parsed])[0]
                 require(row.get("id") == old.get("id"), "请保留这条规则原来的编号")
-                require(row.get("outboundTag") in EXITS, "该出口不属于本工具，请通过表单选择")
+                require(row.get("outboundTag") in self.exits, "该出口不属于本工具，请通过表单选择")
                 basis = row
                 name.set(row.get("remarks", ""))
                 enabled.set(row["enabled"])
-                dest.set(EXITS[row["outboundTag"]])
+                dest.set(self.exits[row["outboundTag"]])
                 scope.set(scopes[row.get("ruleType", 0)])
                 domains.delete("1.0", "end")
                 domains.insert("1.0", "\n".join(row.get("domain", [])))
@@ -857,7 +891,7 @@ class RuleBook:
                 dialog = confirm(
                     win,
                     "核对保护规则",
-                    f"第 {self.position[rid] + 1} 条原出口为{EXITS[tag]}。{note}本次仅修改本地草稿。",
+                    f"第 {self.position[rid] + 1} 条原出口为{self.exits[tag]}。{note}本次仅修改本地草稿。",
                     "确认更改",
                     finish,
                     True,
@@ -890,7 +924,7 @@ class RuleBook:
     def defaults(self):
         p = self.app.p
         win = Dialog(self.app.root, "默认出口和域名策略", "defaults")
-        d = tk.StringVar(value=EXITS[p["default"]])
+        d = tk.StringVar(value=self.exits[p["default"]])
         s = tk.StringVar(value=p["domainStrategy"])
         text(
             win.body,
@@ -899,7 +933,7 @@ class RuleBook:
             wraplength=570,
         )
         bar = line(win.body)
-        combo(bar, d, EXITS.values(), 18, "exit")
+        combo(bar, d, self.exits.values(), 18, "exit")
         combo(bar, s, policy.STRATEGIES, 19, "strategy")
         notes = tk.StringVar(value=STRATEGIES[s.get()])
         s.trace_add("write", lambda *_: notes.set(STRATEGIES.get(s.get(), "")))
@@ -908,7 +942,7 @@ class RuleBook:
 
         def propose():
             draft = deepcopy(p)
-            draft.update(default=LABELS[d.get()], domainStrategy=s.get())
+            draft.update(default=self.tags[d.get()], domainStrategy=s.get())
             return draft, None
 
         def done():

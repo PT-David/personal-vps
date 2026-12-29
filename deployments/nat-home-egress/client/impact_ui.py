@@ -6,19 +6,18 @@ import tkinter as tk
 import books
 import comparison
 import editor
+import egress
 import matcher
 import policy
 from common import Refused
 from result_ui import ResultWindow, cell, detail, grid, paragraph, HEADER
 from widgets import clear, button, enable, ACCENT, INK, MUTE, PAPER, SOFT, WARN
 
-ACTIONS = {"LC": "莱卡云", "HOME": "家宽", "direct": "本机直连", "block": "阻断", None: "暂时无法确定"}
 
-
-def _decision(result):
+def _decision(p, result):
     if not result:
         return "无法判断"
-    return ACTIONS[result.tag]
+    return comparison.destination(egress.labels(p, True), result.tag)
 
 
 def _basis(result):
@@ -30,14 +29,14 @@ def _basis(result):
     return first.title + "先命中"
 
 
-def _heading(result, prefix):
+def _heading(p, result, prefix):
     if result.tag is None:
         return prefix + "暂时无法确定去向"
     if result.tag == "block":
         return prefix + "预计阻断连接"
     if result.tag == "direct":
         return prefix + "预计由本机直连"
-    return prefix + "预计走" + _decision(result)
+    return prefix + "预计走" + _decision(p, result)
 
 
 def _focus(view, key, result):
@@ -75,6 +74,7 @@ class Preview(ResultWindow):
         self.saved = deepcopy(books.view(d.saved, self.sid)) if generated and dirty else None
         self.stamp = "尚未保存" if self.prior else "草稿未发布" if dirty else ""
         self.issue = policy.generation_issue(self.current)
+        self.missing = egress.missing(self.current, self.mode) if self.mode else ()
         selection = book.tree.selection()
         self.focus_id = focus_id or (selection[0] if not self.prior and len(selection) == 1 else None)
         super().__init__(
@@ -165,7 +165,10 @@ class Preview(ResultWindow):
         saved = self.another(self.latest, self.saved, args) if self.saved else None
         self.set_more("查看判断过程和上次生成结果" if self.saved else "查看判断过程")
         enable(self.details, True)
-        self.result(_heading(result, "调整后" if self.prior else ""), self.stamp, not result.tag, self.issue)
+        heading = _heading(current, result, "调整后" if self.prior else "")
+        if result.tag in self.missing:
+            heading = "规则指向" + _decision(current, result) + "，缺少线路"
+        self.result(heading, self.stamp, not result.tag or result.tag in self.missing, self.issue)
         if self.prior:
             self.table = grid(self.content, (2, 3, 8))
             for i, heading in enumerate(("时间", "预计去向", "判断依据")):
@@ -176,14 +179,26 @@ class Preview(ResultWindow):
                 ink = (ACCENT if index == 2 else INK) if outcome and outcome.tag else WARN
                 basis = _basis(outcome) if outcome else self.reports[0][3]
                 cell(self.table, index, 0, caption, "Strong", INK, bg, pady=12)
-                cell(self.table, index, 1, _decision(outcome), "Strong", ink, bg, pady=12)
+                cell(
+                    self.table,
+                    index,
+                    1,
+                    _decision(self.prior if index == 1 else current, outcome),
+                    "Strong",
+                    ink,
+                    bg,
+                    pady=12,
+                )
                 cell(self.table, index, 2, basis, "Text", ink, bg, pady=12)
         else:
             paragraph(self.content, _basis(result), "Strong", INK if result.tag else WARN)
         focus = _focus(current, self.focus_id, result)
         if focus:
             paragraph(self.content, focus, "Strong", WARN if result.tag in (None, "block") else INK, 12)
-        if result.tag in policy.EXITS and self.mode:
+        if self.missing:
+            problem = egress.problem(current, self.mode)
+            paragraph(self.content, problem + "。请编辑组合后再生成。", "Body", WARN, 10)
+        if result.tag in egress.labels(current) and self.mode and result.tag not in self.missing:
             paragraph(
                 self.content, "预计线路　" + editor.label(current, self.mode, result.tag), "Body", MUTE, 10
             )
@@ -196,7 +211,13 @@ class Preview(ResultWindow):
                 "Body",
                 MUTE,
             )
-        if self.saved and saved and result.tag in policy.EXITS and saved.tag == result.tag:
+        if (
+            self.saved
+            and saved
+            and result.tag in egress.labels(current)
+            and result.tag not in self.missing
+            and saved.tag == result.tag
+        ):
             delta = comparison.line_delta(
                 self.saved, self.selected(self.saved), current, self.mode, result.tag
             )

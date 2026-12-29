@@ -12,6 +12,9 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 
 import archive_ui
+import books
+import egress
+import egress_ui
 import editor
 import grants
 import history
@@ -112,7 +115,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 6.1 试用")
+        root.title("智能节点工作台　修订 7 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -124,7 +127,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 8))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 6.1 试用", "Hint", "left")
+        text(header, "修订 7 试用", "Hint", "left")
         self.status = tk.StringVar()
         tool(header, "常见问题", self.open_faq, "Quiet", "faq", True, glyph="help")
         self.meta = [tk.StringVar(header) for _ in range(4)]
@@ -296,7 +299,7 @@ class App:
         p = self.p
         if not p.get("location"):
             return 1
-        if set(n["exit"] for n in p["nodes"].values()) != set(policy.EXITS):
+        if not p["nodes"] and not p["modes"]:
             return 2
         if not p["rules"] and not p["modes"]:
             return 3
@@ -332,7 +335,7 @@ class App:
         if self.stage == 1:
             self.location_page()
         elif self.stage == 2:
-            text(self.home, "把原节点分到两个出口", "Heading")
+            text(self.home, "按实际出口分配原节点", "Heading")
             text(self.home, "已定位　" + self.p["location"]["root"], "Accent", wraplength=850)
             self.picker = NodePicker(self, self.home)
         elif self.stage == 3:
@@ -444,7 +447,7 @@ class App:
         if not n:
             text(
                 parent,
-                "没有可唯一配对的新组合。可分别选择一个莱卡云节点和一个家宽节点，协议可以不同。",
+                "没有可唯一配对的标准组合。请按出口选择基础线路，也可以混用协议。",
                 "Body",
                 wraplength=825,
             )
@@ -458,12 +461,22 @@ class App:
             "Body",
             wraplength=870,
         )
-        choices = grid(
-            parent,
-            [("创建", 60), ("智能节点", 187), ("莱卡云基础节点", 279), ("家宽基础节点", 279)],
-            key="templates",
-            height=4,
-        )
+        exits = egress.labels(self.p)
+        classic = all(set(m["selected"]) == egress.BUILTIN.keys() for m in self.suggested)
+        columns = [("创建", 60), ("智能节点", 187)]
+        if classic:
+            columns.extend((exits[tag], 279) for tag in egress.BUILTIN)
+        else:
+            columns.extend([("出口数", 82), ("出口与基础线路", 468)])
+        choices = grid(parent, columns, key="templates", height=4)
+
+        def lines(mode):
+            if classic:
+                return tuple(editor.label(self.p, mode, t) for t in egress.BUILTIN)
+            return len(mode["selected"]), "　".join(
+                exits[t] + " · " + editor.label(self.p, mode, t) for t in mode["selected"]
+            )
+
         selected = set(range(n)) if len(self.draft.labels()) == 1 else set()
 
         def draw():
@@ -475,8 +488,7 @@ class App:
                         (
                             "✓" if j in selected else "□",
                             m["name"],
-                            editor.label(self.p, m, "LC"),
-                            editor.label(self.p, m, "HOME"),
+                            *lines(m),
                         ),
                         "good" if j in selected else "",
                     )
@@ -495,7 +507,7 @@ class App:
         choices.bind("<space>", lambda e: toggle(choices.focus()))
         text(
             parent,
-            "命中家宽规则时，预览智能 VLESS 就使用家宽 VLESS，预览智能 HY2 就使用家宽 HY2。切换预览不会切换真实节点。",
+            "共用一套规则，切换组合时网站去向不变。自定义组合可为每个出口单独选择协议。",
             "Muted",
             wraplength=860,
         )
@@ -538,7 +550,7 @@ class App:
         self.current_node = tk.StringVar()
         self.current_mode = tk.StringVar()
         self.checked_at = tk.StringVar()
-        self.route_names = {tag: tk.StringVar() for tag in policy.EXITS}
+        self.route_names = {tag: tk.StringVar() for tag in egress.BUILTIN}
         top = line(self.home, space=(0, 7))
         text(top, self.head, "Heading", "left").pack_configure(padx=(0, 18))
         self.primary = tool(top, "保存并更新", self.primary_action, "Primary", "primary", True, glyph="save")
@@ -575,11 +587,12 @@ class App:
 
         routes = line(bottom, space=(1, 3))
         self.route_fields = {}
-        for col, (tag, title) in enumerate((("LC", "莱卡云"), ("HOME", "家宽"))):
+        self.route_titles = {}
+        for col, tag in enumerate(egress.BUILTIN):
             routes.columnconfigure(col, weight=1, uniform="route")
             group = ttk.Frame(routes)
             group.grid(row=0, column=col, sticky="ew", padx=(0, 12))
-            text(group, title + "线路", "Muted", "left")
+            self.route_titles[tag] = text(group, "", "Muted", "left")
             self.route_fields[tag] = Value(group, "Text")
             self.route_fields[tag].pack(side="left", expand=True, fill="x")
         self.scope_field = Value(bottom, "Summary")
@@ -600,7 +613,7 @@ class App:
             [
                 ("智能组合", 142),
                 ("规则集", 102),
-                ("两侧协议", 103),
+                ("线路协议", 103),
                 ("草稿", 65),
                 ("已生成", 64),
                 ("副本写入", 100),
@@ -640,6 +653,7 @@ class App:
         old = self.mode_id()
         rows = []
         for mid, m in editor.display_modes(p):
+            view = books.view(self.draft.project, m["rule_set"])
             state = self.scanned.get(mid, {}).get("status")
             status = STATES.get(state, "识别中" if mid in self.draft.saved["modes"] else "未导入")
             loaded = verification_ui.REASONS.get(self.codes.get(mid), "未核对")
@@ -653,14 +667,14 @@ class App:
                     (
                         m["name"],
                         self.draft.labels()[m["rule_set"]],
-                        "、".join(
-                            dict.fromkeys(KINDS[p["nodes"][m["selected"][g]]["kind"]] for g in policy.EXITS)
-                        ),
+                        egress_ui.protocols(p, m),
                         "有变更" if self.draft.mode_dirty(mid) else "—",
                         rev,
                         status,
                         loaded,
-                        self.tests.get(mid, "需重验" if mid in self.recheck else "待验证"),
+                        self.tests.get(mid, "需重验" if mid in self.recheck else "待验证")
+                        if egress.legacy_pair(view, m)
+                        else "未核验",
                     ),
                     "warn" if state == "drift" else "good" if self.codes.get(mid) == "ready" else "",
                 )
@@ -711,7 +725,8 @@ class App:
             self.instruction.show("请选择组合")
             self.chosen_field.show("")
             self.scope_field.show("")
-            for item in self.route_fields.values():
+            for key, item in self.route_fields.items():
+                self.route_titles[key].configure(text="")
                 item.show("—")
             return
         mode = p["modes"][mid]
@@ -730,14 +745,33 @@ class App:
             scope += f"　　 {overdue} 份副本待补写"
         self.progress.set(scope)
         self.scope_field.show(scope)
-        for tag, route in self.route_names.items():
-            route.set(editor.label(p, mode, tag))
-            self.route_fields[tag].show(route.get())
+        view = books.view(d.project, sid)
+        tags = egress_ui.routes(d.project, mode)
+        exits = egress.labels(p)
+        missing = egress.missing(view, mode)
+        lines = [(exits[tag], editor.label(p, mode, tag)) for tag in tags]
+        if len(tags) > 2:
+            # Keep the same height as the dual-exit dashboard. Show all names in
+            # details even when the compact summary runs out of horizontal room.
+            lines = [
+                (f"{len(tags)} 个出口", "、".join(exits[t] for t in tags)),
+                ("缺少线路", "、".join(exits[t] for t in missing))
+                if missing
+                else ("默认出口", egress.labels(p, True)[view["default"]]),
+            ]
+        for key, (caption, value) in zip(self.route_names, lines + [("", ""), ("", "")]):
+            self.route_titles[key].configure(text=caption if len(caption) <= 12 else caption[:11] + "…")
+            self.route_names[key].set(value)
+            self.route_fields[key].show(value)
         code = self.codes.get(mid)
         message = guidance(record, code)
-        if code in ("reload", "process", "config", "unknown", "ambiguous", "wrong_copy"):
+        if missing:
+            message = egress.problem(view, mode) + "。请编辑组合并补齐线路。"
+        elif not egress.legacy_pair(view, mode) and code == "ready":
+            message = "已核对本机加载。此组合的多个出口尚未联网核验。"
+        if not missing and code in ("reload", "process", "config", "unknown", "ambiguous", "wrong_copy"):
             message = verification_ui.REASONS[code] + "。" + message
-        if status and d.mode_dirty(mid):
+        if not missing and status and d.mode_dirty(mid):
             message = "本组合有草稿，以下说明针对已生成版。" + message
         self.instructions.set(message)
         if status == "bound" and code == "ready":
@@ -753,8 +787,12 @@ class App:
                 "bound": "已绑定，待检查当前节点",
                 "drift": "绑定异常，请核对副本",
             }.get(status, "请先保存并生成")
+        if missing:
+            brief = "编辑组合，补齐" + "、".join(exits[t] for t in missing) + "线路"
         self.instruction.configure(
-            style="Warning.TLabel" if status in ("unverified", "outdated", "drift") else "Pick.TLabel"
+            style="Warning.TLabel"
+            if missing or status in ("unverified", "outdated", "drift")
+            else "Pick.TLabel"
         )
         self.instruction.show(("草稿未发布　" if d.mode_dirty(mid) else "") + brief)
 
@@ -763,13 +801,16 @@ class App:
         require(mid, "请先选择一个组合")
         d = self.draft
         m = self.p["modes"][mid]
+        view = books.view(d.project, m["rule_set"])
+        labels = egress.labels(self.p, True)
         lines = [
             "所选组合",
             ("名称", m["name"]),
             ("引用规则集", d.labels()[m["rule_set"]]),
             ("规则页在编辑", d.labels()[d.sid]),
-            ("莱卡云线路", self.route_names["LC"].get()),
-            ("家宽线路", self.route_names["HOME"].get()),
+            ("默认出口", labels[view["default"]]),
+            "出口与基础线路",
+            *egress_ui.line_details(d.project, m),
             "上次本机核对",
             ("v2rayN 选中", self.current_node.get()),
             ("对应组合", self.current_mode.get() or "—"),
@@ -790,79 +831,7 @@ class App:
     def mode(self, action):
         mid = self.mode_id() if action != "new" else None
         require(action == "new" or mid, "请在首页选择要编辑的组合")
-        p = self.p
-        old = p["modes"].get(mid, {})
-        opts = {}
-        for g in policy.EXITS:
-            opts[g] = {
-                n["alias"] + "　" + KINDS[n["kind"]]: i for i, n in p["nodes"].items() if n["exit"] == g
-            }
-            require(opts[g], "请先添加" + EXITS[g] + "的原节点")
-        win = Dialog(
-            self.root,
-            {"edit": "编辑智能节点组合", "new": "新建自定义组合", "copy": "复制组合"}[action],
-            "mode_edit",
-        )
-        text(
-            win.body,
-            "两个出口可以使用不同的协议。更改组合不会改动分流规则或原节点。",
-            "Body",
-            wraplength=580,
-        )
-        name = tk.StringVar(
-            value=policy.copy_name(p["modes"], old["name"]) if action == "copy" else old.get("name", "")
-        )
-        labels = self.draft.labels()
-        sets = {label: sid for sid, label in labels.items()}
-        ref = tk.StringVar(value=labels[old.get("rule_set", self.draft.sid)])
-        bar = line(win.body)
-        text(bar, "引用规则集", "Text", "left", width=13)
-        combo(bar, ref, sets, 46, "rule_set")
-        bar = line(win.body)
-        text(bar, "组合名称", "Text", "left", width=13)
-        entry(bar, name, 40, "name", True)
-        if action == "new":
-            text(
-                win.body,
-                "名称可留空，自动使用规则集名称与协议。共享规则集的组合会共同收到更新。",
-                "Muted",
-                wraplength=580,
-            )
-        sel = {}
-        for g in policy.EXITS:
-            nid = old.get("selected", {}).get(g)
-            selected = next(
-                (label for label, i in opts[g].items() if i == nid),
-                next(iter(opts[g])) if len(opts[g]) == 1 else "",
-            )
-            sel[g] = tk.StringVar(value=selected)
-            bar = line(win.body)
-            text(bar, EXITS[g], "Text", "left", width=13)
-            combo(bar, sel[g], opts[g], 46, g.lower())
-        text(
-            win.body, "只有选用“跳跃 HY2”的出口启用跳跃。故障不会自动改走其他出口。", "Muted", wraplength=590
-        )
-
-        def finish():
-            draft = deepcopy(self.p)
-            sid = sets[ref.get()]
-            nodes_chosen = {g: opts[g].get(v.get()) for g, v in sel.items()}
-            title = name.get().strip()
-            if not title and action == "new":
-                require(all(nodes_chosen.values()), "请为两个出口分别选择基础节点")
-                title = policy.suggest_mode_name(
-                    draft, self.draft.project["rule_sets"][sid]["name"], nodes_chosen
-                )
-            focus = policy.put_mode(
-                draft, title, nodes_chosen, mid if action == "edit" else None, rule_set=sid
-            )
-            self.commit(draft, "已保存组合草稿。请保存并更新后手动重载。")
-            win.destroy()
-            self.guide()
-            self.paint_home(focus)
-            self.book.choose(sid, focus)
-
-        win.present("确认组合", finish)
+        return egress_ui.ModeEditor(self, action, mid)
 
     def remove_mode(self):
         mid = self.mode_id()
@@ -928,11 +897,15 @@ class App:
                 win.contents.insert("end", paragraph)
         win.contents.configure(state="disabled")
 
+    def manage_exits(self):
+        return egress_ui.ExitManager(self)
+
     def library_page(self):
         top = line(self.lib)
         text(top, "节点库", "Heading", "left")
 
         self.add_nodes = tool(top, "添加节点", self.node_picker, "Primary", "add", True, glyph="add")
+        tool(top, "管理出口", self.manage_exits, "Action", "manage_exits", True, glyph="layers")
         self.node_note = tk.StringVar()
         self.library_info = tk.StringVar()
         self.node_find = tk.StringVar()
@@ -968,11 +941,12 @@ class App:
         p = self.p
         word = self.node_find.get().strip().casefold()
         rows = []
+        labels = egress.labels(p)
         for nid, n in p["nodes"].items():
             refs = editor.references(p, [nid])
             vals = (
                 n["alias"],
-                EXITS[n["exit"]],
+                labels[n["exit"]],
                 KINDS[n["kind"]],
                 "v2rayN（可刷新）" if n["source"] else "剪贴板快照",
                 "、".join(refs) or "尚未创建组合",
@@ -1263,7 +1237,8 @@ class App:
         workbench_ui.scope(self, focus)
 
     def preview_scope(self, selection, shared):
-        self.later("核对规则集、节点和绑定文件", lambda: self.draft.plan(selection, shared), self.review)
+        if not workbench_ui.incomplete(self, selection):
+            self.later("核对规则集、节点和绑定文件", lambda: self.draft.plan(selection, shared), self.review)
 
     def review(self, plan):
         workbench_ui.Review(self, plan)
@@ -1422,7 +1397,11 @@ class App:
         enable(self.revert, self.draft.dirty or self.draft.warning)
         enable(self.recover, (self.folder / "pending.json").exists())
         enable(self.recover_draft, self.draft.warning)
-        enable(self.advanced_test, self.draft.generated(self.mode_choices.get(self.pick.get())))
+        active = self.mode_choices.get(self.pick.get())
+        ready = self.draft.generated(active)
+        pair = not active or verification_ui.supported(self.draft.project, active)
+        self.advanced_test.configure(text="可选出口验证" if pair else "多出口未核验")
+        enable(self.advanced_test, ready and pair)
         if self.draft.warning:
             self.log_text(self.draft.warning)
         elif not self.report and not self.validation:
@@ -1489,11 +1468,11 @@ class App:
             field("对应组合", linked)
         field("最后核对", checked)
         remaining = dict(self.report["steps"])
-        for number, name, status, bound, egress in modes:
+        for number, name, status, bound, egress_state in modes:
             box.insert("end", f"组合 {number}　{name}\n", "heading")
             field("加载核对", status)
             field("绑定状态", bound)
-            field("出口验证", egress)
+            field("出口验证", egress_state)
             prefix = f"组合 {number} "
             checks(
                 (key[len(prefix) :], remaining.pop(key)) for key in list(remaining) if key.startswith(prefix)
@@ -1754,9 +1733,11 @@ class App:
                 if self.validation.get("mid") == k:
                     verification_ui.observe_activity(self, code, runtime, report["checkedUTC"])
                 name = source["modes"][k]["name"]
-                egress = self.tests.get(k, "需重验" if k in self.recheck else "待验证")
+                egress_state = self.tests.get(k, "需重验" if k in self.recheck else "待验证")
+                if not verification_ui.supported(source, k):
+                    egress_state = "未核验　本版只支持原双出口组合联网对照"
                 status = verification_ui.REASONS.get(code, "未确认")
-                info.append((row["number"], name, status, row["managed"], egress))
+                info.append((row["number"], name, status, row["managed"], egress_state))
             self.local_status(local, report["checkedUTC"], self.codes)
             outcome = self.codes.get(target)
             title = source["modes"].get(target, {}).get("name")

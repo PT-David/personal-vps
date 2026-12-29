@@ -1,7 +1,7 @@
 name: P3D Windows
 on:
   push:
-    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1, codex/workbench-revision2, codex/workbench-removal, codex/workbench-revision4, codex/workbench-stage2, codex/workbench-revision6]
+    branches: [codex/nat-home-p3, codex/issue-6-workbench-stage1, codex/workbench-revision2, codex/workbench-removal, codex/workbench-revision4, codex/workbench-stage2, codex/workbench-revision6, codex/workbench-multi-egress]
     paths:
       - deployments/nat-home-egress/client/**
       - deployments/nat-home-egress/tests/**
@@ -14,7 +14,7 @@ permissions:
 jobs:
   launcher:
     runs-on: windows-2022
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,9 +48,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
           python -B -X utf8 -m unittest -v test_widgets test_widgets.Hints.test_keyboard_table_hint_and_actual_cell
       - name: Cross-check issue 13 ordered routes against an isolated Xray with loopback sinks
-        if: github.ref == 'refs/heads/codex/workbench-stage2' || github.ref == 'refs/heads/codex/workbench-revision6'
+        if: github.ref == 'refs/heads/codex/workbench-stage2' || github.ref == 'refs/heads/codex/workbench-revision6' || github.ref == 'refs/heads/codex/workbench-multi-egress'
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/stage2.py
+      - name: Exercise issue 18 four exits, WPF Custom switches and local Xray receivers
+        if: github.ref == 'refs/heads/codex/workbench-multi-egress'
+        shell: pwsh
+        run: python -B -X utf8 deployments/nat-home-egress/tests/multi18.py
+      - name: Verify actual 6.1 ZIP, A and B drafts, bindings and complete rollback
+        if: github.ref == 'refs/heads/codex/workbench-multi-egress'
+        shell: pwsh
+        run: python -B -X utf8 deployments/nat-home-egress/tests/upgrade18.py
       - name: Verify issue 6 legacy migration, WPF switches and independent updates
         shell: pwsh
         run: python -B -X utf8 deployments/nat-home-egress/tests/independent.py

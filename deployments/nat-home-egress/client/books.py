@@ -6,11 +6,12 @@ from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
+import egress
 import policy
 from common import digest, require
 
 FIELDS = ("rules", "rule_ids", "origins", "default", "domainStrategy", "last_import")
-COMMON = ("nodes", "trust", "location")
+COMMON = ("nodes", "trust", "location", "exits")
 BAD = "项目的规则集、组合或引用不完整。请保留原件并核对版本"
 ID = re.compile("[a-f0-9]{32}")
 
@@ -48,6 +49,12 @@ def name(value):
 
 def check(project):
     require(project["schema"] == 4 and not set(FIELDS).intersection(project), BAD)
+    egress.check(project.get("exits", {}))
+    destinations = egress.labels(project, True)
+    groups = egress.labels(project)
+    require(
+        all(n.get("exit") in groups for n in project["nodes"].values()), "节点所在出口不存在，请检查节点分组"
+    )
     sets = project["rule_sets"]
     require(isinstance(sets, dict) and sets and isinstance(project["modes"], dict), BAD)
     for sid, book in sets.items():
@@ -57,14 +64,14 @@ def check(project):
             and book["name"] == name(book["name"])
             and type(book["revision"]) is int
             and book["revision"] >= 1
-            and book["default"] in (*policy.EXITS, "direct", "block")
+            and book["default"] in destinations
             and book["domainStrategy"] in policy.STRATEGIES,
             BAD,
         )
         check_rows(book)
         if book["rules"]:
             rows = policy.normalize(book["rules"])
-            require(all(row.get("outboundTag") in (*policy.EXITS, "direct", "block") for row in rows), BAD)
+            require(all(row.get("outboundTag") in destinations for row in rows), BAD)
     names = set()
     for mid, mode in project["modes"].items():
         require(
@@ -74,7 +81,8 @@ def check(project):
         require(mode["name"].casefold() not in names, "组合重名，请保留各自独立的名称")
         names.add(mode["name"].casefold())
         require(
-            set(mode["selected"]) == set(policy.EXITS)
+            isinstance(mode["selected"], dict)
+            and mode["selected"].keys() <= groups.keys()
             and all(
                 project["nodes"].get(nid, {}).get("exit") == tag for tag, nid in mode["selected"].items()
             ),
@@ -212,17 +220,25 @@ def candidate(saved, draft, selection, shared):
         all(m["rule_set"] in result["rule_sets"] for m in result["modes"].values()),
         "有组合仍引用被移除的规则集，请同时确认改绑后的规则集",
     )
+    if not shared:
+        for sid in set(selection) & result["rule_sets"].keys():
+            book = result["rule_sets"][sid]
+            declared = {book["default"], *(r["outboundTag"] for r in book["rules"])}
+            require(
+                declared <= egress.labels(result, True).keys(),
+                "新出口尚未保存，请同时勾选共享出口与节点库变更。",
+            )
     return check(result)
 
 
 def delta(before, after, focus):
     """Store inverse edits by key. Undoing B must never replace A's newer rows."""
     edits = []
-    for field in ("rule_sets", "modes", "nodes", "trust", "location"):
+    for field in ("rule_sets", "modes", *COMMON):
         if field == "location":
             old, new = ({"location": p.get(field)} for p in (before, after))
         else:
-            old, new = before[field], after[field]
+            old, new = before.get(field, {}), after.get(field, {})
         for key in old.keys() | new.keys():
             if old.get(key) != new.get(key):
                 edits.append([field, key, old.get(key), digest(new.get(key))])
@@ -247,14 +263,22 @@ def reverse(project, frame):
     out = deepcopy(project)
     for field, key, value, expected in frame["edits"]:
         require(
-            field in ("rule_sets", "modes", "nodes", "trust", "location")
-            and (key == "location" if field == "location" else ID.fullmatch(key)),
+            field in ("rule_sets", "modes", *COMMON)
+            and (
+                key == "location"
+                if field == "location"
+                else egress.valid(key)
+                if field == "exits"
+                else ID.fullmatch(key)
+            ),
             BAD,
         )
-        target = out if field == "location" else out[field]
+        target = out if field == "location" else out.setdefault(field, {})
         require(digest(target.get(key)) == expected, "此项后来已有新编辑，请先撤销相关更改")
         if value is None:
             target.pop(key, None)
         else:
             target[key] = deepcopy(value)
+    if not out.get("exits"):
+        out.pop("exits", None)
     return check(out)

@@ -14,6 +14,16 @@ GUIDE = CLIENT / "guide.html"
 
 # Keep the UI wording and common searches discoverable together.
 QUERIES = {
+    "管理出口": "multi",
+    "自定义出口": "multi",
+    "新增出口": "multi",
+    "移除出口": "multi",
+    "第三条直连": "multi",
+    "全部改用 VLESS": "backup",
+    "先补齐组合线路": "backup",
+    "多出口未核验": "backup",
+    "TCP 备用": "backup",
+    "修订 7": "upgrade",
     "检查 v2rayN 当前节点": "inspect",
     "核对旧绑定": "orphan",
     "有 N 份旧绑定需要核对": "orphan",

@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import egress
 import books
 import nodes
 import policy
@@ -303,6 +304,8 @@ def generate(p):
     if p["schema"] == 4:
         books.check(p)
     inbounds = {i["tag"] for i in base["inbounds"]} | {"dns-module"}
+    problems = [egress.problem(books.for_mode(p, mid), item) for mid, item in p["modes"].items()]
+    require(not any(problems), "；".join(filter(None, problems)) + "。请编辑组合补齐，或只保存其他规则集。")
     originals = nodes.resolve(p, {i for mode in p["modes"].values() for i in mode["selected"].values()})
     outputs = {}
     for mid, item in p["modes"].items():
@@ -310,7 +313,7 @@ def generate(p):
         policy.put_mode(deepcopy(selected), item["name"], item["selected"], mid)
         rules = policy.validate(selected, inbounds)
         cfg = deepcopy(base)
-        exits = {g: dict(deepcopy(originals[nid]), tag=g) for g, nid in item["selected"].items()}
+        exits = {g: dict(deepcopy(originals[nid]), tag=g) for g, nid in sorted(item["selected"].items())}
         dns, local_tags, fake = dns_for(
             selected, app, hosts, [x["settings"]["address"] for x in exits.values()], raw
         )
@@ -322,14 +325,16 @@ def generate(p):
         )
         if guards:
             exits["dns"] = dict(protocol="dns", tag="dns")
-        for tag in (*policy.EXITS, "direct"):
+        for tag in (*item["selected"], "direct"):
             network(exits[tag], app, raw)
         cfg["outbounds"] = [exits.pop(selected["default"]), *exits.values()]
         controls = []
         if local_tags:
             controls.append(dict(type="field", inboundTag=local_tags, outboundTag="direct"))
         if dns.get("tag") == "dns-module":
-            controls.append(dict(type="field", inboundTag=["dns-module"], outboundTag="LC"))
+            controls.append(
+                dict(type="field", inboundTag=["dns-module"], outboundTag=egress.dns_path(selected, item))
+            )
         cfg["routing"] = dict(
             domainStrategy=selected["domainStrategy"], rules=deepcopy(guards + rules + controls)
         )

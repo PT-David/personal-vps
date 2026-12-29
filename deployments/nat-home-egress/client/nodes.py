@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 import sources
 from common import Refused, decode, digest, one, packed, require, unique
-from policy import EXITS
+import egress
 
 
 def fields(data, allowed, stage):
@@ -463,7 +463,7 @@ def from_text(text, app, data=None):
 
 def candidate(ob, group, alias, source=None):
     kind, identity = inspect(ob)
-    require(group in EXITS and alias.strip(), "请选择出口并填写本地别名")
+    require(egress.valid(group) and alias.strip(), "请选择出口并填写本地别名")
     return dict(
         alias=alias.strip(),
         kind=kind,
@@ -494,6 +494,7 @@ def changes(a, b):
 
 
 def put(p, entry, nid=None, confirmed=False):
+    require(entry["exit"] in egress.labels(p), "所选出口不存在，请重新选择")
     old = p["nodes"].get(nid)
     require(not nid or old, "节点已删除")
     if old and old["exit"] != entry["exit"]:

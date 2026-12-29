@@ -1,14 +1,17 @@
 """Two guided pages, also used by the everyday Add/Replace and Import commands."""
 
 import tkinter as tk
+from tkinter import ttk
 from copy import deepcopy
 
 import editor
+import egress
 import nodes
 import policy
 import sources
 from common import Refused, decode, reason, require
-from widgets import Dialog, button, combo, enable, entry, grid, line, sync, text
+from toolbar import divider, panel, tool
+from widgets import Dialog, button, clear, combo, enable, entry, grid, line, sync, text
 
 EXITS = editor.EXITS
 KINDS = editor.KINDS
@@ -53,11 +56,17 @@ def unique_name(alias, used):
 
 
 class NodePicker:
+    def guess(self, alias):
+        # A renamed built-in exit can mean something else to this user.
+        tag = editor.propose(alias)
+        return tag if tag and self.labels[tag] == egress.BUILTIN[tag] else ""
+
     def __init__(self, app, parent, dialog=None, nid=None):
         self.app, self.dialog, self.nid = app, dialog, nid
         self.parent = parent
         self.old = app.p["nodes"].get(nid)
         self.groups = {}
+        self.labels = egress.labels(app.p)
         self.existing = {n["source"]: k for k, n in app.p["nodes"].items() if n["source"]}
         self.options = {r["IndexId"]: r for r in sources.profiles(app.data())}
         self.names = {}
@@ -68,9 +77,7 @@ class NodePicker:
                 app.p["nodes"][self.existing[i]]["alias"] if i in self.existing else unique_name(name, used)
             )
         self.suggestions = {
-            k: editor.propose(r.get("Remarks") or "")
-            for k, r in self.options.items()
-            if k not in self.existing
+            k: self.guess(r.get("Remarks") or "") for k, r in self.options.items() if k not in self.existing
         }
         row = line(parent)
         text(row, "v2rayN 本地节点库　只读", "Strong", "left")
@@ -82,22 +89,18 @@ class NodePicker:
             "Muted",
             "left",
         )
-        button(row, "从剪贴板识别一个节点", self.clipboard, "Link", "paste", True)
+        tool(row, "从剪贴板识别一个节点", self.clipboard, "Action", "paste", True, glyph="import")
         self.find = tk.StringVar()
         search = line(parent)
         text(search, "查找", "Body", "left")
         entry(search, self.find, 17, "find")
         self.find.trace_add("write", lambda *_: self.paint())
         if not nid:
-            self.suggest = button(search, "采用分组建议", self.use_suggestions, key="suggest")
-            self.assign = [
-                button(search, label, lambda tag=k: self.assign_group(tag), key=key)
-                for k, label, key in (
-                    ("LC", "分到莱卡云", "lc"),
-                    ("HOME", "分到家宽", "home"),
-                    ("", "不添加", "skip"),
-                )
-            ]
+            self.suggest = tool(search, "采用分组建议", self.use_suggestions, "Action", "suggest")
+            divider(search)
+            self.assign_bar = ttk.Frame(search)
+            self.assign_bar.pack(side="left", fill="x", expand=True)
+            self.assign_controls()
         bottom = line(parent, side="bottom")
         self.count = tk.StringVar()
         text(bottom, self.count, "Accent", "left", fill="x")
@@ -117,8 +120,51 @@ class NodePicker:
             many=not nid,
             height=6,
         )
+        panel(self.tree)
         self.tree.bind("<<TreeviewSelect>>", self.selection)
         self.paint()
+
+    def assign_controls(self):
+        bar = self.assign_bar
+        clear(bar)
+        self.labels = egress.labels(self.app.p)
+        self.assign = []
+        if self.labels == egress.BUILTIN:
+            for key, label in (("LC", "分到莱卡云"), ("HOME", "分到家宽")):
+                self.assign.append(
+                    tool(bar, label, lambda k=key: self.assign_group(k), "Subtle", key.lower())
+                )
+        else:
+            self.target = tk.StringVar(bar, value="分配出口…")
+            self.destinations = {v: k for k, v in self.labels.items()}
+
+            def apply():
+                self.assign_group(self.destinations[self.target.get()])
+                self.target.set("分配出口…")
+
+            self.dest = combo(bar, self.target, self.destinations, 25, "group", apply)
+            self.assign.append(self.dest)
+        self.assign.append(tool(bar, "不添加", lambda: self.assign_group(""), key="skip"))
+        tool(bar, "新增出口", self.new_exit, "Action", "new_exit", True, glyph="add")
+
+    def new_exit(self):
+        win = Dialog(self.dialog or self.app.root, "新增出口", "new_exit", 480)
+        name = tk.StringVar(win)
+        field = entry(line(win.body), name, 22, "name", True)
+        text(win.body, "保存到草稿，所选的新节点会自动分到此出口。", "Muted")
+
+        def add():
+            draft = deepcopy(self.app.draft.project)
+            key = egress.add(draft, name.get())
+            self.app.draft._edit(draft, self.app.draft.sid)
+            self.app.edited("已新增出口。")
+            win.destroy()
+            self.assign_controls()
+            self.assign_group(key)
+
+        win.present("新增出口", add)
+        field.focus_set()
+        field.bind("<Return>", lambda _: add())
 
     def paint(self):
         words = self.find.get().strip().casefold()
@@ -130,10 +176,10 @@ class NodePicker:
                 assigned = self.app.p["nodes"][self.existing[i]]["exit"]
             elif self.nid:
                 assigned = self.old["exit"]
-            state = EXITS.get(assigned, "不添加")
+            state = self.labels.get(assigned, "不添加")
             if i in self.existing:
                 state += "　已添加"
-            vals = self.names[i], kind_of(r), EXITS.get(hint, "请手动分组"), state
+            vals = self.names[i], kind_of(r), self.labels.get(hint, "请手动分组"), state
             if words in " ".join(vals).casefold():
                 lines.append((i, vals, "muted" if i in self.existing else "good" if assigned else ""))
         sync(self.tree, lines)
@@ -149,9 +195,7 @@ class NodePicker:
         for b in self.assign:
             enable(b, any(i not in self.existing for i in selected))
         enable(self.suggest, any(self.suggestions.get(i) for i in self.tree.get_children()))
-        counts = [sum(g == tag for g in self.groups.values()) for tag in policy.EXITS]
         hidden = len(self.groups.keys() - set(self.tree.get_children()))
-        ready = set(self.groups.values()) | {n["exit"] for n in self.app.p["nodes"].values()}
         if not self.options:
             msg = "未找到 VLESS 或 HY2。请核对安装位置，或先在 v2rayN 导入节点。"
         elif not self.groups:
@@ -161,13 +205,11 @@ class NodePicker:
                 else "已添加的原节点请到节点库刷新。"
             )
         else:
-            msg = f"待添加　莱卡云 {counts[0]} 条　家宽 {counts[1]} 条"
+            msg = f"待添加 {len(self.groups)} 条　涉及 {len(set(self.groups.values()))} 个出口"
             if hidden:
                 msg += f"　含筛选外 {hidden} 条，请清除搜索核对"
-            elif len(ready) < 2 and not self.dialog:
-                msg += "　还缺" + EXITS[next(g for g in policy.EXITS if g not in ready)]
         self.count.set(msg)
-        enable(self.accept, self.groups and not hidden and (self.dialog or len(ready) == 2))
+        enable(self.accept, self.groups and not hidden)
 
     def assign_group(self, tag):
         for i in self.tree.selection():
@@ -226,13 +268,16 @@ class NodePicker:
         raw = info["alias"] or KINDS[info["kind"]] + " 节点"
         used = {n["alias"].casefold() for n in self.app.p["nodes"].values()}
         alias = tk.StringVar(value=self.old["alias"] if self.old else unique_name(raw, used))
-        tag = tk.StringVar(value=EXITS[self.old["exit"]] if self.old else EXITS.get(editor.propose(raw), ""))
+        labels = egress.labels(self.app.p)
+        by_name = {label: key for key, label in labels.items()}
+        guessed = labels.get(self.guess(raw), "")
+        tag = tk.StringVar(value=labels[self.old["exit"]] if self.old else guessed)
         bar = line(win.body)
         text(bar, "本地别名", "Text", "left")
         entry(bar, alias, 30, "alias", True)
         bar = line(win.body)
         text(bar, "所属出口", "Text", "left")
-        choice = combo(bar, tag, [EXITS[k] for k in policy.EXITS], 18, "group")
+        choice = combo(bar, tag, by_name, 30, "group")
         if self.old:
             enable(choice, False)
             item = nodes.candidate(info["outbound"], self.old["exit"], self.old["alias"])
@@ -257,9 +302,9 @@ class NodePicker:
         )
 
         def accept():
-            require(tag.get() in LABELS, "请选择原节点的真实出口")
+            require(tag.get() in by_name, "请选择原节点的真实出口")
             draft = deepcopy(self.app.p)
-            item = nodes.candidate(info["outbound"], LABELS[tag.get()], alias.get())
+            item = nodes.candidate(info["outbound"], by_name[tag.get()], alias.get())
             nid = nodes.put(draft, item, self.nid, True)
             self.app.commit(draft, "已按剪贴板内容保存本地节点。", node_ids=[nid])
             win.destroy()
@@ -278,6 +323,8 @@ class Importer:
         self.options = {}
         self.mode = tk.StringVar(value="替换全部本地规则")
         self.source = tk.StringVar()
+        self.exits = egress.labels(app.p, True)
+        self.tags = {name: tag for tag, name in self.exits.items()}
         self.target = tk.StringVar()
         self.msg = tk.StringVar()
         self.detail = tk.StringVar()
@@ -285,6 +332,8 @@ class Importer:
         self.strategy = None
         self.data = None
         self.mapping = {}
+        self.sources = {}
+        self.current_tag = None
         self.legacy = getattr(app, "migration_names", {})
         bar = line(parent)
         if clipboard is None:
@@ -313,8 +362,8 @@ class Importer:
         extra = line(parent, side="bottom")
         text(extra, self.detail, "Warning", wraplength=830)
         self.assign = line(parent, side="bottom")
-        text(self.assign, "修改未确定的出站　选中一行，指定同名出站的出口", "Body", "left")
-        combo(self.assign, self.target, EXITS.values(), 12, "dest")
+        text(self.assign, "选择原出站，再指定本地出口", "Body", "left")
+        combo(self.assign, self.target, self.tags, 24, "dest")
         self.map_button = button(self.assign, "应用映射", self.assign_tag, key="map")
         self.tree = grid(
             parent,
@@ -328,6 +377,8 @@ class Importer:
     def load(self):
         try:
             self.mapping = {}
+            self.sources = {}
+            self.current_tag = None
             self.target.set("")
             if self.clipboard is not None:
                 self.data = self.clipboard
@@ -344,11 +395,14 @@ class Importer:
                 self.name = source["Remarks"]
                 self.data, self.strategy = sources.routes(self.app.data(), self.ident)
             self.rows, self.removed = policy.import_plan(self.data, self.legacy)
-            self.fixed = dict(editor.BUILTIN)
-            if isinstance(self.data, dict):
-                self.fixed.update(LC="LC", HOME="HOME")
+            self.logical = isinstance(self.data, dict)
+            self.fixed = policy.fixed_tags(self.app.p, self.logical, self.data)
+            self.originals = self.data.get("exits", {}) if self.logical else {}
             require(
-                all(isinstance(r.get("outboundTag"), str) and r["outboundTag"] for r in self.rows),
+                (not self.logical or self.data["default"].strip())
+                and all(
+                    isinstance(r.get("outboundTag"), str) and r["outboundTag"].strip() for r in self.rows
+                ),
                 "原规则中有缺失的出站，请检查原始规则集",
             )
             self.paint()
@@ -362,12 +416,16 @@ class Importer:
 
     def selected(self, *_):
         selection = self.tree.selection()
-        self.current_tag = self.rows[int(selection[0])]["outboundTag"] if selection and self.rows else None
+        tag = self.sources.get(selection[0]) if selection and self.rows else None
+        if tag != self.current_tag:
+            self.target.set(self.exits.get(self.mapping.get(tag), ""))
+        self.current_tag = tag
         enable(self.map_button, self.current_tag and self.current_tag not in self.fixed)
 
     def assign_tag(self):
-        require(self.target.get() in LABELS, "请明确选择这个出站的逻辑出口。锁定某一协议的规则请取消导入")
-        self.mapping[self.current_tag] = LABELS[self.target.get()]
+        require(self.current_tag and self.current_tag not in self.fixed, "请选择需要映射的出站")
+        require(self.target.get() in self.tags, "请明确选择这个出站的逻辑出口。锁定某一协议的规则请取消导入")
+        self.mapping[self.current_tag] = self.tags[self.target.get()]
         self.paint()
 
     def build(self):
@@ -376,7 +434,7 @@ class Importer:
             self.data,
             self.name,
             self.strategy,
-            self.mapping,
+            {key: self.mapping[key] for key in self.sources.values() if key in self.mapping},
             self.mode.get().startswith("替换"),
             self.legacy,
             self.ident,
@@ -388,36 +446,43 @@ class Importer:
         labels = {**self.fixed, **self.mapping}
         missing = []
         rendered = []
-        for j, r in enumerate(self.rows):
-            tag = r["outboundTag"]
+        self.sources = {}
+
+        def append(key, number, name, tag, conditions):
+            self.sources[key] = tag
+            source = tag
+            if tag in self.originals:
+                # Names are descriptive only. Keep a visible hint that this
+                # project's "Japan" can differ from the imported "Japan".
+                source = f"[{tag[-6:]}] {self.originals[tag]}"
             mapped = labels.get(tag)
             if not mapped:
-                missing.append(str(j))
-            rendered.append(
-                (
-                    str(j),
-                    (
-                        j + 1,
-                        ("" if r["enabled"] else "停　") + r.get("remarks", ""),
-                        tag,
-                        EXITS.get(mapped, "请选择出口"),
-                        rule_targets(r),
-                    ),
-                    "" if mapped else "warn",
-                )
-            )
+                missing.append(key)
+            values = (number, name, source, self.exits.get(mapped, "请选择出口"), conditions)
+            rendered.append((key, values, "" if mapped else "warn"))
+
+        for j, r in enumerate(self.rows):
+            name = ("" if r["enabled"] else "停　") + r.get("remarks", "")
+            append(str(j), j + 1, name, r["outboundTag"], rule_targets(r))
+        if self.logical and self.mode.get().startswith("替换"):
+            append("default", "—", "默认出口", self.data["default"], "未命中业务规则")
         sync(self.tree, rendered, select=missing[:1] or None, reveal=bool(missing))
         self.selected()
-        if not self.fixed.keys() >= set(r["outboundTag"] for r in self.rows):
+        if not self.fixed.keys() >= set(self.sources.values()):
             self.assign.pack(fill="x", side="bottom", before=self.tree.master, pady=4)
         else:
             self.assign.pack_forget()
         self.detail.set("")
-        enable(self.accept, not missing)
+        enable(self.accept, False)
         if missing:
-            self.msg.set(f"还有 {len(missing)} 条需要明确映射。若必须锁定协议，请取消导入。")
+            count = len({self.sources[k] for k in missing})
+            self.msg.set(f"还有 {count} 个出站需指定出口。同名不代表同一出口。")
             return
-        p = self.build()
+        try:
+            p = self.build()
+        except Refused as exc:
+            self.msg.set("未能导入。" + reason(exc))
+            return
         old = self.app.p
         diff = policy.rule_changes(old, p)
         risk = (
@@ -435,10 +500,12 @@ class Importer:
             alert.append(f"有 {len(issues)} 行需留意，导入后可在分流规则页查看。不会自动删除或添加测试规则")
         self.detail.set("\n".join(alert))
         self.msg.set(
-            f"本工具规则 {diff['before']} → {diff['after']} 条。默认{EXITS[p['default']]}。{p['domainStrategy']}。仅用于智能节点。"
+            f"本工具规则 {diff['before']} → {diff['after']} 条。默认{self.exits[p['default']]}。{p['domainStrategy']}。仅用于智能节点。"
         )
+        enable(self.accept, True)
 
     def done(self):
+        require(self.exits == egress.labels(self.app.p, True), "可用出口已改变，请重新导入并核对映射")
         if self.ident is not None:
             require(
                 sources.routes(self.app.data(), self.ident) == (self.data, self.strategy),
