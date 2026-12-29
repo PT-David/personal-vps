@@ -1,7 +1,7 @@
-"""Issue #12, on disposable files only.
+"""Issues #12 and #13, on disposable files only.
 
-Exercise genuine WPF imports and activity on the Windows runner, then test an
-affected copy written by the verified R3 trial in a separate process. Linux
+Exercise genuine WPF imports and activity on the Windows runner, then test the
+affected copies written by the verified R3 and R4 trials in a separate process. Linux
 reuses the simulated four-import fixture. No remote queries or file uploads.
 """
 
@@ -23,18 +23,22 @@ import official
 
 TESTS = Path(__file__).resolve().parent
 CLIENT = TESTS.parent / "client"
-R3 = "e08ef21f4af2eedd1d5e182ec6724ffd0219d557a910c94783f53d2e5b322ca1"
+TRIALS = {
+    "r3": "e08ef21f4af2eedd1d5e182ec6724ffd0219d557a910c94783f53d2e5b322ca1",
+    "r4": "84a603ff2b72379dda5f1f05d869670e1873fc19a3c984e3d1b3630670e4a9c6",
+}
 
 
-def old_trial(folder, action):
+def old_trial(folder, action, trial):
     """Do not load the current client in this process."""
-    assert folder.name == "受影响项目" and folder.parent.name.startswith("r3-sandbox-")
+    assert trial in TRIALS
+    assert folder.name == "受影响项目" and folder.parent.name.startswith(trial + "-sandbox-")
     assert folder.resolve(strict=True) == folder
     assert folder.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
     if os.name == "nt":
         assert os.environ.get("GITHUB_ACTIONS") == "true"
-    archive = CLIENT / "trials" / "Workbench-r3.zip"
-    assert hashlib.sha256(archive.read_bytes()).hexdigest() == R3
+    archive = CLIENT / "trials" / f"Workbench-{trial}.zip"
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == TRIALS[trial]
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         with zipfile.ZipFile(archive) as z:
             z.extractall(tmp)
@@ -64,11 +68,13 @@ def old_trial(folder, action):
         assert len(publish.revision(folder, publish.state(folder)["previous"])[1]["modes"]) == 3
 
 
-def r3_worker(project, action):
+def trial_worker(project, action, trial):
     proc = subprocess.run(
-        [sys.executable, "-B", "-X", "utf8", __file__, action, str(project)], timeout=90, capture_output=True
+        [sys.executable, "-B", "-X", "utf8", __file__, action, str(project), trial],
+        timeout=90,
+        capture_output=True,
     )
-    assert proc.returncode == 0, "isolated R3 worker failed during " + action
+    assert proc.returncode == 0, f"isolated {trial} worker failed during " + action
 
 
 def detach(ui, bv, records):
@@ -119,13 +125,13 @@ def detach(ui, bv, records):
     }
 
 
-def upgrade(folder, bv, records, guards):
-    with tempfile.TemporaryDirectory(prefix="r3-sandbox-", dir=folder.parent) as tmp:
+def upgrade(folder, bv, records, guards, trial):
+    with tempfile.TemporaryDirectory(prefix=trial + "-sandbox-", dir=folder.parent) as tmp:
         stage = Path(tmp).resolve()
         affected = stage / "受影响项目"
         backup = stage / "更新前备份"
         shutil.copytree(folder, affected)
-        r3_worker(affected, "--rollback-fixture")
+        trial_worker(affected, "--rollback-fixture", trial)
         guards()
         prior = independent.old_files(affected)
         shutil.copytree(affected, backup)
@@ -139,11 +145,12 @@ def upgrade(folder, bv, records, guards):
         guards()
         affected.rename(stage / "保留修复结果")
         backup.rename(affected)
-        r3_worker(affected, "--verify-fixture")
+        trial_worker(affected, "--verify-fixture", trial)
         assert independent.old_files(affected) == prior
         guards()
     print(
-        "grants upgrade: R3 rolled back and republished A, R4 opened affected project directly and detached only B, complete backup reopened in R3 unchanged",
+        f"grants upgrade: {trial} rolled back and republished A, current client opened affected project "
+        f"and detached only B, complete backup reopened in {trial} unchanged",
         flush=True,
     )
 
@@ -244,7 +251,8 @@ def exercise(root, pid, files):
         "grants setup: A VLESS/HY2/hopping then B VLESS imported and bound, A selected, listener and active configuration matched",
         flush=True,
     )
-    upgrade(folder, bv, records, guards)
+    for trial in TRIALS:
+        upgrade(folder, bv, records, guards, trial)
     ui = desktop.Driver(folder, evidence)
     try:
         for returning in (False, True, False):
@@ -293,8 +301,8 @@ def exercise(root, pid, files):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] in ("--rollback-fixture", "--verify-fixture"):
-        old_trial(Path(sys.argv[2]), sys.argv[1])
+    if len(sys.argv) == 4 and sys.argv[1] in ("--rollback-fixture", "--verify-fixture"):
+        old_trial(Path(sys.argv[2]), sys.argv[1], sys.argv[3])
     elif os.name == "nt":
         assert os.environ["GITHUB_ACTIONS"] == "true"
         tmp = Path(os.environ["RUNNER_TEMP"]).resolve()

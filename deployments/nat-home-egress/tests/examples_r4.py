@@ -13,9 +13,9 @@ import test_archive_list
 import test_positions
 
 
-def snap(widget, key):
+def snap(widget, key, prefix="r4"):
     widget.update()
-    target = HERE / "examples" / ("r4-" + key + ".png")
+    target = HERE / "examples" / (prefix + "-" + key + ".png")
     target.parent.mkdir(exist_ok=True)
     subprocess.run(
         ["import", "-window", str(widget.winfo_id()), "-strip", str(target)], check=True, timeout=8

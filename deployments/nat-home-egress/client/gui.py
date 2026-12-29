@@ -110,7 +110,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 4 试用")
+        root.title("智能节点工作台　修订 5.1 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -121,7 +121,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 9))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 4 试用", "Hint", "left")
+        text(header, "修订 5.1 试用", "Hint", "left")
         self.meta = tk.StringVar()
         self.status = tk.StringVar()
         button(header, "常见问题", self.open_faq, "Link", "faq", True)

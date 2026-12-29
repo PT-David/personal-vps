@@ -5,7 +5,7 @@ import uuid
 from collections import Counter
 from copy import deepcopy
 
-from common import require, unique
+from common import Refused, require, unique
 
 EXITS = ("LC", "HOME")
 TARGETS = {"LC": "ipv4.icanhazip.com", "HOME": "api.ipify.org"}
@@ -41,7 +41,7 @@ def normalize(rows):
     return result
 
 
-def compile_rules(rows, aliases, inbound_tags):
+def indexed_rules(rows, aliases, inbound_tags):
     """One GUI row becomes up to three ordered OR branches. Shared constraints stay AND."""
     result = []
     for i, row in enumerate(normalize(rows), 1):
@@ -69,9 +69,13 @@ def compile_rules(rows, aliases, inbound_tags):
                 require(values, msg + " 域名只有注释")
             groups.append({**r, field: values})
         require(groups or shared, msg + " 没有匹配条件")
-        result.extend(groups or [r])
+        result.extend((i, branch) for branch in groups or [r])
     require(result, "缺少有效业务规则。请先导入已有正常规则集或创建规则")
     return result
+
+
+def compile_rules(rows, aliases, inbound_tags):
+    return [branch for _, branch in indexed_rules(rows, aliases, inbound_tags)]
 
 
 def project():
@@ -173,6 +177,18 @@ def validate(p, inbounds):
         "当前只有测试或取参规则，缺少原安全与直连策略。请重新导入正常规则集",
     )
     return compiled
+
+
+def generation_issue(p):
+    """Check only the rule-level prerequisites. Never resolve live inputs for a preview."""
+    try:
+        # Assume referenced inbounds exist. Only failures independent of the
+        # installation are conclusive, and success is not a publishability check.
+        rows = normalize(p["rules"])
+        validate(p, {tag for row in rows for tag in row.get("inboundTag", [])})
+    except Refused as exc:
+        return "未通过生成检查。" + str(exc)
+    return ""
 
 
 def direct_dns_fallback(last):
