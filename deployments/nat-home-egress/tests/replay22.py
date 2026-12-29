@@ -98,7 +98,7 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import matrix19
 
-    for label in ("r8", "r8.1"):
+    for label in ("r8", "r8.1", "r8.2"):
         archive = CLIENT / "trials" / f"Workbench-{label}.zip"
         assert hashlib.sha256(archive.read_bytes()).hexdigest() == matrix19.TRIALS[archive.name]
         with tempfile.TemporaryDirectory() as tmp:

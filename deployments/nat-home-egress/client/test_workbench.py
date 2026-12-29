@@ -5,6 +5,7 @@ import unittest
 import uuid
 from contextlib import closing
 from copy import deepcopy
+from ipaddress import IPv4Address
 from pathlib import Path
 from unittest.mock import patch
 
@@ -741,7 +742,7 @@ class Workbench(unittest.TestCase):
 
     def test_same_output_in_new_project_version_requires_new_reference(self):
         d = self.pair()
-        with patch.object(verify, "reference", side_effect=["LC sample", "HOME sample"]):
+        with patch.object(verify, "reference", side_effect=[IPv4Address("192.0.2.12"), IPv4Address("198.51.100.1")]):
             ref = verify.establish(self.folder, self.bv)
         old, _, info = publish.current(self.folder)
         verify.check_baseline(ref, self.bv, old, info)

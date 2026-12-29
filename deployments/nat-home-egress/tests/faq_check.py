@@ -14,6 +14,19 @@ GUIDE = CLIENT / "guide.html"
 
 # Keep the UI wording and common searches discoverable together.
 QUERIES = {
+    "查看入口": "sniff",
+    "嗅探": "sniff",
+    "仅路由": "sniff",
+    "只给 IP": "sniff",
+    "metadataOnly": "sniff",
+    "没有 SNI": "sniff",
+    "QUIC": "sniff",
+    "FakeDNS": "sniff",
+    "TUN 开关与文件不一致": "tunnel",
+    "前置核心": "tunnel",
+    "此模式无法确认去向": "tunnel",
+    "保护优先": "tunnel",
+    "0/4": "tunnel",
     "查看哪些节点变了": "sourcechanges",
     "拥塞控制": "sourcechanges",
     "继承全局": "sourcechanges",

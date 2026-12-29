@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-zIeJuTs+RfsPEEx9KuI0iV6b2hN8N13VCRuGwYkBAdI='; base-uri 'none'; form-action 'none'">
-<title>常见问题　智能节点工作台　修订 8.1 试用</title>
+<title>常见问题　智能节点工作台　修订 8.2 试用</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#eff4f5;color:#163348;font:16px/1.7 "Microsoft YaHei UI","Noto Sans CJK SC",sans-serif}
@@ -49,7 +49,7 @@ footer a{margin-right:16px}
 <body>
 <main>
 <header id="top">
-<nav><strong>智能节点工作台　修订 8.1 试用</strong><a href="guide.html">查看 F1 完整操作图解</a></nav>
+<nav><strong>智能节点工作台　修订 8.2 试用</strong><a href="guide.html">查看 F1 完整操作图解</a></nav>
 <h1>常见问题</h1>
 <label for="q">按按钮名称或常用说法查找</label>
 <div class="search">
@@ -145,6 +145,19 @@ footer a{margin-right:16px}
 <p>「正在使用，配置一致」表示活动记录、运行文件和主监听进程都匹配。其他组合显示「未选用」很正常。选中工作台的行只改变查看对象。要看实际公网出口，请另做<a href="#network">联网验证</a>。</p>
 <p><b>不匹配时</b>　若当前是另一个节点，要使用目标组合时，请在 v2rayN 将它设为活动。「已选中，待重载」表示服务还没用上新配置。请在 v2rayN 手动<a href="#reload">重启服务</a>。若无法核实进程，先核对安装位置和当前会话。</p>
 </details>
+<details id="sniff" data-label="嗅探与仅路由" data-terms="嗅探 查看入口 入口与域名识别 仅路由 routeOnly destOverride metadataOnly 仅元数据 只给IP 没有SNI TLS HTTP QUIC ECH FakeDNS 排除项 第二入口 独立LAN">
+<summary>只给 IP 还能按网站分流吗？仅路由关了会怎样？</summary>
+<p><b>先看入口</b>　首页检查当前节点后，点右下「查看入口」。选中主入口、第二入口、独立 LAN 或原生 TUN，对照 GUI 预期、工作台生成版、活动副本和运行文件。未核实表示缺少证据。可读只说明文件允许识别。</p>
+<p><b>传域名和只给 IP 是两种情况。</b> SOCKS 先提交域名时，规则可直接用它。只给 IP 后，需要对应入口能读到可见的 TLS SNI、HTTP Host 或已支持的 QUIC 握手。仅元数据、排除项和关闭嗅探会限制识别。没有 SNI 或只见 ECH 外层名时，无法还原真实网站。先看其他规则，再看默认出口。</p>
+<p><b>仅路由关时仍可嗅探。</b> 识别出的域名可能替换目标 IP。仅路由开时通常保留原目标，用域名选路。FakeDNS 还原地址是例外。只有协议标记不能证明已使用地址池。</p>
+<p>本机检查不会发送测试请求。需要区分开关和运行文件时，参见<a href="#tunnel">原生 TUN 和前置核心</a>。</p>
+</details>
+<details id="tunnel" data-label="TUN 与核验范围" data-terms="TUN TUN开关与文件不一致 前置核心 前置TUN 原生TUN 已开 保护优先 此模式无法确认去向 未发送本行比较请求 0/2 0/4 mixed 未接管">
+<summary>TUN 开关与文件不一致，或可比较为零，应该怎么做？</summary>
+<p><b>先保留现有节点和保护。</b> GUI 开关不改写已导入的 Custom。开关开时旧文件可能没有入口，关后文件也可能仍有入口。核对活动副本、运行文件和服务加载时间。前置核心是单独的进程，工作台暂不支持继承。没有进程证据时显示未核实。</p>
+<p>v2rayN 7.25.6 生成原生 TUN 时，主入口和原生 TUN 共用嗅探设置，仅路由都为开。第二入口和独立 LAN 保留 GUI 的选择。</p>
+<p><b>保护优先，未请求</b>　独立取样只走单条线路。组合比较走本机主 mixed。无法排除前面的目标 IP 阻断或进程直连时，跳过该行。即使独立对照全部成功，也可能只有 0/2 或 0/4 可比较。此时没有本行故障结论，勿删保护或调整它的优先级。两种取样都不能证明真实 TUN 接管。</p>
+</details>
 <details id="reload" data-terms="重启服务 重载服务 重载 重新加载 已写入待重载 服务仍用旧配置 更新没有生效">
 <summary>写入后一定要「重启服务」吗？</summary>
 <p>只更新了其他组合，当前活动副本没变，可以继续使用。若更新了当前活动副本，等写入完成后，在 v2rayN 手动点「重启服务」。这可能短暂中断连接。</p>
@@ -153,7 +166,7 @@ footer a{margin-right:16px}
 <details id="network" data-terms="联网验证 可选出口验证 双出口验证 联网建立对照 联网比较当前组合 对照过期 出口地址 查看IP 复制脱敏结果 灰色">
 <summary>如何联网验证出口？为什么比较按钮是灰色的？</summary>
 <p>在「设置与诊断」选已生成的组合，打开「可选出口验证」。只打开窗口不联网。主动点「联网建立对照」，按表中代理出口分别取样。普通节点活动时也能取样，无需开启 TUN。</p>
-<p>让目标 Custom 在 v2rayN 生效，点「重新核对加载」。至少有一个出口具备有效对照、明确的检测规则，且当前组合加载一致时，才能点「联网比较当前组合」。比较只走核实过的主监听。只用两条线路时无需增设其他出口。</p>
+<p>让目标 Custom 在 v2rayN 生效，点「重新核对加载」。至少有一个出口具备有效对照、明确的检测规则，且当前组合加载一致时，才能点「联网比较当前组合」。比较只走核实过的主监听。遇到「保护优先，未请求」请先看<a href="#tunnel">核验范围</a>。只用两条线路时无需增设其他出口。</p>
 <p>若提示规则未确认，点「预览修复」看原行号、可能先命中的去向和优先级。只有明确同意这些检测站先于原来的阻断和直连时，才点「应用到草稿」。可取消或撤销。涉及共用规则集的组合，保存并更新后需重启活动服务、重建对照。<a href="guide.html#fix-rules">检测规则图解</a></p>
 </details>
 <details id="observations" data-terms="逐出口核验 仅凭 IP 无法区分 同 IP 相同IP 地址变化 动态地址 缺少对照 规则未确认 部分完成 比较请求失败 本次记录 受影响规则">
@@ -300,10 +313,10 @@ footer a{margin-right:16px}
 <p><b>只想验证是否仍依赖旧目录</b>　确认为停用的普通旧目录后，每次只将一个旧目录在原位置加上 <code>.停用核对</code> 后缀，记下原名。重新打开当前工作台，只读核对项目和绑定。关闭后改回原名。若原名已被重新创建，保留两份，停止操作，切勿覆盖或合并。</p>
 <p>跳过链接、归属不明的文件和外部路径。核对通过也请保留原件。<a href="#upgrade">看迁移与回退条件</a></p>
 </details>
-<details id="upgrade" data-label="升级与回退" data-terms="修订3 修订4 修订5 修订5.1 修订6 修订6.1 修订7 迁移旧设置 旧版2.0 original-v3 升级回退 退回旧版 升级前备份 迁移原件">
+<details id="upgrade" data-label="升级与回退" data-terms="修订3 修订4 修订5 修订5.1 修订6 修订6.1 修订7 修订8 修订8.1 修订8.2 迁移旧设置 旧版2.0 original-v3 升级回退 退回旧版 升级前备份 迁移原件">
 <summary>升级要点「迁移旧设置」吗？想退回旧程序怎么办？</summary>
-<p>从修订 3、4、5、5.1、6 或修订 6.1 升级<b>无需重新绑定</b>。先关闭旧版，保留旧程序。将整个 VPS-P3D2 数据目录和同一时点的 v2rayN 自定义副本私密备份到目录外。</p>
-<p>将修订 8.1 试用包完整解压到新目录，双击 start.cmd。核对版本、规则、草稿和绑定。早期单套项目仍引用「原规则」，首次转换写入前会保留 <code>original-v3</code>。</p>
+<p>从修订 3、4、5、5.1、6、修订 6.1、7、8 或 8.1 升级<b>无需重新绑定</b>。先关闭旧版，保留旧程序。将整个 VPS-P3D2 数据目录和同一时点的 v2rayN 自定义副本私密备份到目录外。</p>
+<p>将修订 8.2 试用包完整解压到新目录，双击 start.cmd。核对版本、规则、草稿和绑定。早期单套项目仍引用「原规则」，首次转换写入前会保留 <code>original-v3</code>。</p>
 <p>只有空节点库想引入旧版 2.0 设置时，才在「设置与诊断」点「迁移旧设置」。先核准旧节点与出口分组，再确认迁移。仅引入可核实的节点引用，仍需核对规则，旧目录和历史保留。</p>
 <p><b>需要退回旧程序时</b>　先关闭工作台，备份现状。在隔离环境用升级前完整备份和对应版本核对。原件不包含外部自定义副本或 v2rayN 数据库。不能核实副本时先暂停写入，不要用旧程序直接打开新版项目。<a href="guide.html#upgrade">看完整回退步骤</a></p>
 </details>

@@ -16,6 +16,7 @@ import unittest
 import uuid
 from contextlib import closing, contextmanager
 from copy import deepcopy
+from ipaddress import IPv4Address
 from pathlib import Path
 from unittest.mock import patch
 
@@ -409,7 +410,7 @@ class Cases(unittest.TestCase):
         ]
         generated = digest(compose.generate(self.p)[self.vl])
         ref = verify.Baseline(
-            time.monotonic(), dict(LC="left", HOME="right"), self.vl, self.root.name, "rev", generated
+            time.monotonic(), dict(LC=IPv4Address("192.0.2.12"), HOME=IPv4Address("198.51.100.1")), self.vl, self.root.name, "rev", generated
         )
         obs = dict(address=LOCAL, port=self.port)
         with (
@@ -420,7 +421,7 @@ class Cases(unittest.TestCase):
             patch.object(verify, "_selection", return_value=("mock", "selected", "")),
             patch.object(verify, "running", return_value=obs),
             patch.object(verify, "observe", return_value=obs) as observe,
-            patch.object(verify, "query", side_effect=["left", "right"]) as query,
+            patch.object(verify, "query", side_effect=list(ref.values.values())) as query,
         ):
             self.assertRaisesRegex(
                 Refused,

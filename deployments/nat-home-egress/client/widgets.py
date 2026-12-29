@@ -139,7 +139,7 @@ def text(parent, msg, style="Text", side=None, fill=None, **kw):
 # Names reused by another view (such as refresh) are matched by caption instead.
 _HINTS = {
     "重新识别": "按内容重新核对导入副本。只读，结果见首页的副本状态，不会绑定或写入。",
-    "check": "核对 v2rayN 当前选择、运行配置和本地监听进程。不会切换节点或测试公网。结果见首页。",
+    "check": "核对当前选择、入口嗅探、运行配置和本地监听。检查后点底部「查看入口」。不会切换节点或访问公网。",
     "primary": "按首页选中组合预览保存范围。待补写的副本请主动勾选，确认后在首页核对。",
     "save": "按正在编辑的规则集预览。核对受影响组合，待补写的副本需主动勾选。",
     "bind": "核实导入副本并授权今后更新。确认前请看记录和文件尾号，完成后到首页查看。",

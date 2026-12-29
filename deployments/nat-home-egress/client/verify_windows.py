@@ -14,6 +14,8 @@ from pathlib import Path
 import books
 import egress
 import compose
+import inbound_check
+import inbounds
 import nodes
 import policy
 import probes
@@ -144,13 +146,9 @@ def inspect_all(folder, loc, *, local=None):
     check("程序与核心版本", lambda: sources.check_version(loc))
     app = check("全局设置", lambda: sources.app_settings(root))
     if app:
-        tun = app.get("TunModeItem", {})
-        report["tun"] = (
-            "未启用"
-            if not tun.get("EnableTun")
-            else ("前置核心" if tun.get("EnableLegacyProtect", True) else "原生")
-        )
-        report["strictRequested"] = bool(tun.get("EnableTun") and tun.get("StrictRoute", True))
+        report["tun"] = inbound_check.attempt(lambda: inbounds.tun_mode(app), inbounds.UNKNOWN)
+        report["strictRequested"] = inbound_check.attempt(
+            lambda: bool(app["TunModeItem"]["EnableTun"] and app["TunModeItem"].get("StrictRoute", True)))
     check("只读节点库", lambda: sources.profiles(root))
     check("全局入站与防护", lambda: compose.baseline(root, sources.app_settings(root)))
     process_code = "process"
@@ -167,6 +165,7 @@ def inspect_all(folder, loc, *, local=None):
     profile = check("读取活动项", lambda: _profile(root))
     if profile and local is not None:
         local.update(kind=profile[2], active=profile[1])
+    records = None
     if snapshot and loc == snapshot[1]["location"]:
         directory, p, manifest = snapshot
         if seen:
@@ -231,6 +230,19 @@ def inspect_all(folder, loc, *, local=None):
                     egress="未验证",
                 )
             )
+    report["inboundCheck"] = inbound_check.inspect(
+        folder, loc, app, profile, snapshot, records, seen, owner,
+        all(report["steps"].get(k) == "通过" for k in ("程序与核心版本", "全局入站与防护")),
+    )
+    if report["inboundCheck"]["changed"]:
+        report["steps"]["读取时的一致性"] = report["inboundCheck"]["action"]
+        report["tun"] = inbounds.UNKNOWN
+        report.pop("strictRequested", None)
+        runtime = None
+        for row in report["modes"]:
+            row.update(loaded=False, code="unknown")
+        if local is not None:
+            local.clear()
     return report, runtime
 
 
@@ -286,6 +298,15 @@ def check_baseline(baseline, mid, root, info):
     )
     scope = baseline.targets if baseline.targets is not None else policy.TARGETS
     require(baseline.values and set(baseline.values) <= scope.keys(), "对照缺失，请重新取样")
+    for value in baseline.values.values():
+        unicast(value)
+
+
+def unicast(value):
+    """Samples and measurements must each describe one IPv4 host. query also checks public scope."""
+    require(isinstance(value, ipaddress.IPv4Address) and not value.is_multicast,
+            "未得到单一公网 IPv4，无法判断出口")
+    return value
 
 
 def _rule_state(p, config):
@@ -302,9 +323,13 @@ def _rule_state(p, config):
         rules[len(prefix) : len(prefix) + len(indexed)] == [r for _, r in indexed],
         "生成文件中的路由与待核对规则不同，未发送请求",
     )
-    protected = [k for k, v in targets.items() if v and any(not probes.disjoint(g, v) for g in prefix)]
-    for key in protected:
-        positions.pop(key, None)
+    guard_rows = {}
+    for key, domain in targets.items():
+        if domain:
+            possible = tuple(i for i, g in enumerate(prefix, 1) if not probes.disjoint(g, domain))
+            if possible:
+                guard_rows[key] = possible
+                positions.pop(key, None)
     missing = [
         tag
         for tag, domain in targets.items()
@@ -316,7 +341,8 @@ def _rule_state(p, config):
         rule_positions=positions,
         rule_inbounds=sorted(inbounds),
         conflicts=conflicts,
-        protected=protected,
+        protected=list(guard_rows),
+        guardRows=guard_rows,
         missing=missing,
     )
 
@@ -519,7 +545,7 @@ def query(host, port, domain, auth=""):
         ip = ipaddress.ip_address(result.strip().decode("ascii"))
     except ValueError:
         raise Refused("回显服务未返回单一 IP，请稍后重建对照") from None
-    require(ip.version == 4 and ip.is_global, "未得到公网 IPv4，无法判断出口")
+    require(unicast(ip).is_global, "未得到公网 IPv4，无法判断出口")
     return ip
 
 
@@ -599,7 +625,19 @@ FAILED = "比较请求失败"
 NO_SAMPLE = "缺少对照"
 BLOCKED = "规则未确认"
 NO_STATION = "缺检测站"
-UNPROVEN = "保护规则待核对"
+UNPROVEN = "保护优先，未请求"
+NO_PROOF = "此模式无法确认去向，未发送本行比较请求"
+
+
+def guard_reason(rows):
+    labels = {1: "UDP 阻断", 2: "目标 IP 阻断", 3: "进程 DNS", 4: "进程直连", 5: "入口 DNS"}
+    return "无法排除" + "、".join(f"第 {i} 条{labels[i]}" for i in rows) + "先命中"
+
+
+def require_comparable(route):
+    if not route["rule_positions"] and route["protected"]:
+        raise Refused(NO_PROOF + "。" + guard_reason(route["guardRows"][route["protected"][0]]))
+    require(route["rule_positions"], "无法确认回显站的首条命中，请预览检测规则。未发送比较请求")
 
 
 def repeated(values):
@@ -610,10 +648,10 @@ def unavailable(tag, route, baseline):
     """One source of truth for the skipped row and the preflight explanation."""
     if not route["targets"].get(tag):
         return NO_STATION
-    if baseline and tag not in baseline.values:
-        return NO_SAMPLE
     if tag in route["protected"]:
         return UNPROVEN
+    if baseline and tag not in baseline.values:
+        return NO_SAMPLE
     if tag not in route["rule_positions"]:
         return BLOCKED
     return None
@@ -664,9 +702,9 @@ def establish(folder, mid, progress=None):
         check()
         try:
             if policy.TARGETS.get(tag) == domain:
-                values[tag] = reference(loc, config, tag)
+                values[tag] = unicast(reference(loc, config, tag))
             else:
-                values[tag] = reference(loc, config, tag, domain)
+                values[tag] = unicast(reference(loc, config, tag, domain))
         except (Refused, OSError, ValueError, subprocess.SubprocessError):
             # An unreachable station affects this row only. Never retry with
             # an alternate exit or fall back to a machine-wide proxy.
@@ -693,7 +731,7 @@ def compare(folder, mid, baseline, progress=None, *, on_ip=None, expected_runtim
         (baseline.targets if baseline.targets is not None else policy.TARGETS) == targets,
         "检测目标已改变，请重新建立对照",
     )
-    require(route["rule_positions"], "无法确认回显站的首条命中，请预览检测规则。未发送比较请求")
+    require_comparable(route)
     first = running(folder, mid)
     if expected_runtime is not None and expected_runtime != digest((root.name, first)):
         raise Gate("reload", "核对后监听进程发生变化，请重新核对加载。未发送比较请求")
@@ -722,7 +760,7 @@ def compare(folder, mid, baseline, progress=None, *, on_ip=None, expected_runtim
             if progress:
                 progress(tag, "正在比较出口")
             try:
-                observed[tag] = query(first["address"], first["port"], domain)
+                observed[tag] = unicast(query(first["address"], first["port"], domain))
             except (Refused, OSError, ValueError, subprocess.SubprocessError):
                 result[tag] = FAILED
             check()

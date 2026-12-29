@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 TRIALS = {
+    "Workbench-r8.2.zip": "52c9b2bec70792bfacbc6d122e58ac3bf03ee9934d66ad88f47146a58e200725",
     "Workbench-r8.zip": "7ec612594a4b4cbdfc23c8d175b50c5ad54bd2c4e9a0cac8694d81999ae45271",
     "Workbench-r8.1.zip": "3d5cf378024dab26a1ba69858f0a326316e1517c01c3194ec80e0560964628ca",
 }

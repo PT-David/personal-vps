@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import egress
 import books
+import inbounds as inbound_policy
 import nodes
 import policy
 import sources
@@ -37,8 +38,8 @@ def baseline(root, app):
         "当前有额外分片处理，未适配，保留原配置",
     )
     require(
-        not (tun["EnableTun"] and tun.get("EnableLegacyProtect", True)),
-        "检测到单独的前置 TUN 核心，无法证明完整继承。请保留原配置与防护",
+        inbound_policy.tun_mode(app) != "前置核心",
+        "GUI 选择前置 TUN 核心，工作台暂不支持继承。请保留原配置与防护",
     )
     port = mixed(app, live)
     item = app["Inbound"][0]
@@ -53,6 +54,7 @@ def baseline(root, app):
         {i["tag"] for i in ins} == expected and len(ins) == len(expected),
         "运行入站与 GUI 的 mixed、局域网或 TUN 设置不一致。未复制未知入站",
     )
+    inbound_policy.validate(app, live)
     for i in ins:
         tag = i["tag"]
         if tag == "tun":
@@ -70,22 +72,6 @@ def baseline(root, app):
             require(
                 i.get("settings", {}).get("udp") == item["UdpEnabled"],
                 "入站 UDP 与 GUI 设置不符，请等待重载",
-            )
-        if "SniffingEnabled" in item:
-            sniff = i.get("sniffing", {})
-            expected_dest = set(item.get("DestOverride") or [])
-            if app["SimpleDNSItem"].get("FakeIP"):
-                expected_dest.add("fakedns")
-            require(
-                sniff.get("enabled") == item["SniffingEnabled"]
-                and (
-                    not item["SniffingEnabled"]
-                    or (
-                        set(sniff.get("destOverride") or []) == expected_dest
-                        and bool(sniff.get("routeOnly")) == (bool(item.get("RouteOnly")) or tun["EnableTun"])
-                    )
-                ),
-                "入站嗅探与 GUI 的 DNS 或路由设置不一致，请检查重载状态",
             )
         if tag == "socks3" and item.get("User") and item.get("Pass"):
             require(
@@ -252,12 +238,10 @@ def dns_for(p, app, hosts, servers, raw):
             buckets[key].append(v)
     fake = None
     if sd.get("FakeIP"):
-        selected = list(buckets) if sd.get("GlobalFakeIp") else ["proxy", "pgeo"]
+        selected = list(buckets) if sd.get("GlobalFakeIp") is not False else ["proxy", "pgeo"]
         domains = [v for k in selected for v in buckets[k]]
         if domains:
-            pool = sd["FakeIPRange"]
-            total = ipaddress.ip_network(pool).num_addresses - 1
-            fake = dict(ipPool=pool, poolSize=total if 0 < total < 2**63 - 1 else 65535)
+            fake = inbound_policy.fake_pool(sd)
             append(["fakedns"], domains)
     for key in ("proxy", "local", "pgeo", "lgeo", "expected"):
         local = key in ("local", "lgeo", "expected")

@@ -36,6 +36,12 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 - 单路超时、拒绝、缺对照或规则不确定时，保留其他行的结果。对照或实测内重复 IP 的相关行标为无法区分。地址变化须另行确认。`probe_ui.remember` 只保留本进程最近 12 条摘要，含组合、版本、线路、站点及状态，不含 IP。脱敏导出以序号代替出口标签。
 - `progress(tag,message)` 只传出口代号和阶段。可选的 `on_ip(tag,ip)` 仅在每项比较通过运行状态复核后向本机界面传递本次实测 IPv4，和对照值分别显示。用户可以点选单个地址复制。地址不写入项目、磁盘日志或 `verification_ui.redacted(app)` 的脱敏结果。关闭程序后内存中的对照及比较记录失效。
 
+## 修订 8.2 的入口检查
+
+- `inbounds.expectation` 依据 7.25.6 的 `GenInbounds` 和 `BuildInbound` 逐入口推导，仅原生 TUN 与主入口共用嗅探对象。`inbounds.validate` 核对开关、目标协议、仅元数据、排除项、仅路由和 FakeDNS。生成保留原入站对象和全部五条前置保护。两侧都未声明嗅探的旧精简文件原样保留，证据不足时显示未核实。
+- `inspect_desktop` 的 `inboundCheck` 按当前活动编号核对唯一 GUID 副本、已绑定生成版和运行文件。只返回固定字段和预定义值。附加 TCP 监听按主进程及创建时间比对。Windows 只读查询该实例的同源前置进程，文件残留不代表正在运行。没有 TCP 监听证据的 TUN 和实际流量保持未核实。检查期间文件变化时撤回本次判断。
+- `_rule_state.guardRows` 按入口、网络、端口和已知条件逐条保留无法排除的保护位置。`compare` 仅通过主 mixed 核验已证明安全的 HTTPS 目标，取样和比较都拒绝组播。`network.tunTraffic` 不根据代理请求推断接管。新字段不改变项目、规则集、草稿、绑定或历史的存储格式。
+
 ## 修订 8.1 的 HY2 核心选择
 
 - 对照 [GetCoreType](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Manager/AppManager.cs#L666-L675) 和 [CoreStart](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Manager/CoreManager.cs#L179-L188)，仅对配置版本 4 的 HY2 解析本条记录。显式核心优先。SQLite 有列且值为 NULL 才查协议项，未配置时采用 7.25.6 的 Xray 默认值。缺列、非法类型、重复 HY2 选项或未知核心会停止转换。只把合法内部分享中省略的可空属性还原为留空。依据为 [InnerFmt](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Handler/Fmt/InnerFmt.cs#L226-L281) 与 [JsonUtils](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Common/JsonUtils.cs#L112-L128)。

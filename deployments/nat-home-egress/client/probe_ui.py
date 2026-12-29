@@ -78,7 +78,7 @@ class Rows:
     def __init__(self, win):
         self.win = win
         head = line(win.body, style="Bar", space=(4, 0), pad=(9, 4, 26, 4))
-        for i, label in enumerate(("出口与回显站", "① 独立对照 IP", "② 当前组合 IP", "本次观测")):
+        for i, label in enumerate(("出口与回显站", "① 独立对照 IP", "② 主 mixed 实测 IP", "本次观测")):
             head.columnconfigure(i, weight=1, uniform="col")
             ttk.Label(head, text=label, style="Bar.TLabel").grid(row=0, column=i, sticky="w")
         frame = ttk.Frame(win.body)
@@ -222,6 +222,13 @@ class Rows:
         view = books.for_mode(p, mid)
         node = p["nodes"][mode["selected"][tag]]
         result = win.values["comparison"][tag].get()
+        reasons = []
+        if win.state_info and tag in win.state_info["protected"]:
+            reasons = [
+                ("本机主 mixed", verify.NO_PROOF + "。"),
+                ("原生 TUN 保护", verify.guard_reason(win.state_info["guardRows"][tag]) + "。请保留保护规则。"),
+                ("范围", "独立对照只使用单条线路。当前组合与真实 TUN 接管均未核实。"),
+            ]
         fields(
             win,
             "线路与影响范围",
@@ -234,6 +241,7 @@ class Rows:
                 ("端口跳跃", "开启" if node["kind"] == "HY2-hop" else "关闭"),
                 ("检测站", win.targets[tag] or "未分配"),
                 ("观测", result),
+                *reasons,
                 "引用此出口的规则",
                 ("", egress.impact(view, tag)),
                 ("", "只列出明确引用。条件可能重叠，首条命中优先。请用试匹配核对具体网站。"),

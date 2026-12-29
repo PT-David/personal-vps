@@ -202,6 +202,8 @@ def redacted(app):
             result[key] = value
     result["steps"] = {k: ("通过" if v == "通过" else "未通过") for k, v in source.get("steps", {}).items()}
     result["modes"] = []
+    if source.get("inboundCheck"):
+        result["inboundCheck"] = source["inboundCheck"]
     if source.get("hy2Sources"):
         result["hy2Sources"] = source["hy2Sources"]
     if getattr(app, "hy2_checked", None):
@@ -248,6 +250,8 @@ def redacted(app):
             activity=code,
             baseline="有效" if valid else "未建立或无效",
             reference={str(i): v for i, v in enumerate(data["sample"].values(), 1)},
+            comparisonPath="本机主 mixed",
+            tunTraffic="未核实",
             comparison={str(i): comparison[k] for i, k in enumerate(data["sample"], 1)},
             result=outcome,
         )
@@ -408,7 +412,8 @@ class Panel(Dialog):
         self.activity.set(
             f"v2rayN 当前选中　{self.app.active_summary}　核对目标「{info['target']}」{suffix}"
         )
-        self.tun.set("TUN 已启用" if info["tun"] else "TUN 未开启，无需开启")
+        self.tun.set("仅核对本机 mixed，未验证 TUN 接管" if info["tun"] or info["protected"]
+                     else "本机 mixed，无需开启 TUN")
         self.loading.set(
             REASONS.get(info["code"], "未核对")
             + "。"
@@ -421,8 +426,13 @@ class Panel(Dialog):
         self.rule_btn.pack_forget()
         if info.get("source_changed"):
             self.source_btn.pack(side="right")
-        if info["rules_ok"]:
-            self.rules.set(f"{count} 个出口的检测规则就绪　·　仅请求下表 HTTPS 回显站")
+        if info["protected"] and not ready and not self.repairable():
+            rows = info["guardRows"][info["protected"][0]]
+            self.rules.set(f"可比较 0/{count}　" + verify.guard_reason(rows))
+            if self.app.validation["summary"] == IDLE:
+                self.app.validation["summary"] = "仅可独立取样，保留原生 TUN 防护"
+        elif info["rules_ok"]:
+            self.rules.set(f"{count} 个出口的检测规则就绪，仅请求下表 HTTPS 回显站")
             self.rule_btn.configure(text="规则已就绪")
         else:
             labels = []
@@ -435,7 +445,7 @@ class Panel(Dialog):
                 if not self.targets[tag]:
                     msg = "未分配检测站"
                 elif tag in info["protected"]:
-                    msg = "无法排除前置保护规则"
+                    msg = verify.guard_reason(info["guardRows"][tag])
                 else:
                     check = checks[tag]
                     row = f"第 {check['number']} 条" if check["number"] else ""
@@ -483,6 +493,8 @@ class Panel(Dialog):
             return ""
         if info["code"] in ("source", "config"):
             return "先核实当前组合的来源和设置，再重新建立对照。"
+        if info["protected"] and not info["rule_positions"]:
+            return verify.NO_PROOF + "。独立取样不经过当前组合。"
         if not self.app.reference:
             return (
                 "可先预览修复，保存更新并重载后再取样。"
@@ -526,8 +538,10 @@ class Panel(Dialog):
             addresses = (ref.values if key == "sample" else state["measured"]) if ref else {}
             for tag, var in results.items():
                 status = state[key][tag]
-                if key == "comparison" and status == "未请求" and self.state_info:
-                    status = verify.unavailable(tag, self.state_info, ref) or status
+                if key == "comparison" and status in ("未请求", verify.UNPROVEN) and self.state_info:
+                    status = verify.unavailable(tag, self.state_info, ref) or "未请求"
+                    # The same protected row must remain explicit in the safe export.
+                    state[key][tag] = verify.UNPROVEN if status == verify.UNPROVEN else "未请求"
                 var.set(status)
                 self.ips[key][tag].set(str(addresses.get(tag, "")))
         self.rows.styles()
@@ -717,7 +731,7 @@ class Panel(Dialog):
                 require(local["code"] == "ready", local["detail"])
                 if not expected_runtime or local["runtime"] != expected_runtime:
                     raise verify.Gate("reload", "核对后监听进程发生变化，请重新核对加载。未发送比较请求")
-                require(local["rule_positions"], "请先核对检测规则，未发送比较请求")
+                verify.require_comparable(local)
                 return verify.compare(
                     app.folder, mid, ref, progress, on_ip=on_ip, expected_runtime=local["runtime"]
                 )
@@ -811,7 +825,7 @@ class Panel(Dialog):
         matched = counts.count(verify.MATCH)
         if matched == total:
             title = OK if total == 2 else f"{total} 个出口本次观测均与对照一致"
-            return title, "仅核对表中检测站的本次 IP。", "通过", "符合预期"
+            return title, "经本机主 mixed 比较检测站 IP，未验证 TUN 接管。", "通过", "符合预期"
         if verify.FAILED in counts or any(
             x in counts for x in (verify.NO_SAMPLE, verify.NO_STATION, verify.UNPROVEN, verify.BLOCKED)
         ):
@@ -825,7 +839,8 @@ class Panel(Dialog):
                 names += f" 等 {len(issues)} 个出口"
             return (
                 f"比较未完成　·　{matched}/{total} 个出口与对照一致",
-                f"{names} 未完成。请核对线路、检测规则或重新取样。",
+                (verify.NO_PROOF + "。点出口查看原因。" if verify.UNPROVEN in counts
+                 else f"{names} 未完成。请核对线路、检测规则或重新取样。"),
                 "部分完成",
                 "部分完成",
             )
