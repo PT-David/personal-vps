@@ -99,6 +99,14 @@ class Faq(unittest.TestCase):
         panel = faq_ui.show(SimpleNamespace(root=root))
         root.update()
         self.assertIs(panel.previous, form)
+        self.assertIs(root.grab_current(), panel)
+        # Windows redirects focus back to a visible modal that owns the grab.
+        # Simulate a dismissed panel with deferred destruction: explicitly end
+        # modality, move to another field, then check the delayed destroy path.
+        panel.grab_release()
+        panel.withdraw()
+        root.update()
+        self.assertIsNone(root.grab_current())
         other.focus_force()
         root.update()
         self.assertIs(root.focus_get(), other)

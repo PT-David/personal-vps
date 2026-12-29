@@ -2,7 +2,7 @@
 
 [下载 Windows ZIP](../client/trials/Workbench-r6.1.zip)　·　[修订 6 原始记录](REVISION6.md)　·　[PR #17 复审要求](https://github.com/PT-David/personal-vps/pull/17#issuecomment-8176264097)　·　[PR #15 补充反例](https://github.com/PT-David/personal-vps/pull/15#issuecomment-8176261171)
 
-**本次复核范围为第二阶段。** 从修订 6 的 `bb7418254fded8b2ec265baca8050e2be03a6d85` 继续，保留修订 5.1 基线与两张预览窗口的布局。ZIP 共 76 个文件，806613 字节。SHA-256 为 `b325a8df49edf706a1a8656196f0cb33febc12b88a954a8fcf7f4462d943aab5`。Windows 作业、最终提交和独立复核交接见 [PR #17](https://github.com/PT-David/personal-vps/pull/17)。
+**本次复核范围为第二阶段。** 从修订 6 的 `bb7418254fded8b2ec265baca8050e2be03a6d85` 继续，保留修订 5.1 基线与两张预览窗口的布局。ZIP 共 76 个文件，806772 字节。SHA-256 为 `4e94bbfd45033f6f95017eb6f7efe9b36eb7bad974deaf223a64938054687686`。Windows 作业、最终提交和独立复核交接见 [PR #17](https://github.com/PT-David/personal-vps/pull/17)。
 
 ## 小窗口里的三行组合
 
@@ -35,6 +35,8 @@
 
 **窗口清理回归**　[首轮 Windows 作业](https://github.com/PT-David/personal-vps/actions/runs/52520539680/job/162488583019) 在比较用例起始处报 `Tcl_AsyncDelete`。在独立进程延后自动回收，复跑 20 个存档测试，初包留有 8 个已关闭的 Tk 根对象。改为销毁窗口后在界面线程回收，并在新用例启动 Xray 子进程前再次回收。[复现检查](tk_cleanup.py) 要求全部根对象在主线程回收。此补丁只改试验夹具，未调整业务逻辑或减少断言。
 
+**帮助焦点的反向测试**　[第二轮 Windows 作业](https://github.com/PT-David/personal-vps/actions/runs/52521643960/job/162492293635) 已跑完 209 项，三档缩放的 Esc 返回与实际翻页全部通过。唯一失败在销毁帮助前，测试让被模态窗口拦住的输入框取得焦点，Windows 此时仍把输入留给帮助搜索框。用例改成先验证模态状态，释放抓取并收起帮助，确认焦点已移到另一字段后再执行延迟销毁。保留销毁前后原有焦点断言和未调用旧字段 focus_set 的断言。常规 Esc 路径仍在帮助可见、持有抓取的状态下验证。
+
 **证据边界**　截图来自 Linux 在独立 Xvfb 中实际运行的 ZIP，使用合成项目、模拟客户端和 Tk 缩放，字体沿用像素大小。原生 Windows 运行同一包的测试，并使用隔离 WPF 与 Xray。实体多屏 DPI、输入法、用户桌面及公网出口不在这组证据内。未改 VPS、PPM 或真实客户端。
 
 ## 复跑
@@ -47,7 +49,7 @@ out=$(mktemp -d)
 tests=$(cd ../tests && pwd)
 python3 -B ../tests/bundle.py --extract-test "$out/trial"
 python3 -I -B -X utf8 ../tests/screens61.py trials/Workbench-r6.zip "$out/before" --baseline
-python3 -I -B -X utf8 ../tests/screens61.py trials/Workbench-r6.1.zip "$out/after" --sha256 b325a8df49edf706a1a8656196f0cb33febc12b88a954a8fcf7f4462d943aab5
+python3 -I -B -X utf8 ../tests/screens61.py trials/Workbench-r6.1.zip "$out/after" --sha256 4e94bbfd45033f6f95017eb6f7efe9b36eb7bad974deaf223a64938054687686
 (cd "$out/trial" && xvfb-run -a python3 -I -B -X utf8 "$tests/tk_cleanup.py")
 (cd "$out/trial" && bash "$tests/focus61.sh")
 (cd "$out/trial" && xvfb-run -a -s '-screen 0 1600x1000x24' python3 -B -X utf8 -m unittest -v)
