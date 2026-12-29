@@ -2,7 +2,7 @@
 
 [下载 Windows ZIP](../client/trials/Workbench-r6.1.zip)　·　[修订 6 原始记录](REVISION6.md)　·　[PR #17 复审要求](https://github.com/PT-David/personal-vps/pull/17#issuecomment-8176264097)　·　[PR #15 补充反例](https://github.com/PT-David/personal-vps/pull/15#issuecomment-8176261171)
 
-**本次复核范围为第二阶段。** 从修订 6 的 `bb7418254fded8b2ec265baca8050e2be03a6d85` 继续，保留修订 5.1 基线与两张预览窗口的布局。ZIP 共 76 个文件，806389 字节。SHA-256 为 `e8d49c14f21af5c8417c1d25526a8572552c2df974b3238aed54c5bbb56359cb`。Windows 作业、最终提交和独立复核交接见 [PR #17](https://github.com/PT-David/personal-vps/pull/17)。
+**本次复核范围为第二阶段。** 从修订 6 的 `bb7418254fded8b2ec265baca8050e2be03a6d85` 继续，保留修订 5.1 基线与两张预览窗口的布局。ZIP 共 76 个文件，806613 字节。SHA-256 为 `b325a8df49edf706a1a8656196f0cb33febc12b88a954a8fcf7f4462d943aab5`。Windows 作业、最终提交和独立复核交接见 [PR #17](https://github.com/PT-David/personal-vps/pull/17)。
 
 ## 小窗口里的三行组合
 
@@ -33,6 +33,8 @@
 
 [帮助返回测试](../client/test_result_ui.py) 在展开的比较页滚动，记录输入、选择和滚动区间。打开 FAQ 检查搜索框焦点，Esc 后检查原画布焦点、原输入和完整滚动区间，再按 Page Down 验证实际翻页。独立 1600×1000 Xvfb，指针分别置于 (500,300) 和 (1450,900)，100% / 125% / 150% 各一次。无窗口管理器 6/6，xfwm4 6/6。
 
+**窗口清理回归**　[首轮 Windows 作业](https://github.com/PT-David/personal-vps/actions/runs/52520539680/job/162488583019) 在比较用例起始处报 `Tcl_AsyncDelete`。在独立进程延后自动回收，复跑 20 个存档测试，初包留有 8 个已关闭的 Tk 根对象。改为销毁窗口后在界面线程回收，并在新用例启动 Xray 子进程前再次回收。[复现检查](tk_cleanup.py) 要求全部根对象在主线程回收。此补丁只改试验夹具，未调整业务逻辑或减少断言。
+
 **证据边界**　截图来自 Linux 在独立 Xvfb 中实际运行的 ZIP，使用合成项目、模拟客户端和 Tk 缩放，字体沿用像素大小。原生 Windows 运行同一包的测试，并使用隔离 WPF 与 Xray。实体多屏 DPI、输入法、用户桌面及公网出口不在这组证据内。未改 VPS、PPM 或真实客户端。
 
 ## 复跑
@@ -45,7 +47,8 @@ out=$(mktemp -d)
 tests=$(cd ../tests && pwd)
 python3 -B ../tests/bundle.py --extract-test "$out/trial"
 python3 -I -B -X utf8 ../tests/screens61.py trials/Workbench-r6.zip "$out/before" --baseline
-python3 -I -B -X utf8 ../tests/screens61.py trials/Workbench-r6.1.zip "$out/after" --sha256 e8d49c14f21af5c8417c1d25526a8572552c2df974b3238aed54c5bbb56359cb
+python3 -I -B -X utf8 ../tests/screens61.py trials/Workbench-r6.1.zip "$out/after" --sha256 b325a8df49edf706a1a8656196f0cb33febc12b88a954a8fcf7f4462d943aab5
+(cd "$out/trial" && xvfb-run -a python3 -I -B -X utf8 "$tests/tk_cleanup.py")
 (cd "$out/trial" && bash "$tests/focus61.sh")
 (cd "$out/trial" && xvfb-run -a -s '-screen 0 1600x1000x24' python3 -B -X utf8 -m unittest -v)
 xvfb-run -a python3 -B -X utf8 ../tests/stage2.py

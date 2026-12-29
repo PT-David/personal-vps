@@ -1,5 +1,6 @@
 """Synthetic archives with verified manifests only. No real nodes, client profiles or network."""
 
+import gc
 import tempfile
 import unittest
 import uuid
@@ -15,6 +16,9 @@ from common import Refused, atomic, digest
 
 class ArchiveScope(unittest.TestCase):
     def setUp(self):
+        # Both archive suites create standalone Tk roots, without gui.App.
+        # Run after destroy and all later cleanups on Tk's owning thread.
+        self.addCleanup(gc.collect)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         # Windows TEMP may use an 8.3 spelling. Start with the canonical fixture
