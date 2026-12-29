@@ -1,7 +1,8 @@
 # Windows CI only. Use the official WPF context menu in a new synthetic portable instance.
-param([int]$AppId,[string]$ResultDir,[string]$Activate)
+param([int]$AppId,[string]$ResultDir,[string]$Activate,[switch]$SaveSyntheticHy2)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $AppId -le 0) { throw 'CI fixture required' }
+if ($SaveSyntheticHy2 -and $Activate -cne 'A3 HY2 inherited') { throw 'Expected the exact issue 22 fixture' }
 $client = Get-Process -Id $AppId
 if (-not ($client.Path.StartsWith($env:RUNNER_TEMP + '\') -and $client.Name -eq 'v2rayN')) {
     throw 'Expected an isolated portable fixture'
@@ -93,7 +94,10 @@ foreach ($i in $indices) {
         if ($cell -and $cell.Current.IsKeyboardFocusable) { $cell.SetFocus() } else { $grid.SetFocus() }
         Start-Sleep -Milliseconds 180
         if (!$pattern.Current.IsSelected) { throw 'Selection not confirmed' }
-        if ($Activate) {
+        if ($SaveSyntheticHy2) {
+            $menuName='Edit server'
+            $menuId='menuEditServer'
+        } elseif ($Activate) {
             $menuName='Set as active'
             $menuId='menuSetDefaultServer'
         } else {
@@ -130,6 +134,22 @@ foreach ($i in $indices) {
                 Write-Host "probe menu entries $($entries.Count)"
             }
             throw 'Fixture context menu not found'
+        }
+        if ($SaveSyntheticHy2) {
+            if (!$menu.Current.IsEnabled -or !$pattern.Current.IsSelected -or
+                $menu.Current.AutomationId -ne 'menuEditServer') { throw 'Synthetic edit command unavailable' }
+            $menu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $field=Find-MenuEntry 'Issue 22 test label' 'txtRemarks'
+            $save=Find-MenuEntry 'Issue 22 test save' 'btnSave'
+            if (!$field -or !$save -or !$save.Current.IsEnabled) { throw 'Synthetic editor unavailable' }
+            $remarks=$field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            if ($remarks.Current.Value -cne 'A3 HY2 inherited') { throw 'Unexpected profile' }
+            $remarks.SetValue('A3 HY2 saved')
+            $save.SetFocus()
+            if ($remarks.Current.Value -cne 'A3 HY2 saved') { throw 'Fixture edit failed' }
+            $save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Write-Host 'probe saved the isolated fixed HY2 with the official editor'
+            return
         }
         if ($Activate) {
             if (!$menu.Current.IsEnabled -or !$pattern.Current.IsSelected -or

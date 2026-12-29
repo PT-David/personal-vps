@@ -202,6 +202,10 @@ def redacted(app):
             result[key] = value
     result["steps"] = {k: ("通过" if v == "通过" else "未通过") for k, v in source.get("steps", {}).items()}
     result["modes"] = []
+    if source.get("hy2Sources"):
+        result["hy2Sources"] = source["hy2Sources"]
+    if getattr(app, "hy2_checked", None):
+        result["lastHy2Check"] = [item.safe() for item in app.hy2_checked]
     if source.get("sourceChanges"):
         result["sourceChanges"] = source["sourceChanges"]
     for row in source.get("modes", []):

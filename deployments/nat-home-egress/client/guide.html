@@ -44,7 +44,8 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <header id="start">
 <nav><strong>智能节点工作台</strong><a href="faq.html">搜索常见问题</a><a href="#home">首页操作</a><a href="#sets">两条 VLESS</a><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#remove">删除组合</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
 <h1>按网站选择出口，按组合切换线路</h1>
-<small>修订 8 试用。这里是 F1 完整图解。快速搜索请在工作台点「常见问题」，按 Esc 返回原窗口。适用于 v2rayN 7.25.6 和 Xray 26.10.10。配图沿用旧版隔离示例，按钮名称及默认勾选范围以新版界面和下文为准。</small>
+<p><strong>添加固定 HY2</strong>　在节点库选择已有节点，按实际出口分组后确认。工作台依次核对节点核心、HY2 协议设置和 7.25.6 的默认选择。分组不会更改原节点。<a href="faq.html#nativefields">查看核心来源和失败原因</a></p>
+<small>修订 8.1 试用。这里是 F1 完整图解。快速搜索请在工作台点「常见问题」，按 Esc 返回原窗口。适用于 v2rayN 7.25.6 和 Xray 26.10.10。配图沿用旧版隔离示例，按钮名称及默认勾选范围以新版界面和下文为准。</small>
 <p>初次使用请让 v2rayN 保持运行，将试用包完整解压到新目录，再双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。已有项目请先看<a href="#upgrade">升级与回退</a>。</p>
 <ol>
 <li><strong>确认两个出口。</strong> 工具找到 v2rayN 后，核对每个原节点属于莱卡云还是家宽，确认分组。</li>
@@ -269,8 +270,8 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <details open><summary>从修订 6 或更早的版本升级</summary>
 <ol>
 <li>关闭工作台，保留旧程序。将整个 <code>%LOCALAPPDATA%\VPS-P3D2</code> 与同一时点的 v2rayN 自定义副本私密备份到数据目录外。</li>
-<li>在 PowerShell 运行 <code>Get-FileHash .\Workbench-r8.zip -Algorithm SHA256</code>，与试用包提供的 SHA-256 核对。一致后完整解压到新目录。</li>
-<li>双击 <code>start.cmd</code>，确认标题为「修订 8 试用」。检查组合、规则、草稿和原有绑定，已有的绑定无需重建。</li>
+<li>在 PowerShell 运行 <code>Get-FileHash .\Workbench-r8.1.zip -Algorithm SHA256</code>，与试用包提供的 SHA-256 核对。一致后完整解压到新目录。</li>
+<li>双击 <code>start.cmd</code>，确认标题为「修订 8.1 试用」。检查组合、规则、草稿和原有绑定，已有的绑定无需重建。</li>
 </ol>
 <p>旧的单套项目首次打开会在内存中映射成一套，旧组合编号与绑定继续有效。首次改写前，工具把旧草稿和恢复所需原件保存在 <code>original-v3</code> 并核对清单。请勿同时运行新旧两版。只有节点库为空且要沿用更早的 2.0 设置时，才点「设置与诊断 → 迁移旧设置」。逐项检查来源和分组，确认后再核对规则。不会搬走旧目录的原件。未确认的表单不会自动提交。</p>
 <p>若升级中断，保留整个目录。点「恢复中断的更新」，核对可能恢复的组合和规则集后再确认。</p>

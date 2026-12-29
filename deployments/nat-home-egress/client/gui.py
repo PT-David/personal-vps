@@ -18,6 +18,7 @@ import egress_ui
 import editor
 import grants
 import history
+import hy2_core
 import nodes
 import policy
 import publish
@@ -118,7 +119,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 8 试用")
+        root.title("智能节点工作台　修订 8.1 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -130,7 +131,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 8))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 8 试用", "Hint", "left")
+        text(header, "修订 8.1 试用", "Hint", "left")
         self.status = tk.StringVar()
         tool(header, "常见问题", self.open_faq, "Quiet", "faq", True, glyph="help")
         self.meta = [tk.StringVar(header) for _ in range(4)]
@@ -207,8 +208,22 @@ class App:
         if self.root.winfo_exists():
             if "error" in parent.children:
                 return
-            win = Dialog(parent, "请检查这一步", "error")
-            text(win.body, self.error, "Warning", wraplength=585)
+            title = "请检查这一步"
+            if isinstance(exc, hy2_core.Blocked):
+                title = "HY2 核心待确认" if exc.result.core == hy2_core.UNKNOWN else "当前核心暂不支持"
+            win = Dialog(parent, title, "error")
+            if isinstance(exc, hy2_core.Blocked):
+                self.hy2_checked = [exc.result]
+                text(win.body, exc.title, "Warning", wraplength=580)
+                text(win.body, exc.result.action, "Body", wraplength=580)
+                if exc.receipt:
+                    text(win.body, exc.receipt, "Muted", wraplength=580)
+                detail = line(win.body, space=(10, 0))
+                text(detail, "详情", "Strong")
+                for group in (("ConfigVersion", "CoreType", "CoreTypeItem"), ("GrpcMode", "XhttpMode")):
+                    text(detail, exc.result.details(group), "Muted", wraplength=580)
+            else:
+                text(win.body, self.error, "Warning", wraplength=585)
             if step == "复核并清理本地存档":
                 self.archive.refresh()
                 text(
@@ -217,7 +232,7 @@ class App:
                     "Body",
                     wraplength=580,
                 )
-            else:
+            elif not isinstance(exc, hy2_core.Blocked):
                 text(
                     win.body,
                     "已保存的草稿仍在。可以返回修改，或在设置中运行只读诊断。",

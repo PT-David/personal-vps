@@ -23,6 +23,8 @@ QUERIES = {
     "本次记录": "observations",
     "待完成删除": "localdelete",
     "只删除测试集": "localdelete",
+    "CoreTypeItem": "nativefields",
+    "核心留空": "nativefields",
     "TransportExtra": "nativefields",
     "XhttpMode": "nativefields",
     "应用映射": "nativefields",

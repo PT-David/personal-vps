@@ -36,6 +36,12 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 - 单路超时、拒绝、缺对照或规则不确定时，保留其他行的结果。对照或实测内重复 IP 的相关行标为无法区分。地址变化须另行确认。`probe_ui.remember` 只保留本进程最近 12 条摘要，含组合、版本、线路、站点及状态，不含 IP。脱敏导出以序号代替出口标签。
 - `progress(tag,message)` 只传出口代号和阶段。可选的 `on_ip(tag,ip)` 仅在每项比较通过运行状态复核后向本机界面传递本次实测 IPv4，和对照值分别显示。用户可以点选单个地址复制。地址不写入项目、磁盘日志或 `verification_ui.redacted(app)` 的脱敏结果。关闭程序后内存中的对照及比较记录失效。
 
+## 修订 8.1 的 HY2 核心选择
+
+- 对照 [GetCoreType](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Manager/AppManager.cs#L666-L675) 和 [CoreStart](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Manager/CoreManager.cs#L179-L188)，仅对配置版本 4 的 HY2 解析本条记录。显式核心优先。SQLite 有列且值为 NULL 才查协议项，未配置时采用 7.25.6 的 Xray 默认值。缺列、非法类型、重复 HY2 选项或未知核心会停止转换。只把合法内部分享中省略的可空属性还原为留空。依据为 [InnerFmt](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Handler/Fmt/InnerFmt.cs#L226-L281) 与 [JsonUtils](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Common/JsonUtils.cs#L112-L128)。
+- 添加、刷新、替换、读入分享和生成都经过相同的节点适配器。确认导入 HY2 前重读设置。已存的独立快照仍按已确认出站处理。修改协议设置后按引用逐个复核，保留旧信任记录，遇到冲突时禁止写入。脱敏诊断的 hy2Sources 和 lastHy2Check 只含核心名、依据和字段状态。
+- 仅在已核实的 Xray HY2 上识别 [官方编辑窗口](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/ViewModels/AddServerViewModel.cs#L308-L344) 写出的完整隐藏控件默认组合。不修改原记录。其他传输选项、证书、掩码和身份继续独立检查。
+
 ## 修订 8 日常兼容
 
 - `nodes.audit` 分项只读比对，输出内部 ID 和预定义类别。`compose.generate(mid=...)` 核对组合实际使用的节点。受影响时只允许用已确认快照诊断加载，标记 `source`，禁止沿用实测结论。正常生成和发布仍检查选中候选的所有实际引用、信任记录和全局防护。

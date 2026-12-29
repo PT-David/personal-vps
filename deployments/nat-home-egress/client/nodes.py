@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import sources
+import hy2_core
 from common import Refused, decode, digest, one, packed, require, unique
 import egress
 
@@ -161,28 +162,46 @@ def check_adapter(location, rows):
         if row.get("ConfigType") != 7:
             continue
         extra = _transport(row)
-        if any(k.lower() in ("grpcmode", "xhttpmode") and v not in (None, "") for k, v in extra.items()):
-            require(location, "请先定位 v2rayN，核对 HY2 传输字段适用的程序版本")
+        if row.get("CoreType") is None or any(
+            k.lower() in ("grpcmode", "xhttpmode") and v not in (None, "") for k, v in extra.items()
+        ):
+            require(location, "请先定位 v2rayN，核对 HY2 适用的程序版本")
             sources.check_version(location)
             return True
     return False
 
 
-def from_profile(p, app):
+def from_profile(p, app, *, evidence=None):
     """Adapt v2rayN 7.25.6 ProfileItem, including the final override after FillBoundStreamSettings."""
-    require(
-        p.get("CoreType") in (None, 2) and p.get("ConfigVersion", 4) == 4, "需要 7.25.6 的 Xray 原生节点结构"
-    )
+    require(type(p.get("ConfigType")) is int, "节点协议缺失或格式无效，请核对节点库")
+    transport = _transport(p)
+    if p["ConfigType"] == 7:
+        decision = hy2_core.assess(p, app, transport)
+        if evidence is not None:
+            evidence.append(decision)
+        decision.check()
+    else:
+        require(
+            p.get("CoreType") in (None, 2) and p.get("ConfigVersion", 4) == 4,
+            "需要 7.25.6 的 Xray 原生节点结构",
+        )
     require(str(p.get("AllowInsecure") or "").lower() in ("", "false", "0"), "跳过证书验证的节点不可用")
     require(
         not (p.get("EchConfigList") or p.get("PreSocksPort") or p.get("Ports")),
         "暂未适配 ECH、前置代理或旧端口跳跃字段",
     )
-    extra = {k.lower(): v for k, v in decode(p.get("ProtoExtra") or "{}").items() if v not in (None, "")}
+    try:
+        proto = decode(p.get("ProtoExtra") or "{}")
+        require(isinstance(proto, dict), "节点附加设置格式异常")
+        extra = unique((k.lower(), v) for k, v in proto.items())
+    except (ValueError, TypeError, RecursionError):
+        raise Refused("节点附加设置损坏或有重复字段，请核对原节点。详情　ProtoExtra") from None
+    extra = {k: v for k, v in extra.items() if v not in (None, "")}
+    if p["ConfigType"] == 7:
+        hy2_core.remove_editor_defaults(extra, transport)
     require(
         p.get("Network") in (None, "", "raw", "tcp", "hysteria"), "Network 传输类型未适配，请在原节点核对"
     )
-    transport = _transport(p)
     # 7.25.6 V2rayOutboundService.FillBoundStreamSettings forces hysteria
     # before reading the transport switch. Only these string fields are inert.
     known = {
@@ -192,6 +211,7 @@ def from_profile(p, app):
         "host": "Host",
         "path": "Path",
         "kcpmtu": "KcpMtu",
+        "kcpheadertype": "KcpHeaderType",
         "xhttpextra": "XhttpExtra",
     }
     seen = set()
@@ -201,10 +221,10 @@ def from_profile(p, app):
         seen.add(field)
         if value in (None, "") or (field == "rawheadertype" and value == "none"):
             continue
-        if p["ConfigType"] == 7 and field in ("grpcmode", "xhttpmode") and isinstance(value, str):
+        if p["ConfigType"] == 7 and field in ("grpcmode", "xhttpmode"):
             require(
-                p.get("ConfigVersion") == 4 and p.get("CoreType") == 2,
-                "TransportExtra 需确认 7.25.6 的 Xray HY2 节点结构，请核对节点核心",
+                isinstance(value, str),
+                "HY2 传输选项类型异常，请核对原节点的传输设置。详情　TransportExtra." + known[field] + " 需要文本",
             )
             continue
         label = "TransportExtra." + known[field] if field in known else "TransportExtra 中的未知字段"
@@ -341,6 +361,9 @@ def inner_profile(url):
         extra = item.pop(k + "Obj", {})
         require(isinstance(extra, dict), "内部分享附加设置格式不符")
         item[k] = packed(extra)
+    # InnerFmt.ToUriSingle omits nullable properties. Only a validated internal
+    # share may turn an omitted property into inheritance, never a database row.
+    item.setdefault("CoreType", None)
     # Never use an exported index as a local database key.
     item.pop("IndexId", None)
     return item
@@ -395,6 +418,10 @@ def standard(url, app, data, *, location=None):
         )
         raw.update(
             ConfigType=7,
+            ConfigVersion=4,
+            # The link conveys no database core. This temporary Xray projection
+            # checks identity only. A local match must pass its own core checks.
+            CoreType=None if q.get("fm") else 2,
             StreamSecurity=q.get("security", "tls"),
             CertSha=q.get("pcs") or q.get("pinSHA256"),
             Alpn=q.get("alpn"),
@@ -575,7 +602,7 @@ def changes(a, b, row=None):
     return diff
 
 
-def audit(p):
+def audit(p, *, evidence=None):
     """Read every source separately. Missing or unsupported rows must not hide other changes."""
     root = Path(p["location"]["data"])
     app = sources.app_settings(root)
@@ -590,11 +617,13 @@ def audit(p):
             categories = ["来源缺失或无法读取"]
         else:
             try:
-                entry = candidate(from_profile(row, app), old["exit"], old["alias"], src)
+                entry = candidate(from_profile(row, app, evidence=evidence), old["exit"], old["alias"], src)
                 categories = changes(old, entry, row)
             except Exception as exc:
                 msg = str(exc) if isinstance(exc, Refused) else ""
-                if "证书" in msg or "认证" in msg or "REALITY" in msg:
+                if isinstance(exc, hy2_core.Blocked):
+                    categories = [exc.result.problem, "无法转换"]
+                elif "证书" in msg or "认证" in msg or "REALITY" in msg:
                     categories = ["认证或证书 / REALITY", "无法转换"]
                 elif "TransportExtra" in msg or "Network" in msg:
                     categories = ["传输字段未适配", "Network" if "Network" in msg else "TransportExtra"]

@@ -6,6 +6,7 @@ from copy import deepcopy
 
 import editor
 import egress
+import hy2_core
 import nodes
 import policy
 import sources
@@ -243,6 +244,8 @@ class NodePicker:
         raw = sources.profiles(self.app.data(), self.groups)
         settings = sources.app_settings(self.app.data())
         checked = False
+        evidence = []
+        added = []
         for j, (source, tag) in enumerate(self.groups.items()):
             row = raw[source]
             try:
@@ -252,17 +255,29 @@ class NodePicker:
                 )
                 if not checked:
                     checked = nodes.check_adapter(draft["location"], [row])
-                item = nodes.candidate(nodes.from_profile(row, settings), tag, self.names[source], source)
-                nodes.put(draft, item, confirmed=True)
+                item = nodes.candidate(
+                    nodes.from_profile(row, settings, evidence=evidence), tag, self.names[source], source
+                )
+                added.append(nodes.put(draft, item, confirmed=True))
             except Exception as exc:
                 self.tree.selection_set(source)
                 self.tree.see(source)
                 tip = "新增出口已保留在草稿，可在管理出口中移除。" if self.new_groups else "原草稿未改动。"
+                if isinstance(exc, hy2_core.Blocked):
+                    raise hy2_core.Blocked(exc.result, f"第 {j + 1} 个节点未添加。", tip) from None
                 raise Refused(
                     f"第 {j + 1} 个节点未添加。{reason(exc)}。请返回节点选择页核对原节点。"
                     "本次分组未写入。" + tip
                 ) from None
-        self.app.commit(draft, "已添加 " + str(len(raw)) + " 个原节点的本地引用。")
+        require(
+            not evidence or settings == sources.app_settings(self.app.data()),
+            "确认期间 v2rayN 设置已变，请重新添加。原草稿未改动。",
+        )
+        note = f"已添加 {len(raw)} 个原节点的本地引用。"
+        if len(raw) == 1 and evidence:
+            note += "HY2 使用 Xray　·　" + evidence[0].basis
+        self.app.commit(draft, note, node_ids=added)
+        self.app.hy2_checked = evidence
         if self.dialog:
             self.dialog.destroy()
         else:
@@ -319,6 +334,11 @@ class NodePicker:
 
         def accept():
             require(tag.get() in by_name, "请选择原节点的真实出口")
+            if info["kind"].startswith("HY2"):
+                latest = nodes.read_text(
+                    value, sources.app_settings(self.app.data()), self.app.data(), location=self.app.p["location"]
+                )
+                require(latest == info, "核对期间来源改变，请重新复制并导入")
             draft = deepcopy(self.app.p)
             item = nodes.candidate(info["outbound"], by_name[tag.get()], alias.get())
             nid = nodes.put(draft, item, self.nid, True)

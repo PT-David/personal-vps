@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-zIeJuTs+RfsPEEx9KuI0iV6b2hN8N13VCRuGwYkBAdI='; base-uri 'none'; form-action 'none'">
-<title>常见问题　智能节点工作台　修订 8 试用</title>
+<title>常见问题　智能节点工作台　修订 8.1 试用</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#eff4f5;color:#163348;font:16px/1.7 "Microsoft YaHei UI","Noto Sans CJK SC",sans-serif}
@@ -49,7 +49,7 @@ footer a{margin-right:16px}
 <body>
 <main>
 <header id="top">
-<nav><strong>智能节点工作台　修订 8 试用</strong><a href="guide.html">查看 F1 完整操作图解</a></nav>
+<nav><strong>智能节点工作台　修订 8.1 试用</strong><a href="guide.html">查看 F1 完整操作图解</a></nav>
 <h1>常见问题</h1>
 <label for="q">按按钮名称或常用说法查找</label>
 <div class="search">
@@ -173,9 +173,11 @@ footer a{margin-right:16px}
 <p>从草稿移除后还需要提交这次删除。只选「待完成删除，不在使用」的一项，点「核对本地删除」并确认，重开即不再列出。现有绑定、副本和其他草稿不变，旧版本按存档策略保留。</p>
 <p>如果仍有组合引用这套规则，请先改绑。需要完成删除时请保留草稿，放弃草稿会撤回删除。</p>
 </details>
-<details id="nativefields" data-terms="传输层附加字段 TransportExtra GrpcMode XhttpMode Network 空出口 分组失败 应用映射 原出站 核对替换范围">
+<details id="nativefields" data-terms="核心留空 CoreType CoreTypeItem ConfigVersion 继承 HY2 设置 sing-box 传输层附加字段 TransportExtra GrpcMode XhttpMode Network 空出口 分组失败 应用映射 原出站 核对替换范围">
 <summary>添加 HY2 失败，或导入同一出站的多条规则时如何处理？</summary>
-<p>先看报错里的 Network 或 TransportExtra 字段。7.25.6 的 Xray HY2 可保留未参与生成的 GrpcMode、XhttpMode 字符串。遇到其他未适配参数，请返回节点选择页核对原节点。不要关闭证书验证。取消或添加失败后，新建的空出口仍在草稿，可在管理出口移除。</p>
+<p><strong>先看核心来源。</strong>节点指定 Xray 时优先使用它。留空时继承「设置 → Core 类型设置」的 Hysteria2 选项。没有配置这一项时，7.25.6 默认使用 Xray。分组名不会改变线路所在地。</p>
+<p>如提示其他核心，请另选使用 Xray 的节点。提示无法判断时，按详情核对程序版本、数据目录或重复的协议设置。有疑问只需复制脱敏诊断。无需编辑数据库、清空字段、改全局核心或关闭证书验证。</p>
+<p>此版本的 Xray HY2 不使用 TransportExtra 中的 GrpcMode、XhttpMode 文本。其他未适配的传输设置仍会阻止添加。整批失败时不会添加部分节点。已建的空出口在草稿内，可到「管理出口」移除。</p>
 <p>每个原出站只需指定一次出口。普通 proxy 默认对应原莱卡云出口。查看规则数、原位置和当前组合的实际线路。上次映射只供参考，需要你确认。替换前核对原本地规则、默认出口和受影响组合。普通规则数组不改变本地默认出口。</p>
 </details>
 </section>
@@ -301,7 +303,7 @@ footer a{margin-right:16px}
 <details id="upgrade" data-label="升级与回退" data-terms="修订3 修订4 修订5 修订5.1 修订6 修订6.1 修订7 迁移旧设置 旧版2.0 original-v3 升级回退 退回旧版 升级前备份 迁移原件">
 <summary>升级要点「迁移旧设置」吗？想退回旧程序怎么办？</summary>
 <p>从修订 3、4、5、5.1、6 或修订 6.1 升级<b>无需重新绑定</b>。先关闭旧版，保留旧程序。将整个 VPS-P3D2 数据目录和同一时点的 v2rayN 自定义副本私密备份到目录外。</p>
-<p>将修订 8 试用包完整解压到新目录，双击 start.cmd。核对版本、规则、草稿和绑定。早期单套项目仍引用「原规则」，首次转换写入前会保留 <code>original-v3</code>。</p>
+<p>将修订 8.1 试用包完整解压到新目录，双击 start.cmd。核对版本、规则、草稿和绑定。早期单套项目仍引用「原规则」，首次转换写入前会保留 <code>original-v3</code>。</p>
 <p>只有空节点库想引入旧版 2.0 设置时，才在「设置与诊断」点「迁移旧设置」。先核准旧节点与出口分组，再确认迁移。仅引入可核实的节点引用，仍需核对规则，旧目录和历史保留。</p>
 <p><b>需要退回旧程序时</b>　先关闭工作台，备份现状。在隔离环境用升级前完整备份和对应版本核对。原件不包含外部自定义副本或 v2rayN 数据库。不能核实副本时先暂停写入，不要用旧程序直接打开新版项目。<a href="guide.html#upgrade">看完整回退步骤</a></p>
 </details>
