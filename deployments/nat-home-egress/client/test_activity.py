@@ -60,6 +60,47 @@ class Activity(unittest.TestCase):
             self.assertIn("未绑定", app.modes.item(self.bv, "values")[5])
             self.assertFalse(query.called)
 
+    def test_diagnostics_show_verdict_first_and_keep_every_combination_in_details(self):
+        from tkinter.scrolledtext import ScrolledText
+
+        self.activate(self.av)
+        root, app, idle = self.open_gui()
+        app.paint_home(self.av)
+        before = test_workbench.snapshot(self.root)
+        with (
+            patch("verify_windows.listener", return_value=self.listener()),
+            patch("verify_windows.query", side_effect=AssertionError("offline only")),
+        ):
+            app.check.invoke()
+            idle()
+            self.assertEqual(app.log.get("1.0", "1.end"), "正在使用，配置一致")
+            self.assertIn("lead", app.log.tag_names("1.0"))
+            self.assertNotIn("绑定状态", app.log.get("1.0", "end"))
+            app.show_checks()
+            idle()
+            win = root.grab_current()
+            self.assertEqual(win.winfo_name(), "diagnostic_details")
+
+            def contents(parent):
+                for child in parent.winfo_children():
+                    if isinstance(child, ScrolledText):
+                        yield child
+                    else:
+                        yield from contents(child)
+
+            (details,) = contents(win.body)
+            self.assertEqual(str(details.cget("state")), "disabled")
+            self.assertEqual(len(details.tag_ranges("heading")), 2 * len(app.p["modes"]))
+            report = details.get("1.0", "end")
+            for m in app.p["modes"].values():
+                self.assertIn(m["name"], report)
+            self.assertIn("加载核对", report)
+            self.assertIn("绑定状态", report)
+            self.assertIn("出口验证", report)
+            win.destroy()
+            idle()
+        self.assertEqual(before, test_workbench.snapshot(self.root))
+
     def test_unverified_listener_ordinary_and_lost_file(self):
         self.activate(self.av)
         root, app, idle = self.open_gui()

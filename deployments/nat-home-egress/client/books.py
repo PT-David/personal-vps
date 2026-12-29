@@ -151,13 +151,19 @@ def labels(project, previous=None):
     sets = {**(previous["rule_sets"] if previous else {}), **project["rule_sets"]}
     names = {sid: s["name"] for sid, s in sets.items()}
     counts = Counter(name.casefold() for name in names.values())
-    # Avoid collisions with both other short IDs and user-supplied literal names.
-    for size in range(6, 33, 2):
-        values = {sid: name if counts[name.casefold()] == 1 else name + " · " + sid[:size]
-                  for sid, name in names.items()}
-        if len({label.casefold() for label in values.values()}) == len(values):
-            return values
-    return {sid: name + " · " + sid for sid, name in names.items()}
+    # The start of the label must disambiguate even a 48-character name in a
+    # narrow selector. Reserve literal user names before assigning short IDs.
+    values = names.copy()
+    used = set(counts)
+    number = 1
+    for sid in sorted(k for k, name in names.items() if counts[name.casefold()] > 1):
+        label = f"[{sid[:6]}] {names[sid]}"
+        while label.casefold() in used:
+            label = f"[{number} {sid[:6]}] {names[sid]}"
+            number += 1
+        used.add(label.casefold())
+        values[sid] = label
+    return values
 
 
 def refs(project, sid):

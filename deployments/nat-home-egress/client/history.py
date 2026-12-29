@@ -247,10 +247,10 @@ def _choices(names, active, draft, orphans, resume):
         suffix = "（" + "、".join(flags) + "）" if flags else ""
         base = label = name + suffix
         if counts[name.casefold()] > 1 or label in taken:
-            label = base + " [" + mid[:8] + "]"
+            label = "[" + mid[:8] + "] " + base
             serial = 2
             while label in taken:
-                label = f"{base} [{mid[:8]}-{serial}]"
+                label = f"[{mid[:8]}-{serial}] {base}"
                 serial += 1
         choices[mid] = label
         taken.add(label)

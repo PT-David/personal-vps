@@ -1,7 +1,7 @@
 """Issues #12 and #13, on disposable files only.
 
 Exercise genuine WPF imports and activity on the Windows runner, then test the
-affected copies written by the verified R3 and R4 trials in a separate process. Linux
+affected copies written by the verified R3 through R6 trials in a separate process. Linux
 reuses the simulated four-import fixture. No remote queries or file uploads.
 """
 
@@ -26,6 +26,9 @@ CLIENT = TESTS.parent / "client"
 TRIALS = {
     "r3": "e08ef21f4af2eedd1d5e182ec6724ffd0219d557a910c94783f53d2e5b322ca1",
     "r4": "84a603ff2b72379dda5f1f05d869670e1873fc19a3c984e3d1b3630670e4a9c6",
+    "r5": "9a31c983cd2109586498ff948acabc362fcd752f1b0eec41f971e4c5eae6c5dc",
+    "r5.1": "ceb18bb93fcf3de7b758b4f65c5c2386204698263fbd792cd78457f41c19c092",
+    "r6": "854939eda4aa41be4feecf8367e303621a3b299dcd4d7ebf2907b27e76f52818",
 }
 
 

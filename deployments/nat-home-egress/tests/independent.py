@@ -20,7 +20,7 @@ import official
 
 BASE = Path(__file__).resolve().parents[1]
 LEGACY = "38733795aaec5f3105a9846922fc56d1" + "0ac4ae742a004e181a2867c9a0a36ed5"
-AV, AH, BV = "智能｜日常｜VLESS", "智能｜日常｜HY2 跳跃", "智能｜社交｜VLESS"
+AV, AH, BV = "智能｜日常｜VLESS", "智能｜日常｜HY2 跳跃", "智能 VLESS 社交"
 
 
 def legacy(root, folder, action):

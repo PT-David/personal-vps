@@ -98,17 +98,24 @@ def lookup(items, query):
     return [name for _, name in sorted(ranked, key=lambda row: row[0])]
 
 
+def _focused_child(owner):
+    try:
+        control = owner.focus_get()
+        if control and control.winfo_toplevel() is owner:
+            return control
+    except (KeyError, tk.TclError):  # A combobox popdown may be outside Python's widget tree.
+        return None
+    return None
+
+
 class Panel(Dialog):
     def __init__(self, app, owner, initial, items):
-        try:
-            self.previous = owner.focus_get()
-        except (KeyError, tk.TclError):  # A combobox popdown can own focus outside the widget tree.
-            self.previous = None
+        self.previous = _focused_child(owner)
         super().__init__(owner, "常见问题", "faq_panel", 840, 520)
         self.minsize(605, 360)
         self.items = items
         self.actions.children["cancel"].pack_forget()
-        text(self.actions, "离线问答   ·   F1 另开完整图解   ·   Esc 返回", "Muted", "left")
+        text(self.actions, "按 F1 查看完整图解，按 Esc 返回原窗口", "Muted", "left")
         bar = line(self.body)
         text(bar, "搜索按钮或关键词", "Text", "left")
         self.query = tk.StringVar(self, initial)
@@ -218,9 +225,11 @@ class Panel(Dialog):
 
     def destroy(self):
         self.query.trace_remove("write", self.trace)
-        super().destroy()
-        if self.previous and self.previous.winfo_exists():
+        # Return focus while this modal still owns it, as in Tk's RestoreFocusGrab.
+        # On X11, destroying first can hand focus to the desktop under the pointer.
+        if self.previous and self.previous.winfo_exists() and _focused_child(self):
             self.previous.focus_set()
+        super().destroy()
 
 
 def show(app, query="", parent=None):

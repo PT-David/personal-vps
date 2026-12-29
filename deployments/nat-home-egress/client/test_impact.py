@@ -12,6 +12,7 @@ import test_positions
 import test_workbench as fx
 from setup_ui import EXITS
 from test_positions import find
+from test_result_ui import labels
 from test_workbench import snapshot
 
 
@@ -241,16 +242,22 @@ class ImpactPreview(unittest.TestCase):
             preview.target.set(target)
             preview.accept.invoke()
             root.update()
-            self.assertIn("第 4 条", preview.headline.get())
-            self.assertIn("家宽", preview.headline.get())
-            details = preview.body_text.get("1.0", "end")
+            self.assertIn("第 4 条", labels(preview.table)[-1])
+            self.assertEqual(labels(preview.table)[-2], "家宽")
+            self.assertIn("家宽", preview.title_text.get())
+            self.assertFalse(preview.expanded)
+            preview.details.invoke()
+            root.update()
+            self.assertTrue(preview.expanded)
+            details = "".join(labels(preview.more))
             for marker in ("调整后", "调整前", "草稿", "最近生成", "默认"):
                 self.assertIn(marker, details)
         preview.target.set("site2.example.org")
         preview.accept.invoke()
-        self.assertIn("第 3 条", preview.headline.get())
-        self.assertIn("第 4 条", preview.summary.get())
-        self.assertIn("清除筛选", preview.summary.get())
+        self.assertIn("第 3 条", labels(preview.table)[-1])
+        summary = "".join(labels(preview.content))
+        self.assertIn("第 4 条不会执行", summary)
+        self.assertIn("清除筛选", summary)
         preview.destroy()
         self.assertIs(root.grab_current(), review)
         self.assertEqual(app.p, before)

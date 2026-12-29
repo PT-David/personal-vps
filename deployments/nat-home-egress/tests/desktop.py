@@ -479,10 +479,18 @@ class Driver:
         self.fill("domain", "media.example")
         self.fill("port", "8080")
         self.confirm("match")
+        match = self.scope()
+        assert match.title_label.winfo_viewable() and match.title_label.cget("text") == "预计走家宽"
         assert any(
+            "第 4 条「常用网站」先命中" in str(w.cget("text"))
+            for w in descendants(match.content)
+            if w.winfo_class() in ("Label", "TLabel") and w.winfo_viewable()
+        )
+        self.click("details")
+        assert match.expanded and any(
             "第 4 条" in str(w.cget("text")) and "家宽出口" in str(w.cget("text"))
-            for w in descendants(self.scope())
-            if w.winfo_class() == "TLabel"
+            for w in descendants(match.more)
+            if w.winfo_class() in ("Label", "TLabel") and w.winfo_viewable()
         )
         self.click("cancel")
         self.row(tree, ids[2])

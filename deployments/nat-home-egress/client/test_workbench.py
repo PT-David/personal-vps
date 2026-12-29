@@ -8,6 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
+import books
 import compose
 import editor
 import history
@@ -35,6 +36,57 @@ class BookEditing(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name).resolve() / "书架"
         self.d = editor.Draft(self.folder)
+
+    def test_duplicate_prefixes_remain_visible_even_with_similar_ids_and_literal_names(self):
+        a, b, c = "a" * 32, "a" * 31 + "b", "c" * 32
+        name = "甲｜乙·1.2"
+        literal = "[aaaaaa] " + name
+        project = {"rule_sets": {k: {"name": v} for k, v in ((a, name), (b, name), (c, literal))}}
+        labels = books.labels(project)
+        self.assertEqual(labels[c], literal)
+        self.assertNotEqual(labels[a][:8], labels[b][:8])
+        self.assertEqual(len(set(labels.values())), 3)
+        self.assertTrue(all(labels[k].endswith(name) for k in (a, b)))
+        self.assertEqual(labels, books.labels({"rule_sets": dict(reversed(project["rule_sets"].items()))}))
+
+    def test_proposed_names_fit_before_saving_and_preserve_manual_names(self):
+        p = policy.project()
+        sid = "a" * 32
+        rule_name = "测试规则" * 12
+        self.assertEqual(len(rule_name), 48)
+        for tag in policy.EXITS:
+            for kind in ("VLESS", "HY2", "HY2-hop"):
+                p["nodes"][tag + kind] = dict(exit=tag, kind=kind)
+        original = deepcopy(p)
+        options = editor.templates(p, sid, rule_name)
+        self.assertEqual(len(options), 3)
+        self.assertEqual(p, original)
+        for option in options:
+            self.assertNotIn("｜", option["name"])
+            self.assertIn(rule_name, option["name"])
+            policy.put_mode(p, option["name"], option["selected"], rule_set=sid)
+        self.assertFalse(editor.templates(p, sid, rule_name))
+        for kind in ("VLESS", "HY2"):
+            chosen = {"LC": "LC" + kind, "HOME": "HOMEHY2-hop"}
+            title = policy.suggest_mode_name(p, rule_name, chosen)
+            self.assertIn(rule_name, title)
+            self.assertIn(kind, title)
+            self.assertIn("跳跃 HY2", title)
+            self.assertNotIn("｜", title)
+            policy.put_mode(p, title.swapcase(), chosen, rule_set=sid)
+            other = policy.suggest_mode_name(p, rule_name, chosen)
+            self.assertNotEqual(title[:8], other[:8])
+            self.assertIn("跳跃 HY2", other)
+            policy.put_mode(p, other, chosen, rule_set=sid)
+        manual = "原名｜1.2·A" * 8
+        self.assertEqual(len(manual), 64)
+        mid = policy.put_mode(p, manual, chosen, rule_set=sid)
+        for _ in range(2):
+            copied = policy.copy_name(p["modes"], manual)
+            policy.put_mode(p, copied, chosen, rule_set=sid)
+        self.assertEqual(p["modes"][mid]["name"], manual)
+        self.assertRaises(Refused, policy.put_mode, p, manual + "字", chosen)
+        self.assertRaises(Refused, policy.put_mode, p, manual, chosen)
 
     def test_copy_reopen_undo_and_rename_are_local_to_the_chosen_set(self):
         d = self.d
@@ -619,7 +671,9 @@ class Workbench(unittest.TestCase):
                 idle()
             root.grab_current().accept.invoke()
             idle()
-            self.assertEqual(app.modes.item(self.bv, "values")[-3:], ("已写入", "正在使用，配置一致", "需重验"))
+            self.assertEqual(
+                app.modes.item(self.bv, "values")[-3:], ("已写入", "正在使用，配置一致", "需重验")
+            )
             app.copy_report()
             self.assertNotIn("符合预期", root.clipboard_get())
             self.assertIsNone(app.reference)
@@ -758,14 +812,15 @@ class Workbench(unittest.TestCase):
             expire.assert_called_once_with(app)
 
     def test_labels_only_disambiguate_duplicates_including_removed_sets(self):
-        import books
         d = self.pair()
         self.assertEqual(d.labels()[self.a], "日常")
         saved = deepcopy(d.project)
         d.select(self.b)
         d.rename_set("日常")
         self.assertEqual(len(set(d.labels().values())), 2)
-        self.assertTrue(all(" · " in v for v in d.labels().values()))
+        self.assertTrue(
+            all(v.startswith("[") and v.endswith(k[:6] + "] 日常") for k, v in d.labels().items())
+        )
         del saved["rule_sets"][self.b]
         current = deepcopy(d.project)
         del current["rule_sets"][self.a]
@@ -773,11 +828,89 @@ class Workbench(unittest.TestCase):
         d.rename_set("社交")
         self.assertEqual(editor.Draft(self.folder).labels(), {self.a: "日常", self.b: "社交"})
 
+    def test_long_duplicate_set_selection_and_mixed_mode_suggestions_in_the_ui(self):
+        import workbench_ui
+        from test_positions import find
+
+        d = self.pair()
+        title = "家用规则" * 12
+        for sid in self.a, self.b:
+            d.select(sid)
+            d.rename_set(title)
+        names = d.labels()
+        old = deepcopy(d.project)
+        before = snapshot(self.root), publish.managed(self.folder), publish.state(self.folder)
+        root, app, idle = self.open_gui()
+        root.geometry("940x630")
+        app.tabs.select(2)
+        idle()
+        picker = app.book.sets
+        self.assertNotEqual(names[self.a][:8], names[self.b][:8])
+        for sid in self.a, self.b:
+            picker.current(tuple(picker["values"]).index(names[sid]))
+            picker.event_generate("<<ComboboxSelected>>")
+            idle()
+            self.assertEqual(app.draft.sid, sid)
+            self.assertEqual(picker.get(), names[sid])
+            self.assertEqual(picker.index("@1"), 0)
+        self.assertEqual(app.draft.project, old)
+        app.tabs.select(0)
+        idle()
+        for sid in self.a, self.b:
+            app.mode("new")
+            idle()
+            win = root.grab_current()
+            picker = find(win, "rule_set")
+            picker.set(names[sid])
+            self.assertFalse(find(win, "name").get())
+            for key, kind in (("lc", "VLESS"), ("home", "HY2-hop")):
+                combo = find(win, key)
+                combo.set(next(label for label in combo["values"] if label.endswith(editor.KINDS[kind])))
+            win.accept.invoke()
+            idle()
+            mid = app.mode_id()
+            mode = app.p["modes"][mid]
+            self.assertEqual(mode["rule_set"], sid)
+            self.assertLessEqual(len(mode["name"]), 64)
+            self.assertNotIn("｜", mode["name"])
+            self.assertIn("VLESS", mode["name"])
+            self.assertIn("跳跃 HY2", mode["name"])
+            self.assertEqual(app.draft.project["rule_sets"][sid]["name"], title)
+        app.mode("copy")
+        idle()
+        win = root.grab_current()
+        suggested = find(win, "name").get()
+        self.assertLessEqual(len(suggested), 64)
+        self.assertIn("副本", suggested)
+        win.accept.invoke()
+        idle()
+        self.assertEqual(app.p["modes"][app.mode_id()]["name"], suggested)
+        app.mode("edit")
+        idle()
+        win = root.grab_current()
+        manual = "原名｜1.2·A" * 8
+        field = find(win, "name")
+        field.delete(0, "end")
+        field.insert(0, manual)
+        win.accept.invoke()
+        idle()
+        self.assertEqual(app.p["modes"][app.mode_id()]["name"], manual)
+        workbench_ui.edit_set(app, "copy")
+        idle()
+        win = root.grab_current()
+        proposed = find(win, "name").get()
+        self.assertLessEqual(len(proposed), 48)
+        self.assertIn("副本", proposed)
+        win.accept.invoke()
+        idle()
+        self.assertEqual(app.draft.labels()[app.draft.sid], proposed)
+        self.assertEqual(
+            (snapshot(self.root), publish.managed(self.folder), publish.state(self.folder)), before
+        )
+
     def test_exit_checks_and_uncertain_preview_keep_actual_route_unchanged(self):
         p = policy.project()
-        p["rules"] = [
-            dict(site(host, tag), remarks="出口检测") for tag, host in policy.TARGETS.items()
-        ] + [
+        p["rules"] = [dict(site(host, tag), remarks="出口检测") for tag, host in policy.TARGETS.items()] + [
             dict(enabled=True, network="udp", port="443", outboundTag="block"),
             dict(enabled=True, ip=["geoip:private"], outboundTag="direct"),
             dict(enabled=True, domain=["geosite:private"], outboundTag="direct"),

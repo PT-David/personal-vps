@@ -1,6 +1,7 @@
 """Synthetic data only. Set P3_CORE to the official 26.10.10 binary for integration tests."""
 
 import base64
+import gc
 import hashlib
 import json
 import os
@@ -96,6 +97,10 @@ def process(cfg):
 
 class Cases(unittest.TestCase):
     def setUp(self):
+        # A previous fixture may have left cycles around a destroyed Tk
+        # interpreter. Collect here before Windows subprocess pipe-reader
+        # threads can trigger collection during the first Xray check.
+        gc.collect()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = root = Path(tmp.name).resolve() / "合成 样例"
