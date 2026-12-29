@@ -13,12 +13,18 @@ from common import Refused, require
 _BAD = "请输入一个域名或单个 IPv4 / IPv6 地址。网段只用于规则，不能用单个地址代表整个网段。"
 
 
+def _literal(value):
+    # Xray 701af60 normalizes IPv4-mapped addresses on input and in ParseAddress.
+    ip = ip_address(value)
+    return ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped else ip
+
+
 def _target(value):
     require(isinstance(value, str), _BAD)
     value = value.strip()
     require(value and len(value) <= 254 and not any(c in value for c in "/%[]"), _BAD)
     try:
-        return ip_address(value)
+        return _literal(value)
     except ValueError:
         pass
     value = value.removesuffix(".").lower()
@@ -65,6 +71,17 @@ def validate_ips(values):
     _ip(values, "", "")
 
 
+def _network(value, msg):
+    base, sep, bits = value.partition("/")
+    try:
+        if "%" in value or (sep and not re.fullmatch(r"[0-9]{1,3}", bits)):
+            raise ValueError
+        ip = _literal(base)
+        return ip_network((ip, int(bits) if sep else ip.max_prefixlen), strict=False)
+    except ValueError:
+        raise Refused(msg + "请检查 IP 或 CIDR 网段。映射 IPv4 地址的前缀最大为 32。") from None
+
+
 def _ip(values, address, msg):
     found = ""
     missing = []
@@ -73,12 +90,7 @@ def _ip(values, address, msg):
             require(value.partition(":")[2], msg + "地理库条件为空。")
             missing.append("地理 IP 库")
             continue
-        try:
-            if "%" in value or ("/" in value and not re.fullmatch(r"[0-9]{1,3}", value.partition("/")[2])):
-                raise ValueError
-            network = ip_network(value, strict=False)
-        except ValueError:
-            raise Refused(msg + "请检查 IP 或 CIDR 网段。") from None
+        network = _network(value, msg)
         if not isinstance(address, str) and address in network:
             found = found or value
     if found:
@@ -90,7 +102,56 @@ def _ip(values, address, msg):
     return False, "IP 不在目标范围"
 
 
-def _branch(b, target, port, net, number):
+def _covers_atom(seen, atom):
+    # Opaque predicates only match identical strings. IP coverage additionally
+    # includes any parent CIDR, including coalesced adjacent sibling ranges.
+    while atom not in seen:
+        if isinstance(atom, str) or not atom.prefixlen:
+            return False
+        atom = atom.supernet()
+    return True
+
+
+def _remember(seen, atom):
+    seen.add(atom)
+    if isinstance(atom, str):
+        return
+    while atom.prefixlen:
+        parent = atom.supernet()
+        if not all(child in seen for child in parent.subnets()):
+            break
+        seen.add(parent)
+        atom = parent
+
+
+def _shadowed(seen, branch, known):
+    """Prove containment at this target, network and port, never from rule names.
+
+    Each compiled branch has two optional shared guards and at most one group
+    of OR alternatives. Only reuse earlier tests whose guards are no stricter.
+    """
+    guards = tuple(frozenset(branch.get(k, ())) for k in ("protocol", "inboundTag"))
+    field = "" if known else next(k for k in ("domain", "ip", "process") if k in branch)
+    atoms = set(branch[field]) if field else {""}
+    if field == "ip":
+        atoms = {a if a.startswith(("geoip:", "ext:", "ext-ip:")) else _network(a, "") for a in atoms}
+    needed = atoms.copy()
+    for earlier, groups in seen.items():
+        if any(prior and (not now or not now <= prior) for prior, now in zip(earlier, guards)):
+            continue
+        if "" in groups:
+            return True
+        if field in groups:
+            needed = {a for a in needed if not _covers_atom(groups[field], a)}
+            if not needed:
+                return True
+    bucket = seen.setdefault(guards, {}).setdefault(field, set())
+    for atom in atoms:
+        _remember(bucket, atom)
+    return False
+
+
+def _branch(b, target, port, net, number, seen):
     msg = f"第 {number} 条"
     if "domain" in b:
         answer, reason = _domain(b["domain"], target, msg)
@@ -111,12 +172,15 @@ def _branch(b, target, port, net, number):
         if net not in b["network"].split(","):
             return False, "网络不符"
         limits.append(b["network"].upper())
+    known = answer is True
     if answer is not False:
         for key, field in (("inboundTag", "入站"), ("protocol", "协议识别")):
             if key in b:
                 answer = None
                 limits.append("需核对" + field + " " + ", ".join(b[key]))
-    return answer, " · ".join(filter(None, [reason, *limits]))
+    if answer is None and _shadowed(seen, b, known):
+        return False, "此前条件已完全覆盖此分支，不会先命中"
+    return answer, "，".join(filter(None, [reason, *limits]))
 
 
 def _action(p, mode, tag):
@@ -178,11 +242,10 @@ class Result:
         if first.certain:
             lines.append("依据　" + first.reason)
         else:
-            for item in self.path[:-1]:
+            for i, item in enumerate(self.path[:-1]):
+                condition = "若命中" if not i else "未排除前项覆盖。只有前项都不匹配且本条命中时"
                 lines.append(
-                    f"{item.title}可能命中（{item.reason}）。若命中，预计"
-                    + _action(p, mode, item.tag)
-                    + "。"
+                    f"{item.title}（{item.reason}）。{condition}，预计" + _action(p, mode, item.tag) + "。"
                 )
             last = self.path[-1]
             lines.append(
@@ -239,8 +302,9 @@ def analyze(p, target, port=443, net="tcp"):
     # cannot be inferred offline, so its presence is always conditional here.
     tags = {t for row in rows for t in row.get("inboundTag", [])}
     compiled = policy.indexed_rules(rows, {k: k for k in editor.EXITS}, tags)
+    seen = {}
     tests = {
-        i: [_branch(b, target, int(port), net, i) for _, b in branches]
+        i: [_branch(b, target, int(port), net, i, seen) for _, b in branches]
         for i, branches in groupby(compiled, lambda pair: pair[0])
     }
     path = []
@@ -265,7 +329,7 @@ def analyze(p, target, port=443, net="tcp"):
         if len(checks) > 1:
             reason += "（同条分支任选其一，端口和网络限制共用）"
         if editor.catchall(row):
-            reason = "兜底 · " + reason
+            reason = "兜底，" + reason
         path.append(Candidate(number, ids[number - 1], name, row["outboundTag"], reason, bool(yes)))
     if not path or not path[-1].certain:
         path.append(Candidate(None, None, "", p["default"], "按这套规则的默认设置", True))

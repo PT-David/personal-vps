@@ -7,6 +7,8 @@ from unittest.mock import patch
 import books
 import compare_ui
 import comparison
+import compose
+import nodes
 import editor
 import policy
 import publish
@@ -63,6 +65,70 @@ class Rows(unittest.TestCase):
         with self.assertRaises(Refused):
             comparison.difference(book([r]), book([dict(r, enabled="no")]))
 
+    def test_repeated_conditions_need_target_check_even_if_counts_differ(self):
+        first, second = site("example.org"), site("example.org", "LC")
+        for left, right in (
+            ([first, second], [second]),
+            ([first, second], [second, first]),
+            ([dict(second, enabled=False), first], [second]),
+        ):
+            diff = comparison.difference(book(left), book(right))
+            self.assertFalse(diff.links)
+            self.assertIn("首条", diff.summary)
+            self.assertIn("动作", diff.summary)
+            self.assertIn("同一目标", diff.summary)
+            self.assertNotIn("仅条件或条数", diff.summary)
+        fewer = comparison.difference(book([first, first]), book([first]))
+        self.assertNotIn("首条", fewer.summary)
+        self.assertNotIn("动作", fewer.summary)
+
+    def test_same_outbound_two_records_and_in_place_replacement(self):
+        p = policy.project()
+        ob = nodes.from_profile(test_modes.profile(2), {})
+        key = nodes.put(p, nodes.candidate(ob, "HOME", "日常"), confirmed=True)
+        other = nodes.put(p, nodes.candidate(dict(ob, tag="old"), "HOME", "另一别名"), confirmed=True)
+        a = dict(selected={"HOME": key})
+        b = dict(selected={"HOME": other})
+        changed = deepcopy(p)
+        new_ob = deepcopy(ob)
+        new_ob["settings"]["port"] += 1
+        nodes.put(changed, nodes.candidate(new_ob, "HOME", "日常"), key, True)
+        with (
+            patch("nodes.resolve", side_effect=AssertionError),
+            patch("pathlib.Path.open", side_effect=AssertionError),
+        ):
+            same = comparison.line_delta(p, a, p, b, "HOME")
+            diff = comparison.line_delta(p, a, changed, a, "HOME")
+            self.assertEqual((same.same_record, same.same_params), (False, True))
+            self.assertEqual((diff.same_record, diff.same_params), (True, False))
+            self.assertTrue(same.changed and diff.changed)
+            self.assertIn("记录不同", same.note)
+            self.assertIn("参数相同", same.note)
+            self.assertIn("记录相同", diff.note)
+            self.assertIn("参数不同", diff.note)
+            self.assertFalse(comparison.line_delta(p, a, p, a, "HOME").changed)
+            for field in ("trust", "nodes"):
+                damaged = deepcopy(p)
+                damaged[field].pop(other)
+                result = comparison.line_delta(p, a, damaged, b, "HOME")
+                self.assertFalse(result.same_record)
+                self.assertIsNone(result.same_params)
+                self.assertIn("待核对", result.note)
+            tampered = deepcopy(changed)
+            tampered["nodes"][key]["outbound"]["settings"]["port"] += 1
+            self.assertIsNone(comparison.line_delta(p, a, tampered, a, "HOME").same_params)
+            for missing in (None, {"selected": None}, {"selected": {"LC": key}}):
+                self.assertIsNone(comparison.line_delta(p, missing, p, b, "HOME").same_record)
+            for secret in (
+                ob["settings"]["id"],
+                ob["settings"]["address"],
+                p["trust"][key],
+                key,
+                other,
+                "另一别名",
+            ):
+                self.assertNotIn(secret, repr((same, diff, result)) + same.note + diff.note + result.note)
+
     def test_labels_disambiguate_same_names_without_credentials(self):
         p = {
             "schema": 4,
@@ -84,6 +150,47 @@ class Fixture(unittest.TestCase):
     open_gui = fx.Workbench.open_gui
     activate = fx.Workbench.activate
     edit = fx.Workbench.edit
+
+    def test_alias_copy_and_changed_port_compare_like_generated_base_outbounds(self):
+        d = self.pair()
+        d.select(self.a)
+        p = deepcopy(d.p)
+        selected = p["modes"][self.av]["selected"]
+        original = selected["HOME"]
+        outbound = deepcopy(p["nodes"][original]["outbound"])
+        new = nodes.put(p, nodes.candidate(outbound, "HOME", "另存家宽"), confirmed=True)
+        duplicate = policy.put_mode(p, "别名测试", dict(selected, HOME=new))
+        d.change(p)
+        original_cfg = compose.generate(d.project)
+
+        def base(outputs, mid):
+            return next(o for o in outputs[mid]["outbounds"] if o["tag"] == "HOME")
+
+        self.assertTrue(base(original_cfg, self.av) == base(original_cfg, duplicate))
+        old = deepcopy(d.project)
+        a, b = (comparison.Side(d, (self.a, key), {}, {}) for key in (self.av, duplicate))
+        diff = comparison.difference(a.book, b.book)
+
+        def message(a, b):
+            hits = [side.assess("example.org", 443, "tcp") for side in (a, b)]
+            return comparison.summary(a, b, diff), comparison.explain(a, b, *hits)
+
+        for value in message(a, b):
+            self.assertIn("记录不同", value)
+            self.assertIn("参数相同", value)
+            self.assertNotIn("线路不同", value)
+        p = deepcopy(d.p)
+        outbound["settings"]["port"] += 1
+        nodes.put(p, nodes.candidate(outbound, "HOME", "日常家宽"), original, True)
+        d.change(p)
+        changed_cfg = compose.generate(d.project)
+        self.assertTrue(base(original_cfg, self.av) != base(changed_cfg, self.av))
+        after = comparison.Side(d, (self.a, self.av), {}, {})
+        for value in message(a, after):
+            self.assertIn("记录相同", value)
+            self.assertIn("参数不同", value)
+            self.assertNotIn("线路相同", value)
+        self.assertEqual(old["nodes"][original], a.p["nodes"][original])
 
     def test_side_by_side_real_copies_remain_byte_identical(self):
         d = self.pair()

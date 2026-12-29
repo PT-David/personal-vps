@@ -5,7 +5,7 @@ import uuid
 from collections import Counter
 from copy import deepcopy
 
-from common import require, unique
+from common import Refused, require, unique
 
 EXITS = ("LC", "HOME")
 TARGETS = {"LC": "ipv4.icanhazip.com", "HOME": "api.ipify.org"}
@@ -177,6 +177,18 @@ def validate(p, inbounds):
         "当前只有测试或取参规则，缺少原安全与直连策略。请重新导入正常规则集",
     )
     return compiled
+
+
+def generation_issue(p):
+    """Check only the rule-level prerequisites. Never resolve live inputs for a preview."""
+    try:
+        # Assume referenced inbounds exist. Only failures independent of the
+        # installation are conclusive, and success is not a publishability check.
+        rows = normalize(p["rules"])
+        validate(p, {tag for row in rows for tag in row.get("inboundTag", [])})
+    except Refused as exc:
+        return "未通过生成检查。" + str(exc)
+    return ""
 
 
 def direct_dns_fallback(last):

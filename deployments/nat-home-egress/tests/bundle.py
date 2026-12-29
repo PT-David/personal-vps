@@ -68,7 +68,7 @@ if __name__ == "__main__":
         fixture = Path(scratch) / "stage2-test.zip"
         build(fixture)
         check(fixture)
-        trial = SOURCE / "trials" / "Workbench-r5.zip"
+        trial = SOURCE / "trials" / "Workbench-r5.1.zip"
         check(trial)
         if sys.argv[1:]:
             assert len(sys.argv) == 3 and sys.argv[1] == "--extract-test"

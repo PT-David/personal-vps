@@ -20,6 +20,7 @@ from pathlib import Path
 
 LOCAL = "127.0.0.1"
 REFUSE = "refuse.example.org"
+MAPPED = ("::ffff:192.0.2.4", "::ffff:c000:204")
 
 
 def address(host, port):
@@ -149,6 +150,10 @@ def run_core(config, cases):
         accepted = [r for r in log.read_text(encoding="utf8").splitlines() if " accepted " in r]
         assert len(accepted) == len(cases), "missing Xray access evidence"
         for line, (host, tag, number, port, net) in zip(accepted, cases):
+            # probe() encodes both mapped forms as 16-byte destinations.
+            # Expect the core to report the canonical four-byte address.
+            if host in MAPPED:
+                host = "192.0.2.4"
             host = f"[{host}]" if ":" in host else host
             arrow = ">>" if number is None else "->"
             assert f"{net}:{host}:{port} [socks {arrow} {tag}]" in line
@@ -266,6 +271,18 @@ def matrix(fixture):
             ("2001:db8::", "block", 2, 443, "tcp"),
             ("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", "block", 2, 443, "tcp"),
             ("2001:db9::", "LC", None, 443, "tcp"),
+        ],
+    )
+    p = replace([rule("block", ip=["192.0.2.0/24"]), rule("direct", ip=["::/0"])])
+    assert all(address(t, 443)[0] == 4 for t in MAPPED)
+    run(
+        p,
+        "IPv4 + mapped dotted/hex blocked, genuine IPv6 direct",
+        [
+            ("192.0.2.4", "block", 1, 443, "tcp"),
+            (MAPPED[0], "block", 1, 443, "tcp"),
+            (MAPPED[1], "block", 1, 443, "tcp"),
+            ("2001:db8::4", "direct", 2, 443, "tcp"),
         ],
     )
     p = replace([fx.site(REFUSE, "HOME"), rule("direct", network="tcp")])

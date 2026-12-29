@@ -1,12 +1,13 @@
-"""Read-only comparison of the current in-memory books. No node credentials or client reads."""
+"""Read-only comparison of in-memory books. No client reads or credentials in the results."""
 
 from collections import Counter
 from dataclasses import dataclass
 
 import books
 import editor
+import nodes
 import policy
-from common import require
+from common import digest, require
 
 LABELS = dict(
     domain="域名", ip="IP", process="进程", protocol="协议", inboundTag="入站", network="网络", port="端口"
@@ -117,8 +118,22 @@ def difference(a, b):
     summary = "规则内容相同" if not flags else ("仅" if len(flags) == 1 else "") + "、".join(flags) + "不同"
     if flags in (["名称"], ["规则名称"]):
         summary = "规则内容相同，" + summary
-    if any(n > 1 for n in (*first.values(), *second.values())):
-        summary += " · 条件有重复，不推断来源"
+    repeats = {key for key in first.keys() | second.keys() if max(first[key], second[key]) > 1}
+    if repeats:
+        # Match outcome can change even when the number of repeated rows differs.
+        # Compare only the first enabled business action within each repeated
+        # condition. Other rules may still preempt it for a particular target.
+        def foremost(seq):
+            actions = {}
+            for key, enabled, tag in seq:
+                if key in repeats and key[0] != 2 and enabled and first[key] and second[key]:
+                    actions.setdefault(key, tag)
+            return actions
+
+        if foremost(x) != foremost(y):
+            summary = summary.removeprefix("仅") + "。重复条件的首条启用动作有变，请用同一目标复核"
+        else:
+            summary += "。条件有重复，不推断来源"
     return Difference(summary, links, changes)
 
 
@@ -208,16 +223,81 @@ class Side:
         return matcher.analyze(self.p, target, port, net)
 
 
+@dataclass(frozen=True)
+class LineDelta:
+    """Only equality evidence leaves the comparison, never parameters or digests."""
+
+    same_record: bool | None
+    same_params: bool | None
+
+    @property
+    def changed(self):
+        return self.same_record is not True or self.same_params is not True
+
+    @property
+    def note(self):
+        if self.same_record is None:
+            return "节点记录未定，出站参数待核对"
+        record = "节点记录相同" if self.same_record else "节点记录不同"
+        if self.same_params is None:
+            return record + "，出站参数待核对"
+        return record + ("，已存出站参数相同" if self.same_params else "，已存出站参数不同")
+
+
+def _snapshot(p, key, tag):
+    """Validate stored base settings only. compose.generate overwrites the outbound tag.
+
+    Source profiles and the client's global network options are deliberately not
+    fetched. Neither a trust digest (it includes source) nor identity (it omits
+    port) establishes equality of the actual stored outbound fields.
+    """
+    try:
+        entry = p["nodes"][key]
+        ob = entry["outbound"]
+        kind, identity = nodes.inspect(ob)
+        if entry["exit"] != tag or entry["kind"] != kind or entry["identity"] != digest(identity):
+            return None
+        if p["trust"][key] != digest([entry["identity"], tag, entry["source"], ob]):
+            return None
+        return {k: v for k, v in ob.items() if k != "tag"}
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError, RecursionError, OverflowError):
+        return None
+
+
+def line_delta(old_p, old_mode, new_p, new_mode, tag):
+    """Compare the chosen exit between in-memory views, including successive drafts."""
+    modes = (old_mode, new_mode)
+    if tag not in policy.EXITS or not all(
+        isinstance(m, dict) and isinstance(m.get("selected"), dict) for m in modes
+    ):
+        return LineDelta(None, None)
+    ids = [m["selected"].get(tag) for m in modes]
+    if not all(isinstance(key, str) and key for key in ids):
+        return LineDelta(None, None)
+    old = _snapshot(old_p, ids[0], tag)
+    new = _snapshot(new_p, ids[1], tag)
+    return LineDelta(ids[0] == ids[1], None if old is None or new is None else old == new)
+
+
 def summary(a, b, diff):
     rules = "同一套规则" if a.sid == b.sid else diff.summary
     if not a.mode or not b.mode:
-        return rules + " · 未指定两侧组合，无法比较线路"
-    if a.mode["selected"] == b.mode["selected"]:
-        return rules + " · 两侧基础线路相同"
-    affected = "、".join(
-        editor.EXITS[tag] for tag in policy.EXITS if a.mode["selected"][tag] != b.mode["selected"][tag]
-    )
-    return rules + " · " + affected + "的基础线路不同"
+        return rules + "。未指定两侧组合，无法比较线路"
+    changes = {}
+    for tag in policy.EXITS:
+        delta = line_delta(a.p, a.mode, b.p, b.mode, tag)
+        if delta.changed:
+            changes.setdefault(delta, []).append(editor.EXITS[tag])
+    if not changes:
+        return rules + "。两侧基础线路相同，节点记录与已存出站参数均一致"
+    groups = []
+    for delta, labels in changes.items():
+        scope = "、".join(labels)
+        if delta.same_record is False and delta.same_params is False:
+            groups.append(scope + "的基础线路不同（记录和已存参数都不同）")
+        else:
+            groups.append(scope + "的" + delta.note)
+    return "。".join([rules, *groups])
 
 
 def explain(a, b, x, y):
@@ -238,5 +318,5 @@ def explain(a, b, x, y):
         return rule + "，两侧均为" + editor.EXITS[x.tag] + "，不使用基础线路。"
     if not a.mode or not b.mode:
         return rule + "，出口相同。未选择组合的一侧无法确定线路。"
-    same = a.mode["selected"][x.tag] == b.mode["selected"][y.tag]
-    return rule + "，出口相同，" + ("使用同一条线路。" if same else "使用的基础线路不同。")
+    delta = line_delta(a.p, a.mode, b.p, b.mode, x.tag)
+    return rule + "，出口相同，" + delta.note + "。"

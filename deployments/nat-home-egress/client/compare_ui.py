@@ -6,6 +6,7 @@ from tkinter.scrolledtext import ScrolledText
 
 import comparison
 import editor
+import policy
 from common import reason
 from widgets import (
     ACCENT,
@@ -60,6 +61,9 @@ def populate(area, side, result, expanded, links, changes, error):
     if result and not expanded:
         write(result.headline(side.p, side.mode), "hit" if result.tag else "warning")
     if side:
+        issue = policy.generation_issue(side.p)
+        if issue:
+            write(issue, "warning")
         write(side.title + "  ·  " + side.source, "heading")
         if not expanded:
             write(f"默认　{editor.EXITS[side.book['default']]}  ·  {side.book['domainStrategy']}")
@@ -104,7 +108,13 @@ class Compare(Dialog):
         self.testing = False
         self.details = button(self.actions, "展开详情", self.toggle, key="details")
         hint(self.details, "按完整规则表查看两侧的顺序、启停、匹配依据和共享节点影响。")
-        text(self.actions, "离线推算 · 副本和运行状态沿用上次记录 · 不切换或写入", "Muted", "left")
+        text(
+            self.actions,
+            "仅离线估算业务路由。未做完整生成校验，未模拟仅 DNS、TUN 前置保护或核对真实加载和出口。",
+            "Muted",
+            "left",
+            wraplength=490,
+        )
         bar = line(self.body)
         text(bar, "域名或目标 IP", "Text", "left")
         self.target = tk.StringVar(self)

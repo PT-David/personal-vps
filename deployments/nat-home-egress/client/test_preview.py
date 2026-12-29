@@ -3,6 +3,8 @@ from copy import deepcopy
 from unittest.mock import patch
 
 import editor
+import nodes
+import policy
 import impact_ui
 import test_modes
 import test_publication as fixture
@@ -14,6 +16,51 @@ import test_positions
 class Look(unittest.TestCase):
     setUp = test_positions.Positions.setUp
     open = test_positions.Positions.open
+
+    def test_only_probes_still_match_but_cannot_generate(self):
+        p = editor.prepare(policy.project())
+        for tag, domain in policy.TARGETS.items():
+            editor.edit_rule(p, site(domain, tag), index=len(p["rules"]))
+        self.assertIn("未通过生成检查", policy.generation_issue(p))
+        self.assertIn("测试", policy.generation_issue(p))
+        b = self.open()
+        win = impact_ui.show(b, before=p)
+        win.target.set(policy.TARGETS["HOME"])
+        win.accept.invoke()
+        self.assertIn("家宽", win.headline.get())
+        self.assertIn("未通过生成检查", win.check.get())
+        win.destroy()
+        editor.edit_rule(p, site("app.example.org", "LC"))
+        self.assertFalse(policy.generation_issue(p))
+
+    def test_uncertainty_is_local_to_the_adjustment(self):
+        b = self.open()
+        p = editor.prepare(policy.project())
+        for row in [site(v, k) for k, v in policy.TARGETS.items()] + [
+            dict(enabled=True, port="443", network="udp", outboundTag="block"),
+            dict(enabled=True, ip=["geoip:private"], outboundTag="direct"),
+            dict(enabled=True, domain=["geosite:private"], outboundTag="direct"),
+            dict(enabled=True, port="1-65535", outboundTag="LC"),
+        ]:
+            editor.edit_rule(p, row, index=len(p["rules"]))
+        q = deepcopy(p)
+        rid = editor.edit_rule(q, dict(site("news.example.org", "HOME"), remarks="新闻网站"), index=3)
+        for first, second, label in ((p, q, "调整前"), (q, p, "调整后")):
+            w = impact_ui.show(b, before=first, after=second, focus_id=rid)
+            w.target.set("news.example.org")
+            w.accept.invoke()
+            self.assertIn(label, w.summary.get())
+            self.assertIn("IP", w.summary.get())
+            self.assertNotIn("部分条件未知", w.summary.get())
+            if first is p:
+                self.assertIn("家宽", w.headline.get())
+                self.assertNotIn("无法", w.headline.get())
+                w.net.set("udp")
+                w.accept.invoke()
+                self.assertIn("阻断", w.headline.get())
+                self.assertIn("第 4 条", w.summary.get())
+                self.assertNotIn("未知", w.summary.get())
+            w.destroy()
 
     def test_hidden_hit_and_what_if_are_read_only(self):
         b = self.open()
@@ -71,6 +118,26 @@ class Generated(unittest.TestCase):
     bind = fixture.Publication.bind
     open_gui = fixture.Publication.open_gui
     activate = test_workbench.Workbench.activate
+
+    def test_detect_parameter_change_even_if_rule_and_node_record_stay_same(self):
+        self.d.select(self.b)
+        p = deepcopy(self.d.p)
+        nid = p["modes"][self.bv]["selected"]["HOME"]
+        node = p["nodes"][nid]
+        node["outbound"]["settings"]["port"] = 30427
+        nodes.put(p, node, nid, True)
+        self.d.change(p)
+        root, app, idle = self.open_gui()
+        app.book.choose(self.b, self.bv)
+        idle()
+        saved = snapshot(self.folder), snapshot(self.root)
+        w = impact_ui.show(app.book)
+        w.target.set("example.org")
+        w.accept.invoke()
+        self.assertIn("参数", w.summary.get())
+        self.assertNotIn("30427", w.summary.get())
+        self.assertEqual(saved, (snapshot(self.folder), snapshot(self.root)))
+        w.destroy()
 
     def test_draft_and_generation_are_separate_from_bound_and_active(self):
         self.activate(self.av)

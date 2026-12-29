@@ -106,6 +106,67 @@ class Match(unittest.TestCase):
         for net in ("", "tcp,udp", "wrong", None):
             self.assertRaises(Refused, matcher.analyze, p, "example.org", 443, net)
 
+    def test_mapped_ipv4_targets_and_rule_addresses_follow_xray(self):
+        p = view(rule("block", ip=["192.0.2.0/24"]), rule("direct", ip=["::/0"]))
+        for target in ("192.0.2.4", "::ffff:192.0.2.4", "::ffff:c000:204"):
+            with self.subTest(target=target):
+                self.run_case(p, target, (1, "block"))
+        self.run_case(p, "::ffff:192.0.3.0", (None, "LC"))
+        self.run_case(p, "2001:db8::4", (2, "direct"))
+        self.run_case(p, "::c000:204", (2, "direct"))
+        p["rules"][0]["ip"] = ["::ffff:c000:204"]
+        self.run_case(p, "192.0.2.4", (1, "block"))
+        p["rules"][0]["ip"] = ["::ffff:192.0.2.0/24"]
+        self.run_case(p, "192.0.2.255", (1, "block"))
+        self.run_case(p, "2001:db8::4", (2, "direct"))
+        with self.assertRaises(Refused):
+            matcher.validate_ips(["::ffff:192.0.2.0/120"])
+
+    def test_shadowed_subnets_are_not_candidates(self):
+        p = view(rule("block", ip=["192.0.2.0/24"]), rule("HOME", ip=["192.0.2.0/25"]))
+        result = matcher.analyze(p, "example.org")
+        self.assertEqual([c.tag for c in result.path], ["block", "LC"])
+        msg = self.run_case(p, "example.org", (1, None))
+        self.assertNotIn("家宽", msg)
+        self.assertIn("第 1 条", msg)
+        self.assertIn("覆盖", msg)
+        # Coverage is per network/port and disabled rows cannot shadow anything.
+        for constraint in (dict(enabled=False), dict(port="80"), dict(network="udp")):
+            p["rules"][0] = rule("block", ip=["192.0.2.0/24"], **constraint)
+            self.run_case(p, "example.org", (2, None))
+        p["rules"][0] = rule("block", ip=["192.0.2.0/24"], protocol=["tls"])
+        self.assertIn("未排除", self.run_case(p, "example.org", (1, None)))
+        self.assertEqual([c.tag for c in matcher.analyze(p, "example.org").path], ["block", "HOME", "LC"])
+        p["rules"][1]["protocol"] = ["tls"]
+        self.assertNotIn("家宽", self.run_case(p, "example.org", (1, None)))
+
+    def test_shadow_only_proven_branches_and_shared_conditions(self):
+        p = view(
+            rule("block", ip=["2001:db8::/33"]),
+            rule("direct", ip=["2001:db8:8000::/33"]),
+            rule("HOME", ip=["2001:db8::/32"]),
+        )
+
+        def possible():
+            return [c.number for c in matcher.analyze(p, "news.example.org").path]
+
+        self.assertEqual(possible(), [1, 2, None])
+        p["rules"][2]["process"] = ["app.exe"]
+        self.assertEqual(possible(), [1, 2, 3, None])
+        p["rules"][2]["domain"] = ["full:news.example.org"]
+        self.assertTrue(matcher.analyze(p, "news.example.org").path[-1].certain)
+        self.assertEqual(possible(), [1, 2, 3])
+        p = view(
+            rule("block", process=["app.exe"], inboundTag=["a"]),
+            rule("HOME", process=["app.exe"], inboundTag=["b"]),
+            rule("direct", process=["app.exe"], inboundTag=["a"], port="443"),
+        )
+        self.assertEqual(possible(), [1, 2, None])
+        p = view(rule("block", ip=["geoip:private"]), rule("HOME", ip=["geoip:private", "192.0.2.0/24"]))
+        self.assertEqual(possible(), [1, 2, None])
+        p["rules"][1]["ip"] = ["geoip:private"]
+        self.assertEqual(possible(), [1, None])
+
     def test_uncertainty_and_exclusion(self):
         p = view(
             rule("direct", ip=["geoip:private"]),

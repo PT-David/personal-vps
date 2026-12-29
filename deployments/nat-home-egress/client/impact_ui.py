@@ -5,6 +5,7 @@ from tkinter.scrolledtext import ScrolledText
 from copy import deepcopy
 
 import books
+import comparison
 import editor
 import matcher
 import policy
@@ -12,7 +13,23 @@ from common import Refused
 from widgets import WARN, Dialog, button, combo, enable, entry, line, text, ACCENT, INK, SOFT
 
 
-def _change(old, new, focus, view, previous, mode):
+def _change(old, new, focus, view, previous, mode, prior, proposal):
+    if not new.tag or (old and not old.tag):
+        answers = []
+        for prefix, item in (
+            ("调整前" if proposal else "最近生成版", old),
+            ("调整后" if proposal else "当前", new),
+        ):
+            if item is None:
+                continue
+            if item.tag is None:
+                answers.append(prefix + "暂时无法确定，" + item.path[0].reason)
+            else:
+                answers.append(
+                    prefix + (f"第 {item.number} 条已确定命中" if item.number else "使用默认出口")
+                )
+        return "。".join(answers) + "。"
+
     if focus in view["rule_ids"] and new.number:
         i = view["rule_ids"].index(focus)
         row = view["rules"][i]
@@ -21,8 +38,6 @@ def _change(old, new, focus, view, previous, mode):
         if i + 1 > new.number:
             verb = "已先命中，后面的规则不再参与" if new.tag else "可能先命中，后面的规则未必生效"
             return f"第 {new.number} 条{verb}。关注的是第 {i + 1} 条。"
-    if not new.tag or (old and not old.tag):
-        return "部分条件未知，请查看下方条件和排除它们后的预计结果。"
     if not old:
         return "仅对当前配置作出预计。"
     if old.tag != new.tag:
@@ -35,13 +50,10 @@ def _change(old, new, focus, view, previous, mode):
         if same
         else "最先命中的规则或默认路径改变，出口相同"
     )
-    if (
-        new.tag in policy.EXITS
-        and previous
-        and mode
-        and previous["selected"][new.tag] != mode["selected"][new.tag]
-    ):
-        reason += "，所用基础线路改变"
+    if new.tag in policy.EXITS and previous and mode:
+        delta = comparison.line_delta(prior, previous, view, mode, new.tag)
+        if delta.changed:
+            reason += "。" + delta.note
     return reason + "。"
 
 
@@ -81,7 +93,10 @@ def show(book, parent=None, before=None, after=None, focus_id=None):
         "Strong",
         wraplength=775,
     )
-    text(win.body, "仅估算业务路由。不查 DNS，不访问目标，不切换节点。加载和实际出口需另行核对。", "Muted")
+    text(win.body, "仅离线估算业务路由。未模拟仅 DNS、TUN 前置保护，未核对真实加载或公网出口。", "Muted")
+    issue = policy.generation_issue(current)
+    win.check = tk.StringVar(win, issue or "未做完整生成校验。")
+    text(win.body, win.check, "Warning" if issue else "Muted", wraplength=770)
     band = line(win.body, space=(8, 12))
     target = win.target = tk.StringVar(win)
     port = win.port = tk.StringVar(win, value="443")
@@ -195,7 +210,16 @@ def show(book, parent=None, before=None, after=None, focus_id=None):
             details.insert("end", label + " · 匹配依据\n", "title")
             details.insert("end", report + "\n")
         details.configure(state="disabled")
-        explanation = _change(earlier, result, focus_id, current, old_mode, mode)
+        explanation = _change(
+            earlier,
+            result,
+            focus_id,
+            current,
+            old_mode,
+            mode,
+            work[0][1] if work else None,
+            proposed is not None,
+        )
         rid = result.row_id
         if rid and rid in baseline["rule_ids"]:
             win.rid = rid
