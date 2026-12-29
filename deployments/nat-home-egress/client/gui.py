@@ -19,6 +19,7 @@ import editor
 import grants
 import history
 import hy2_core
+import inbound_ui
 import nodes
 import policy
 import publish
@@ -119,7 +120,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 8.1 试用")
+        root.title("智能节点工作台　修订 8.2 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -131,13 +132,17 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 8))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 8.1 试用", "Hint", "left")
+        text(header, "修订 8.2 试用", "Hint", "left")
         self.status = tk.StringVar()
         tool(header, "常见问题", self.open_faq, "Quiet", "faq", True, glyph="help")
         self.meta = [tk.StringVar(header) for _ in range(4)]
         for i, field in reversed(list(enumerate(self.meta))):
             text(header, field, "Hint" if i == 3 else "Status", "right").pack_configure(padx=(7, 14))
-        text(line(shell, style="Bg", side="bottom", space=(6, 0)), self.status, "Status", wraplength=865)
+        footer = line(shell, style="Bg", side="bottom", space=(6, 0))
+        self.entry_link = inbound_ui.footer(footer, self)
+        self.status_label = text(footer, self.status, "Status", "left", fill="x", wraplength=865)
+        self.status_label.bind("<Configure>", lambda e: self.status_label.configure(
+            wraplength=max(240, min(e.width - 6, 865))))
         self.tabs = ttk.Notebook(shell, name="pages", style="Nav.TNotebook")
         self.tabs.pack(fill="both", expand=True)
         self.home, self.lib, self.rules_page, self.advanced = [
@@ -279,7 +284,16 @@ class App:
 
         self.root.after(70, finish)
 
+    def entry_summary(self):
+        data = self.report.get("inboundCheck") if self.diagnostic_details else None
+        if data and self.tabs.index("current") in (0, 3):
+            self.entry_link.configure(text=data["summary"] + "　查看入口 ›")
+            self.entry_link.pack(side="right", before=self.status_label, padx=(12, 0))
+        else:
+            self.entry_link.pack_forget()
+
     def tab_changed(self, *_):
+        self.entry_summary()
         if self.tabs.index("current") == 0:
             if self.stage != self.needed() and self.last_step != self.stage:
                 self.guide()
@@ -747,6 +761,7 @@ class App:
         else:
             self.mode_field.pack_forget()
         self.checked_at.set(self.last_check)
+        self.entry_summary()
         self.message.set(self.activity_summary())
         if not mid:
             self.progress.set("请先选择一个组合。")
@@ -1127,6 +1142,8 @@ class App:
         self.loaded, self.codes = {}, {}
         self.tracked = None
         self.diagnostic_details = None
+        if hasattr(self, "entry_link"):
+            self.entry_link.pack_forget()
 
     def rescan(self):
         if not self.draft.base:
@@ -1534,6 +1551,9 @@ class App:
         if linked:
             field("对应组合", linked)
         field("最后核对", checked)
+        if entry := self.report.get("inboundCheck"):
+            field("入口识别", entry["summary"])
+            button(win.actions, "查看入口", lambda: inbound_ui.show(self, win), "Link", "entries")
         remaining = dict(self.report["steps"])
         for number, name, status, bound, egress_state in modes:
             box.insert("end", f"组合 {number}　{name}\n", "heading")
@@ -1847,6 +1867,7 @@ class App:
                 summary += " 本次仅核对已生成版。"
             self.tracked = summary
             self.diagnostic_details = self.active_label, self.active_mode, self.last_check, info
+            self.entry_summary()
             self.log_text(
                 summary + ("\n" + self.validation["summary"] if self.validation.get("summary") else "")
             )

@@ -160,7 +160,7 @@ class Validation(unittest.TestCase):
         self.assertEqual(
             verify.compare(self.folder, self.vl, ref), {"LC": "与对照一致", "HOME": "与对照一致"}
         )
-        self.addresses["HOME"] = "other"
+        self.addresses["HOME"] = IPv4Address("203.0.113.11")
         self.assertEqual(
             verify.compare(self.folder, self.vl, ref), {"LC": "与对照一致", "HOME": "不一致，需核实"}
         )

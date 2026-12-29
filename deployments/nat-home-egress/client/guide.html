@@ -45,7 +45,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <nav><strong>智能节点工作台</strong><a href="faq.html">搜索常见问题</a><a href="#home">首页操作</a><a href="#sets">两条 VLESS</a><a href="#first">首次设置</a><a href="#bind">导入与绑定</a><a href="#rules">改规则</a><a href="#save">保存更新</a><a href="#links">添加节点</a><a href="#verify">验证出口</a><a href="#remove">删除组合</a><a href="#history">整理存档</a><a href="#help">恢复与排错</a></nav>
 <h1>按网站选择出口，按组合切换线路</h1>
 <p><strong>添加固定 HY2</strong>　在节点库选择已有节点，按实际出口分组后确认。工作台依次核对节点核心、HY2 协议设置和 7.25.6 的默认选择。分组不会更改原节点。<a href="faq.html#nativefields">查看核心来源和失败原因</a></p>
-<small>修订 8.1 试用。这里是 F1 完整图解。快速搜索请在工作台点「常见问题」，按 Esc 返回原窗口。适用于 v2rayN 7.25.6 和 Xray 26.10.10。配图沿用旧版隔离示例，按钮名称及默认勾选范围以新版界面和下文为准。</small>
+<small>修订 8.2 试用。这里是 F1 完整图解。快速搜索请在工作台点「常见问题」，按 Esc 返回原窗口。适用于 v2rayN 7.25.6 和 Xray 26.10.10。配图沿用旧版隔离示例，按钮名称及默认勾选范围以新版界面和下文为准。</small>
 <p>初次使用请让 v2rayN 保持运行，将试用包完整解压到新目录，再双击 <code>start.cmd</code>。需要带 Tcl/Tk 的 Python 3.10 或更新版本。已有项目请先看<a href="#upgrade">升级与回退</a>。</p>
 <ol>
 <li><strong>确认两个出口。</strong> 工具找到 v2rayN 后，核对每个原节点属于莱卡云还是家宽，确认分组。</li>
@@ -152,7 +152,10 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <p>检查显示「正在使用，配置一致」时，本机核对通过。其他组合显示「未选用」很正常。显示「已选中，待重载」时，运行配置和所选文件仍不一致。活动副本有更新时，请在 v2rayN 手动重启服务，再回工作台「检查 v2rayN 当前节点」。若只改日常，正在使用的社交配置仍可保持加载。项目版本改变后旧对照失效，需要单独重验。</p>
 <figure><img src="images/09-publish.png" alt="共同规则从十条变七条，预览中可同时确认更新三组智能节点"><figcaption>写入前核实全部绑定并先做备份。文件有外部修改时停止，保留草稿。</figcaption></figure>
 <figure><img src="images/10-reload.png" alt="三组已更新，加载和出口仍需分别验证"><figcaption>活动副本更新后在 v2rayN 手动点一次「重启服务」。要检查哪一组，先确保 v2rayN 当前活动节点就是它，再回本工具点「检查 v2rayN 当前节点」。</figcaption></figure>
-<aside class="warn">检查加载只核实本次选择、配置和主监听进程。公网出口、端到端协议、跳跃行为和整机防漏需分开验证。程序不会自动切换线路、修改系统代理或关闭防护。</aside>
+<h3 id="inbound">查看每个入口的域名识别能力</h3>
+<p>检查当前节点后，点右下「查看入口」。在上表用方向键选入口，下表会对照 GUI 预期、生成版、活动 Custom 和运行文件。仅路由关时仍可嗅探，目标可能改为识别到的域名。只给 IP 时，能否按站点分流取决于实际可见内容、嗅探协议和规则顺序。<a href="faq.html#sniff">如何看 TLS、HTTP、QUIC 和 FakeDNS</a></p>
+<p>GUI 不会自动改写已有 Custom。开关与文件不一致时先核实活动副本，保持原有保护。旧版前置核心暂不支持生成。<a href="faq.html#tunnel">为什么第二入口的仅路由不同</a></p>
+<aside class="warn">加载核对以本次选择、配置和主监听进程为依据。公网出口、端到端协议、跳跃行为和整机防漏需分开验证。程序不会自动切换线路、修改系统代理或关闭防护。</aside>
 </section>
 <section id="links">
 <h2>7　添加或替换节点</h2>
@@ -166,6 +169,7 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <h2>8　逐个核对实际使用的出口</h2>
 <p>让 v2rayN 保持运行。在「设置与诊断」选已生成的组合，打开「可选出口验证」。打开或重新核对加载只读取本机。下方旧版双出口图用于示意，修订 8 会按当前组合增减行数。用方向键或滚动查看更多线路。</p>
 <aside><b>不用开启 TUN。</b> 下载成功只能说明该次连接可用。工作台只核对实际使用的代理，不通过直连测试本机地址。</aside>
+<p><b>保护优先，未请求</b>　原生 TUN 的保护规则可能先阻断或转到直连。无法排除时，保留五条保护，只显示独立取样，不发送该行比较请求。比较只走本机主 mixed，无法验证全机接管。<a href="faq.html#tunnel">可比较为零怎么办</a></p>
 <h3>① 先看目标和当前活动项</h3>
 <p>目标组合是本工具要检查的配置。实际活动项取自 v2rayN 的记录。选择表格中的行不会自动切换线路。先核对目标自定义配置的别名和加载说明。</p>
 <figure><img src="images/13-ordinary.png" alt="普通家宽跳跃节点活动时可以建立独立对照，比较按钮暂不可用"><figcaption>普通节点也能建立独立对照。比较前请在 v2rayN 右键面板指定的自定义配置，选「设为活动」。</figcaption></figure>
@@ -267,11 +271,11 @@ th{background:#edf5f6}td:first-child{font-weight:bold}
 <h2>恢复与排错</h2>
 <h3 id="upgrade">辨认旧目录和回退程序</h3>
 <p>资源管理器地址栏输入 <code>%LOCALAPPDATA%</code>，核对完整目录名。<b>VPS-P3D2 正在使用</b>。请勿改名、移动或清空当前数据目录、其中的 <code>original-v3</code> 迁移原件，或任何不明文件和外部路径。<code>VPS-P3</code> 和 <code>VPS-P3D</code> 可能含有旧配置、明文凭据和历史，先保留。<a href="faq.html#directories">如何人工核对并可逆改名</a></p>
-<details open><summary>从修订 6 或更早的版本升级</summary>
+<details open><summary>从修订 8.1 或更早的版本升级</summary>
 <ol>
 <li>关闭工作台，保留旧程序。将整个 <code>%LOCALAPPDATA%\VPS-P3D2</code> 与同一时点的 v2rayN 自定义副本私密备份到数据目录外。</li>
-<li>在 PowerShell 运行 <code>Get-FileHash .\Workbench-r8.1.zip -Algorithm SHA256</code>，与试用包提供的 SHA-256 核对。一致后完整解压到新目录。</li>
-<li>双击 <code>start.cmd</code>，确认标题为「修订 8.1 试用」。检查组合、规则、草稿和原有绑定，已有的绑定无需重建。</li>
+<li>在 PowerShell 运行 <code>Get-FileHash .\Workbench-r8.2.zip -Algorithm SHA256</code>，与试用包提供的 SHA-256 核对。一致后完整解压到新目录。</li>
+<li>双击 <code>start.cmd</code>，确认标题为「修订 8.2 试用」。检查组合、规则、草稿和原有绑定，已有的绑定无需重建。</li>
 </ol>
 <p>旧的单套项目首次打开会在内存中映射成一套，旧组合编号与绑定继续有效。首次改写前，工具把旧草稿和恢复所需原件保存在 <code>original-v3</code> 并核对清单。请勿同时运行新旧两版。只有节点库为空且要沿用更早的 2.0 设置时，才点「设置与诊断 → 迁移旧设置」。逐项检查来源和分组，确认后再核对规则。不会搬走旧目录的原件。未确认的表单不会自动提交。</p>
 <p>若升级中断，保留整个目录。点「恢复中断的更新」，核对可能恢复的组合和规则集后再确认。</p>

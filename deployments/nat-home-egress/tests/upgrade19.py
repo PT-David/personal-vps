@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 CLIENT = Path(__file__).resolve().parents[1] / "client"
 BASELINES = {
+    "r8.1": (89, "3d5cf378024dab26a1ba69858f0a326316e1517c01c3194ec80e0560964628ca"),
     "r7": (81, "74907a783c83c1885e3811c20db4c446462ca7c424a3e6df24b42ca51bfc73ad"),
     "r8": (87, "7ec612594a4b4cbdfc23c8d175b50c5ad54bd2c4e9a0cac8694d81999ae45271"),
 }
