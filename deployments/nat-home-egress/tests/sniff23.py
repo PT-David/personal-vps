@@ -11,10 +11,11 @@ import os
 import select
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
@@ -28,6 +29,73 @@ COVER = "outer-only.test"
 DENIED = "deny.test"
 DIAGNOSTIC = "monitor.test"
 TAGS = {"LC": "A", "HOME": "B", "direct": "direct", "block": "block"}
+
+
+def port_pair(reservation):
+    """Reserve both transports of both consecutive ports while independent sinks are allocated."""
+    for _ in range(64):
+        with ExitStack() as attempt:
+            try:
+                tcp = attempt.enter_context(socket.socket())
+                tcp.bind((LOCAL, 0))
+                port = tcp.getsockname()[1]
+                if port >= 65530:
+                    continue
+                for kind, offset in ((socket.SOCK_STREAM, 1), (socket.SOCK_DGRAM, 0), (socket.SOCK_DGRAM, 1)):
+                    entry = attempt.enter_context(socket.socket(type=kind))
+                    entry.bind((LOCAL, port + offset))
+            except OSError:
+                continue
+            reservation.enter_context(attempt.pop_all())
+            return port
+    raise AssertionError("no free local port pair")
+
+
+@contextmanager
+def loopback(cfg):
+    """Surface bounded startup errors from this loopback-only test configuration."""
+    from common import packed, NO_WINDOW
+
+    assert all(i["protocol"] == "mixed" and i["listen"] == LOCAL for i in cfg["inbounds"])
+    assert all(
+        o["protocol"] == "blackhole"
+        or (o["protocol"] == "socks" and all(s["address"] == LOCAL for s in o["settings"]["servers"]))
+        for o in cfg["outbounds"]
+    )
+    with (
+        tempfile.TemporaryFile() as output,
+        subprocess.Popen(
+            [os.environ["P3_CORE"], "run", "-c", "stdin:"],
+            stdin=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdout=output,
+            creationflags=NO_WINDOW,
+        ) as child,
+    ):
+        try:
+            child.stdin.write(packed(cfg).encode())
+            child.stdin.close()
+            for _ in range(80):
+                if child.poll() is not None:
+                    output.seek(0)
+                    raise AssertionError(
+                        (
+                            "loopback core startup",
+                            child.returncode,
+                            output.read(1500).decode("utf8", "replace"),
+                        )
+                    )
+                with socket.socket() as check:
+                    check.settimeout(0.2)
+                    if check.connect_ex((LOCAL, cfg["inbounds"][-1]["port"])) == 0:
+                        break
+                time.sleep(0.06)
+            else:
+                raise AssertionError("no loopback listener")
+            yield child
+        finally:
+            if child.poll() is None:
+                child.kill()
 
 
 def hello(name):
@@ -141,10 +209,10 @@ def generated(fixture, sniff, route, quic, before):
 
 
 def run_group(fx, label, cases, *, sniff=True, route=False, quic=False, before=None, blackhole=False):
-    import test_modes
-
-    cfg = generated(fx, sniff, route, quic, before or [])
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        reservation = stack.enter_context(ExitStack())
+        fx.port = fx.app["Inbound"][0]["LocalPort"] = port_pair(reservation)
+        cfg = generated(fx, sniff, route, quic, before or [])
         log = Path(tmp) / "access.log"
         ins = cfg["inbounds"]
         assert all(i["listen"] == LOCAL and i["protocol"] == "mixed" for i in ins)
@@ -167,7 +235,9 @@ def run_group(fx, label, cases, *, sniff=True, route=False, quic=False, before=N
             log=dict(access=str(log), loglevel="warning"),
         )
         observed = []
-        with test_modes.process(confined) as child:
+        assert {s.getsockname()[1] for s in sinks.values()}.isdisjoint(i["port"] for i in ins)
+        reservation.close()
+        with loopback(confined) as child:
             for inbound in ins:
                 for name, host, data, net, port, want, final in cases:
                     assert child.poll() is None

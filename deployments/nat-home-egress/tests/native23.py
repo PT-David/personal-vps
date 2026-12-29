@@ -8,7 +8,6 @@ import gc
 import json
 import os
 import shutil
-import socket
 import sys
 import tempfile
 from contextlib import ExitStack
@@ -18,24 +17,7 @@ from unittest.mock import patch
 
 import desktop
 import official
-
-
-def port_pair():
-    # Verify both TCP and UDP availability before asking the disposable WPF to bind.
-    for _ in range(48):
-        with ExitStack() as stack:
-            start = official.free()
-            if start > 65530:
-                continue
-            try:
-                for port in (start, start + 1):
-                    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
-                        s = stack.enter_context(socket.socket(type=kind))
-                        s.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-            return start
-    raise AssertionError("no free local port pair")
+from sniff23 import port_pair
 
 
 def observations(root, folder, mid, target, evidence):
@@ -249,7 +231,8 @@ def main():
     folder = root.parent / "只读诊断"
     _, target = official.fixtures(root, 0, "1", [site("business.example.org", "proxy")])
     loc = sources.location(root, root)
-    port = port_pair()
+    with ExitStack() as reservation:
+        port = port_pair(reservation)
 
     def settings(index):
         app = sources.app_settings(root)

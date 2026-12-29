@@ -47,6 +47,10 @@ jobs:
           & '.\start.cmd' --smoke
           if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
           python -B -X utf8 -m unittest -v test_widgets test_widgets.Hints.test_keyboard_table_hint_and_actual_cell
+      - name: Replay issue 23 mixed and native shapes against both pinned trial archives
+        if: github.ref == 'refs/heads/codex/workbench-inbound-checks'
+        shell: pwsh
+        run: python -I -B -X utf8 deployments/nat-home-egress/tests/replay23.py
       - name: Exercise issue 23 numeric SOCKS targets, delayed ClientHello, HTTP, QUIC and local sinks
         if: github.ref == 'refs/heads/codex/workbench-inbound-checks'
         shell: pwsh
