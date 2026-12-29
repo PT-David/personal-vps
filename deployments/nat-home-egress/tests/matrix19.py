@@ -11,7 +11,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
-TRIAL = "7d1cb2d2f3db98ace2e2204101ee79f1527a7b1e9947a6aa56d79ed01ebd8a20"
+TRIAL = "7ec612594a4b4cbdfc23c8d175b50c5ad54bd2c4e9a0cac8694d81999ae45271"
 JAPAN, USA = "x_" + "1" * 32, "x_" + "2" * 32
 TAGS = ("HOME", "LC", JAPAN, USA)
 INBOUNDS = {"socks", "socks2"}

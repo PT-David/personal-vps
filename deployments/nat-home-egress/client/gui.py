@@ -1019,25 +1019,23 @@ class App:
         raw = sources.profiles(self.data(), [key for _, key in pairs])
         app = sources.app_settings(self.data())
         nodes.check_adapter(p["location"], raw.values())
-        lines = []
+        changes = []
         for nid, key in pairs:
             old = p["nodes"][nid]
             node = nodes.candidate(nodes.from_profile(raw[key], app), old["exit"], old["alias"], key)
             diff = nodes.changes(old, node, raw[key])
             if diff:
-                lines.append(
-                    old["alias"]
-                    + "　"
-                    + egress.labels(p)[old["exit"]]
-                    + "　"
-                    + ("、".join(editor.references(p, [nid])) or "未引用")
-                    + "　"
-                    + KINDS[node["kind"]]
-                    + "　"
-                    + "、".join(diff)
+                changes.append(
+                    (
+                        old["alias"],
+                        egress.labels(p)[old["exit"]],
+                        KINDS[node["kind"]],
+                        diff,
+                        editor.references(p, [nid]),
+                    )
                 )
             nodes.put(draft, node, nid, True)
-        if not lines:
+        if not changes:
             if parent:
                 parent.destroy()
             self.notice("同一来源的节点参数未改变，保留本地别名和组合关联。")
@@ -1053,12 +1051,7 @@ class App:
             if parent:
                 parent.destroy()
 
-        msg = "\n".join(lines) + "\n\n仅刷新本地草稿，保留原出口和组合。"
-        if any(term in "".join(lines) for term in ("认证或证书", "入口地址", "入口端口", "来源标识")):
-            msg += "请先独立核实入口、身份与证书。"
-        if any("继承全局" in v for v in lines):
-            msg += "继承值随 v2rayN 全局带宽设置变化。"
-        source_ui.confirmation(parent or self.root, msg, done)
+        source_ui.confirmation(parent or self.root, changes, done)
 
     def rename(self):
         nid = self.library.selection()[0]

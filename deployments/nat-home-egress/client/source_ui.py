@@ -6,18 +6,67 @@ import egress
 import nodes
 from common import require
 from toolbar import panel
-from widgets import Dialog, WARN, button, confirm, enable, grid, line, sync, text
+from widgets import (
+    ACCENT,
+    INK,
+    MUTE,
+    PAPER,
+    SOFT,
+    WARN,
+    Dialog,
+    button,
+    confirm,
+    enable,
+    grid,
+    line,
+    sync,
+    text,
+)
 
 
-def confirmation(parent, body, done):
-    """Keep the full list and warning accessible for a node referenced by many modes."""
-    if len(body) <= 300 and body.count("\n") <= 7:
+def confirmation(parent, changes, done):
+    """Keep safety prompts visible even while scrolling a long list of affected modes."""
+    reasons = {category for _, _, _, categories, _ in changes for category in categories}
+    sensitive = reasons.intersection({"认证或证书 / REALITY", "入口地址", "入口端口", "来源标识"})
+    note = "仅刷新本地草稿，保留原出口和组合。"
+    if sensitive:
+        note += "请先独立核实入口、身份与证书。"
+    if any("继承全局" in v for v in reasons):
+        note += "继承值随 v2rayN 全局带宽设置变化。"
+    lines = [
+        "　".join((alias, exit_name, "、".join(modes) or "未引用", kind, "、".join(categories)))
+        for alias, exit_name, kind, categories, modes in changes
+    ]
+    body = "\n".join(lines) + "\n\n" + note
+    if len(body) <= 300 and len(changes) <= 3 and all(len(entry[-1]) <= 3 for entry in changes):
         return confirm(parent, "核对节点变化", body, "确认更新", done, True)
     win = Dialog(parent, "核对节点变化", "confirm", 790, 470)
+    win.reminder = text(win.body, note, "Warning" if sensitive else "Muted", wraplength=716)
     box = win.contents = ScrolledText(
-        win.body, height=8, width=60, font="TkDefaultFont", relief="flat", wrap="char", foreground=WARN
+        win.body,
+        height=8,
+        width=60,
+        font="TkDefaultFont",
+        relief="flat",
+        wrap="char",
+        background=PAPER,
+        foreground=INK,
+        spacing3=3,
+        padx=6,
+        pady=4,
     )
-    box.insert("1.0", body)
+    box.tag_configure(
+        "source", background=SOFT, foreground=ACCENT, font="TkHeadingFont", spacing1=6, spacing3=6
+    )
+    box.tag_configure("reason", foreground=WARN, spacing1=5)
+    box.tag_configure("count", foreground=MUTE, spacing1=5)
+    box.tag_configure("mode", lmargin1=12, lmargin2=36)
+    for alias, exit_name, kind, categories, modes in changes:
+        box.insert("end", f"{alias}　·　{exit_name}　·　{kind}\n", "source")
+        box.insert("end", "、".join(categories) + "\n", "reason")
+        box.insert("end", f"影响 {len(modes)} 个组合\n" if modes else "暂无引用\n", "count")
+        for i, name in enumerate(modes, 1):
+            box.insert("end", f"{i}.  {name}\n", "mode")
     box.configure(state="disabled")
     box.pack(fill="both", expand=True, pady=6)
 

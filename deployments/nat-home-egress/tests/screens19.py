@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,10 +18,11 @@ def capture(out, trial):
     import gui
     import editor
     import egress
+    import policy
     import test_sources19
     import test_verification19
     import verify_windows as verify
-    from test_workbench import snapshot
+    from test_workbench import site, snapshot
 
     for module in (gui, test_sources19, test_verification19, verify):
         assert Path(module.__file__).resolve().parent == trial
@@ -91,6 +93,44 @@ def capture(out, trial):
         shot(root.grab_current(), out, "routes")
         assert snapshot(case.root.parent) == old
 
+    # The user's two-line trial can preview an explicit direct destination
+    # without introducing a third proxy or making a direct IP check.
+    with fixture(test_verification19.Observations) as case:
+        d = case.build(dual=True)
+        d.select(case.b)
+        view = deepcopy(d.p)
+        editor.edit_rule(view, dict(site("third.example.org", "direct"), remarks="第三个网站 · 本机直连"))
+        d.change(view)
+        plan = d.plan({case.b})
+        assert plan["eligible"] == [case.bv]
+        d.publish(plan, [case.bv], True)
+        case.activate(case.bv)
+        case.simulate()
+        before = snapshot(case.root.parent)
+        root, app, idle, panel = case.open(case.bv)
+        assert set(panel.tags) == {"LC", "HOME"}
+        panel.destroy()
+        app.tabs.select(2)
+        app.book.choose(case.b, case.bv)
+        idle()
+        app.book.match()
+        idle()
+        win = root.grab_current()
+        win.port.set("443")
+        win.net.set("tcp")
+        for domain, tag in (
+            ("example.org", "LC"),
+            ("default.test", "HOME"),
+            ("third.example.org", "direct"),
+        ):
+            win.target.set(domain)
+            win.accept.invoke()
+            idle()
+            assert win.reports[0][2].tag == tag
+        assert not case.asked and not case.sampled
+        shot(win, out, "explicit-direct")
+        assert snapshot(case.root.parent) == before
+
     with fixture(test_verification19.Observations) as case:
         case.build(shadow=True)
         case.simulate()
@@ -147,6 +187,32 @@ def capture(out, trial):
         idle()
         assert app.codes[case.hy] == "ready"
         shot(root, out, "after")
+
+    with fixture(test_sources19.Drift) as case:
+        view = deepcopy(case.d.p)
+        for label in ("日常工作", "家庭影音", "移动设备", "会议备用", "开发工具", "出行", "学习"):
+            for purpose in ("主用", "TCP 备用", "只用 VLESS"):
+                policy.put_mode(
+                    view, f"{label} · {purpose}", view["modes"][case.av]["selected"], rule_set=case.a
+                )
+        case.d.change(view)
+        case.source(1, Port=33411)
+        before = snapshot(case.root.parent)
+        root, app, idle = case.open_gui()
+        app.source_link.invoke()
+        idle()
+        root.grab_current().accept.invoke()
+        idle()
+        confirm = root.grab_current()
+        confirm.contents.count("1.0", "end", "update", "ypixels")
+        assert confirm.contents.bbox("end-1c") is None
+        shot(confirm, out, "many-sources")
+        confirm.contents.see("end-1c")
+        idle()
+        assert confirm.contents.bbox("end-1c") and confirm.reminder.winfo_viewable()
+        shot(confirm, out, "many-end")
+        confirm.destroy()
+        assert snapshot(case.root.parent) == before
 
     with fixture(test_sources19.Drift) as case:
         unused, d = case.pending_removal()
