@@ -7,11 +7,32 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from time import sleep
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import desktop
 import official
+
+
+@contextmanager
+def native_sample(tmp):
+    """Retry only the disposable WPF directory cleanup after its process has exited."""
+    sample = tempfile.TemporaryDirectory(dir=tmp)
+    try:
+        yield Path(sample.name)
+    finally:
+        # Windows can briefly retain the executable's image mapping even after
+        # the WPF process tree has exited. A persistent lock must still fail CI.
+        for attempt in range(7):
+            try:
+                sample.cleanup()
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) != 32 or attempt == 6:
+                    raise
+                sleep(0.1 * (2**attempt))
 
 
 def prepare(tmp):
@@ -138,8 +159,8 @@ def main():
 
     native = {}
     for index in (3, 5):
-        with tempfile.TemporaryDirectory(dir=tmp) as space:
-            sample = Path(space) / "原生 样例"
+        with native_sample(tmp) as space:
+            sample = space / "原生 样例"
             shutil.copytree(root, sample)
             settings = sources.app_settings(sample)
             settings["IndexId"] = str(index)
@@ -150,17 +171,18 @@ def main():
     def run(live, pid):
         native[1] = live["outbounds"][0]
         links = copy_links(tmp, pid)
+        loc = sources.location(root, root)
         assert len(links) == 3
         for index, pair in links.items():
             for value in pair:
                 official.verify_outbound(
-                    native[index], nodes.from_text(value, sources.app_settings(root), root)
+                    native[index], nodes.from_text(value, sources.app_settings(root), root, location=loc)
                 )
             print("confirmed real clipboard and matching native Xray fields", index, flush=True)
         parsed = urlsplit(links[3][0])
         assert parsed.port in (None, HTTPS_PORT)
         missing = parsed._replace(netloc=parsed.netloc.removesuffix(":" + str(HTTPS_PORT))).geturl()
-        official.verify_outbound(native[3], nodes.from_text(missing, sources.app_settings(root), root))
+        official.verify_outbound(native[3], nodes.from_text(missing, sources.app_settings(root), root, location=loc))
         print("confirmed fixed HY2 default port in URI without explicit port", flush=True)
         desktop.drive(root, files, links, tmp / "evidence", lambda src, label: import_file(pid, src, label))
 

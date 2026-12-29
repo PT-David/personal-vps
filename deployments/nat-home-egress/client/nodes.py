@@ -143,6 +143,31 @@ def inspect(ob):
     return mask_kind(st.get("finalmask", {}), s["port"]), [h["auth"], tls]
 
 
+def _transport(row):
+    raw = row.get("TransportExtra")
+    if raw in (None, ""):
+        return {}
+    try:
+        extra = decode(raw)
+    except (TypeError, ValueError, RecursionError):
+        raise Refused("TransportExtra 格式无效，请核对原节点的传输设置") from None
+    require(isinstance(extra, dict), "TransportExtra 格式无效")
+    return extra
+
+
+def check_adapter(location, rows):
+    """An inactive HY2 option is meaningful only in the pinned Xray adapter."""
+    for row in rows:
+        if row.get("ConfigType") != 7:
+            continue
+        extra = _transport(row)
+        if any(k.lower() in ("grpcmode", "xhttpmode") and v not in (None, "") for k, v in extra.items()):
+            require(location, "请先定位 v2rayN，核对 HY2 传输字段适用的程序版本")
+            sources.check_version(location)
+            return True
+    return False
+
+
 def from_profile(p, app):
     """Adapt v2rayN 7.25.6 ProfileItem, including the final override after FillBoundStreamSettings."""
     require(
@@ -154,12 +179,36 @@ def from_profile(p, app):
         "暂未适配 ECH、前置代理或旧端口跳跃字段",
     )
     extra = {k.lower(): v for k, v in decode(p.get("ProtoExtra") or "{}").items() if v not in (None, "")}
-    tx = {
-        k.lower(): v
-        for k, v in decode(p.get("TransportExtra") or "{}").items()
-        if v not in (None, "", "none")
+    require(
+        p.get("Network") in (None, "", "raw", "tcp", "hysteria"), "Network 传输类型未适配，请在原节点核对"
+    )
+    transport = _transport(p)
+    # 7.25.6 V2rayOutboundService.FillBoundStreamSettings forces hysteria
+    # before reading the transport switch. Only these string fields are inert.
+    known = {
+        "grpcmode": "GrpcMode",
+        "xhttpmode": "XhttpMode",
+        "rawheadertype": "RawHeaderType",
+        "host": "Host",
+        "path": "Path",
+        "kcpmtu": "KcpMtu",
+        "xhttpextra": "XhttpExtra",
     }
-    require(not tx and p.get("Network") in (None, "", "raw", "tcp", "hysteria"), "传输层附加字段不受支持")
+    seen = set()
+    for key, value in transport.items():
+        field = key.lower()
+        require(field not in seen, "TransportExtra 字段重复")
+        seen.add(field)
+        if value in (None, "") or (field == "rawheadertype" and value == "none"):
+            continue
+        if p["ConfigType"] == 7 and field in ("grpcmode", "xhttpmode") and isinstance(value, str):
+            require(
+                p.get("ConfigVersion") == 4 and p.get("CoreType") == 2,
+                "TransportExtra 需确认 7.25.6 的 Xray HY2 节点结构，请核对节点核心",
+            )
+            continue
+        label = "TransportExtra." + known[field] if field in known else "TransportExtra 中的未知字段"
+        raise Refused(label + " 未适配，已保留原节点。请核对传输设置")
     s = dict(address=p["Address"], port=p["Port"])
     fp = p.get("Fingerprint") or app["CoreBasicItem"].get("DefFingerprint")
     if p["ConfigType"] == 5:
@@ -222,9 +271,11 @@ def from_profile(p, app):
             q = {}
             for key in ("Up", "Down"):
                 n = extra.get(key.lower() + "mbps", -1)
+                require(type(n) is int, "HY2 节点带宽值无效")
                 if n < 0:
-                    n = app["HysteriaItem"][key + "Mbps"]
-                if n > 0:
+                    n = app["HysteriaItem"].get(key + "Mbps")
+                    require(n is None or type(n) is int, "HY2 全局带宽值无效")
+                if n and n > 0:
                     q["brutal" + key] = str(n) + "mbps"
             q["congestion"] = "brutal" if q else "bbr"
             fm = dict(quicParams=q, udp=[])
@@ -302,7 +353,7 @@ def pin_of(tls):
     return tls["pinnedPeerCertSha256"].replace(":", "").lower()
 
 
-def standard(url, app, data):
+def standard(url, app, data, *, location=None):
     """7.25.6 standard HY2 omits Finalmask even for hopping. Never infer a fixed profile."""
     require(
         url.scheme in ("hy2", "hysteria2", "vless"),
@@ -381,6 +432,7 @@ def standard(url, app, data):
         for row in profiles:
             if row.get("Password") != raw["Password"] or row.get("Sni") != raw["Sni"]:
                 continue
+            check_adapter(location, [row])
             full = from_profile(row, app)
             stream = full["streamSettings"]
             incoming = link["streamSettings"]
@@ -412,7 +464,7 @@ def standard(url, app, data):
     return link, "未匹配本地原节点。VLESS 标准链接不携带复用设置，按链接关闭复用。需保留原设置时请用内部分享"
 
 
-def read_text(text, app, data=None):
+def read_text(text, app, data=None, *, location=None):
     """Parse once before prompting. Only alias, protocol, source class and notes belong in the UI."""
     text = text.strip().lstrip("\ufeff").strip()
     require(text, "剪贴板为空。请在 v2rayN 选中一条普通节点，复制后再试")
@@ -442,11 +494,12 @@ def read_text(text, app, data=None):
             )
             if url.scheme == "v2rayn":
                 raw = inner_profile(url)
+                check_adapter(location, [raw])
                 ob = from_profile(raw, app)
                 form, note = "v2rayN 内部分享", "以链接中的节点字段为准，不沿用分享中的原始编号"
                 alias = raw.get("Remarks", "")
             else:
-                ob, note = standard(url, app, data)
+                ob, note = standard(url, app, data, location=location)
                 form = "标准分享"
                 alias = unquote(url.fragment, errors="strict")
         kind, _ = inspect(ob)
@@ -457,8 +510,8 @@ def read_text(text, app, data=None):
         raise Refused("分享内容不完整或编码无效。请复制单节点内部分享，或从 v2rayN 本地节点库选择") from None
 
 
-def from_text(text, app, data=None):
-    return read_text(text, app, data)["outbound"]
+def from_text(text, app, data=None, *, location=None):
+    return read_text(text, app, data, location=location)["outbound"]
 
 
 def candidate(ob, group, alias, source=None):
@@ -474,23 +527,88 @@ def candidate(ob, group, alias, source=None):
     )
 
 
-def changes(a, b):
+def changes(a, b, row=None):
+    """Compare effective output, never echo endpoint, secrets or untrusted field values."""
     if not a:
         return ["首次信任", "出口归属"]
     diff = []
-    if a["exit"] != b["exit"]:
-        diff.append("出口归属")
-    if a["identity"] != b["identity"]:
-        diff.append("认证或证书 / REALITY")
-    if a["source"] != b["source"]:
-        diff.append("来源标识")
-    if a["kind"] != b["kind"]:
-        diff.append("协议或跳跃")
-    if a["outbound"]["settings"]["address"] != b["outbound"]["settings"]["address"]:
-        diff.append("入口地址")
-    if a["outbound"] != b["outbound"]:
-        diff.append("端口或出站参数")
+    for key, category in (
+        ("exit", "出口归属"),
+        ("identity", "认证或证书 / REALITY"),
+        ("source", "来源标识"),
+        ("kind", "协议或跳跃"),
+    ):
+        if a[key] != b[key]:
+            diff.append(category)
+    before, after = a["outbound"], b["outbound"]
+    if before == after:
+        return diff
+    for field, label in (("address", "入口地址"), ("port", "入口端口")):
+        if before["settings"].get(field) != after["settings"].get(field):
+            diff.append(label)
+    masks = [v["streamSettings"].get("finalmask", {}) for v in (before, after)]
+    hops = [(m.get("udp") or [{}])[0].get("settings", {}) for m in masks]
+    for field, label in (("interval", "跳跃间隔"), ("remotePorts", "跳跃端口列表")):
+        if hops[0].get(field) != hops[1].get(field):
+            diff.append(label)
+    qa, qb = (m.get("quicParams", {}) for m in masks)
+    extra = {k.lower(): v for k, v in decode(row.get("ProtoExtra") or "{}").items()} if row else {}
+    for key, label in (("Up", "上行带宽"), ("Down", "下行带宽")):
+        if qa.get("brutal" + key) != qb.get("brutal" + key):
+            cap = extra.get(key.lower() + "mbps")
+            if row and row.get("Finalmask"):
+                label += "（Finalmask）"
+            elif row and (cap in (None, "") or cap < 0):
+                label += "（继承全局）"
+            elif row:
+                label += "（节点指定）"
+            diff.append(label)
+    if qa.get("congestion") != qb.get("congestion"):
+        diff.append("拥塞控制")
+    if before.get("mux") != after.get("mux"):
+        diff.append("多路复用")
+    known = {"brutalUp", "brutalDown", "congestion"}
+    if not diff or {k: v for k, v in qa.items() if k not in known} != {
+        k: v for k, v in qb.items() if k not in known
+    }:
+        diff.append("其他出站参数")
     return diff
+
+
+def audit(p):
+    """Read every source separately. Missing or unsupported rows must not hide other changes."""
+    root = Path(p["location"]["data"])
+    app = sources.app_settings(root)
+    found = []
+    for key, old in p["nodes"].items():
+        src = old["source"]
+        if not src:
+            continue
+        try:
+            row = sources.profiles(root, [src])[src]
+        except Exception:
+            categories = ["来源缺失或无法读取"]
+        else:
+            try:
+                entry = candidate(from_profile(row, app), old["exit"], old["alias"], src)
+                categories = changes(old, entry, row)
+            except Exception as exc:
+                msg = str(exc) if isinstance(exc, Refused) else ""
+                if "证书" in msg or "认证" in msg or "REALITY" in msg:
+                    categories = ["认证或证书 / REALITY", "无法转换"]
+                elif "TransportExtra" in msg or "Network" in msg:
+                    categories = ["传输字段未适配", "Network" if "Network" in msg else "TransportExtra"]
+                else:
+                    categories = ["节点参数无法转换"]
+        if categories:
+            found.append(
+                dict(
+                    node=key,
+                    categories=categories,
+                    modes=[mid for mid, m in p["modes"].items() if key in m["selected"].values()],
+                )
+            )
+    return found
 
 
 def put(p, entry, nid=None, confirmed=False):
@@ -517,16 +635,17 @@ def put(p, entry, nid=None, confirmed=False):
     return nid
 
 
-def resolve(p, ids):
+def resolve(p, ids, *, snapshot=False):
     root = Path(p["location"]["data"])
     app = sources.app_settings(root)
     entries = {i: p["nodes"].get(i) for i in ids}
     require(all(entries.values()), "组合引用缺失，请重新选择节点")
-    raw = sources.profiles(root, {n["source"] for n in entries.values() if n["source"]})
+    raw = {} if snapshot else sources.profiles(root, {n["source"] for n in entries.values() if n["source"]})
     for i, n in entries.items():
-        ob = from_profile(raw[n["source"]], app) if n["source"] else n["outbound"]
+        row = raw.get(n["source"])
+        ob = from_profile(row, app) if row is not None else n["outbound"]
         fresh = candidate(ob, n["exit"], n["alias"], n["source"])
-        diff = changes(n, fresh)
+        diff = changes(n, fresh, row)
         require(not diff, "源节点已变化（" + "、".join(diff) + "），请刷新并核对")
         require(
             p["trust"].get(i) == digest([fresh["identity"], n["exit"], n["source"], ob]),

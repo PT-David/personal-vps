@@ -26,7 +26,7 @@ import policy
 import publish
 import sources
 import verify_windows as verify
-from common import Refused, atomic, file_json, packed, run_local
+from common import Refused, atomic, digest, file_json, packed, run_local
 
 CORE = os.environ.get("P3_CORE")
 LOCAL = "127.0.0.1"
@@ -407,15 +407,17 @@ class Cases(unittest.TestCase):
             dict(enabled=True, outboundTag=tag, domain=["full:" + name])
             for tag, name in policy.TARGETS.items()
         ]
+        generated = digest(compose.generate(self.p)[self.vl])
         ref = verify.Baseline(
-            time.monotonic(), dict(LC="left", HOME="right"), self.vl, self.root.name, "rev", "cfg"
+            time.monotonic(), dict(LC="left", HOME="right"), self.vl, self.root.name, "rev", generated
         )
         obs = dict(address=LOCAL, port=self.port)
         with (
             patch(
                 "publish.current",
-                return_value=(self.root, self.p, dict(project="rev", files={self.vl: "cfg"})),
+                return_value=(self.root, self.p, dict(project="rev", files={self.vl: generated})),
             ),
+            patch.object(verify, "_selection", return_value=("mock", "selected", "")),
             patch.object(verify, "running", return_value=obs),
             patch.object(verify, "observe", return_value=obs) as observe,
             patch.object(verify, "query", side_effect=["left", "right"]) as query,
@@ -426,7 +428,7 @@ class Cases(unittest.TestCase):
                 verify.compare,
                 self.folder,
                 self.vl,
-                verify.Baseline(-1801, ref.values, self.vl, self.root.name, "rev", "cfg"),
+                verify.Baseline(-1801, ref.values, self.vl, self.root.name, "rev", generated),
             )
             query.assert_not_called()
             self.assertEqual(set(verify.compare(self.folder, self.vl, ref).values()), {"与对照一致"})
@@ -437,7 +439,14 @@ class Cases(unittest.TestCase):
             patch.dict(os.environ, {"SystemRoot": "test", "NO_PROXY": "*"}),
             patch.object(verify, "run_local", side_effect=Refused("模拟失败")) as call,
         ):
-            self.assertRaises(Refused, verify.query, LOCAL, self.port, "local.example")
+            for host, port, domain in (
+                (LOCAL, self.port, "local.example"),
+                ("192.0.2.1", self.port, policy.TARGETS["LC"]),
+                (LOCAL, 0, policy.TARGETS["LC"]),
+            ):
+                self.assertRaises(Refused, verify.query, host, port, domain)
+            call.assert_not_called()
+            self.assertRaises(Refused, verify.query, LOCAL, self.port, policy.TARGETS["LC"])
             call.assert_called_once()
             self.assertIn("--socks5-hostname", call.call_args.args[1])
             self.assertNotIn("NO_PROXY", call.call_args.kwargs["env"])

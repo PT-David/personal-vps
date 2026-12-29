@@ -9,11 +9,12 @@ from tkinter import ttk
 import books
 import egress
 import editor
-import policy
+import probes
+import probe_ui
 import publish
 import verify_windows as verify
 from common import Refused, reason, require
-from widgets import Dialog, button, combo, enable, line, text
+from widgets import Dialog, button, combo, enable, grid, line, sync, text
 
 OK = "两个出口均符合各自预期"
 REASONS = {
@@ -29,6 +30,7 @@ REASONS = {
     "ambiguous": "多个候选待核对",
     "unknown": "活动项未确认",
     "config": "本机核对失败",
+    "source": "已加载，来源有变",
     "ready": "正在使用，配置一致",
 }
 
@@ -38,11 +40,42 @@ TAGS = {"LC": "莱卡云", "HOME": "家宽"}
 
 def supported(project, mid):
     mode = project["modes"].get(mid)
-    return bool(mode and egress.legacy_pair(books.for_mode(project, mid), mode))
+    if not mode:
+        return False
+    view = books.for_mode(project, mid)
+    return bool(egress.required(view) and not egress.missing(view, mode))
 
 
-def statuses(label):
-    return {k: label for k in policy.EXITS}
+def statuses(label, tags):
+    return {k: label for k in tags}
+
+
+def verdict(app, mid):
+    state = app.validation
+    project = app.draft.saved
+    mode = app.draft.project["modes"].get(mid)
+    if (
+        state
+        and state.get("mid") == mid
+        and state.get("version") == app.draft.base
+        and app.draft.generated(mid)
+    ):
+        if (
+            state.get("runtime")
+            and state.get("code") == "ready"
+            and app.reference
+            and app.reference.remaining() > 0
+            and app.reference.targets == probes.targets(books.for_mode(project, mid))
+            and app.codes.get(mid) == "ready"
+        ):
+            label = app.tests.get(mid)
+            if label and (label != "符合预期" or state.get("outcome") == "通过"):
+                return label
+    if mid in app.recheck:
+        return "需重验"
+    return (
+        "待验证" if mode and egress.legacy_pair(books.for_mode(app.draft.project, mid), mode) else "未核验"
+    )
 
 
 def clear(app, message=""):
@@ -68,18 +101,81 @@ def expire(app):
     return False
 
 
+def guard(app, panel=None):
+    """Retire a visible comparison when local evidence changes. Never initiate a new sample."""
+    state = app.validation
+    if (
+        app.busy
+        or getattr(app, "checking_result", False)
+        or not state.get("comparedUTC")
+        or not state.get("runtime")
+        or not app.reference
+    ):
+        return
+    ref = app.reference
+    checked = state["comparedUTC"]
+    app.checking_result = True
+    job = app.pool.submit(verify.unchanged, app.folder, state["mid"], state["version"], state["runtime"])
+
+    def finish():
+        if not job.done():
+            app.root.after(160, finish)
+            return
+        app.checking_result = False
+        if (
+            app.busy
+            or app.validation is not state
+            or ref is not app.reference
+            or state.get("comparedUTC") != checked
+            or job.result()
+        ):
+            return
+        # A new panel may have replaced the old one while the worker was running.
+        waiting = app.root.children.get("network")
+        if waiting is not None and waiting is not panel:
+            return
+        notice = "活动项、来源或加载状态已变，旧实测已失效。请重新核对加载并建立对照。"
+        app.clear_loading()
+        app.report = {}
+        app.recheck.add(state["mid"])
+        invalidate(app, notice)
+        app.notice(notice)
+        if waiting is not None:
+            waiting.state_info = None
+            waiting.activity.set("活动项待重新核对")
+            waiting.loading.set("请点「重新核对加载」。")
+            waiting.rules.set("")
+            waiting.render()
+
+    app.root.after(160, finish)
+
+
 def observe_activity(app, code, runtime, checked, rules_ok=True):
     """Keep a comparison only while its mode, version and actual listener still match."""
     state = app.validation
     changed = code != "ready" or not rules_ok or not runtime or state.get("runtime") != runtime
     state.update(code=code, runtime=runtime, checkedUTC=checked)
     if changed:
-        if state["outcome"] in ("通过", "不一致") or state["measured"]:
+        if (
+            state["outcome"] in ("通过", "不一致", "部分完成", "无法区分")
+            or state["measured"]
+            or state.get("comparedUTC")
+        ):
             state.update(
-                comparison=statuses("待重新比较"),
+                comparison=statuses("待重新比较", state["sample"]),
                 measured={},
                 outcome="未比较",
                 summary="加载、进程或规则已变化，请核对后重新比较。",
+                detail="",
+            )
+        if code in ("source", "config"):
+            app.reference = None
+            state.update(
+                sample=statuses("已失效", state["sample"]),
+                comparison=statuses("待重新核对", state["sample"]),
+                measured={},
+                outcome="未完成",
+                summary="所用来源或配置已变化，旧对照已失效。",
                 detail="",
             )
         state.pop("comparedUTC", None)
@@ -106,8 +202,14 @@ def redacted(app):
             result[key] = value
     result["steps"] = {k: ("通过" if v == "通过" else "未通过") for k, v in source.get("steps", {}).items()}
     result["modes"] = []
+    if source.get("sourceChanges"):
+        result["sourceChanges"] = source["sourceChanges"]
     for row in source.get("modes", []):
-        safe = {key: row[key] for key in ("number", "copies", "managed", "loaded", "code") if key in row}
+        safe = {
+            key: row[key]
+            for key in ("number", "copies", "managed", "loaded", "code", "sourceChanged")
+            if key in row
+        }
         result["modes"].append(dict(safe, egress="未验证"))
     if app.error:
         result["lastError"] = "上一步未完成，请在本机查看原因"
@@ -128,22 +230,24 @@ def redacted(app):
             result["modes"].append(row)
         outcome = data["outcome"]
         comparison = data["comparison"]
-        if outcome in ("通过", "不一致") and not (valid and code == "ready" and data.get("runtime")):
-            outcome, comparison = "未比较", statuses("待重新比较")
+        if outcome in ("通过", "不一致", "部分完成", "无法区分") and not (
+            valid and code == "ready" and data.get("runtime")
+        ):
+            outcome, comparison = "未比较", statuses("待重新比较", data["sample"])
         row.update(
             code=code,
-            loaded=code == "ready",
+            loaded=code in ("ready", "source"),
             egress={"通过": "符合预期", "不一致": "不一致", "未完成": "未完成"}.get(outcome, "未验证"),
         )
         result["network"] = dict(
             target=target,
             activity=code,
             baseline="有效" if valid else "未建立或无效",
-            reference=data["sample"],
-            comparison=comparison,
+            reference={str(i): v for i, v in enumerate(data["sample"].values(), 1)},
+            comparison={str(i): comparison[k] for i, k in enumerate(data["sample"], 1)},
             result=outcome,
         )
-        if outcome in ("通过", "不一致") and _stamp(data.get("comparedUTC")):
+        if outcome in ("通过", "不一致", "部分完成", "无法区分") and _stamp(data.get("comparedUTC")):
             result["network"]["comparedUTC"] = data["comparedUTC"]
     return result
 
@@ -154,18 +258,20 @@ class Panel(Dialog):
         app.draft._check()
         require(
             supported(app.draft.project, app.mode_choices.get(app.pick.get())),
-            "当前组合未核验。本版联网对照仅支持原双出口。",
+            "所选组合缺少可核验的代理出口。请先核对规则和线路。",
         )
         ready = [
             name
             for name, mid in app.mode_choices.items()
             if app.draft.generated(mid) and supported(app.draft.saved, mid)
         ]
-        self.tags = {k: app.draft.saved.get("exits", {}).get(k, v) for k, v in TAGS.items()}
+        self.tags, self.targets = {}, {}
         require(app.pick.get() in ready, "请先保存生成所选组合，再进行出口验证")
         expire(app)
-        super().__init__(app.root, "双出口验证", "network", 870, 580)
+        super().__init__(app.root, "出口核验", "network", 934, 600)
+        self.minsize(820, 526)
         self.timer = None
+        self.ticks = 0
         self.state_info = None
         self.selection = tk.StringVar(value=app.pick.get())
         self.activity = tk.StringVar(value="正在读取 v2rayN 的活动记录…")
@@ -174,11 +280,8 @@ class Panel(Dialog):
         self.baseline = tk.StringVar()
         self.summary = tk.StringVar()
         self.detail = tk.StringVar()
-        self.values = {
-            group: {tag: tk.StringVar(value="待检查") for tag in policy.EXITS}
-            for group in ("sample", "comparison")
-        }
-        self.ips = {group: {tag: tk.StringVar() for tag in policy.EXITS} for group in self.values}
+        self.values = {}
+        self.ips = {}
         row = line(self.body)
         text(row, "目标组合", "Strong", "left")
         self.picker = combo(row, self.selection, ready, 21, "target_mode", self.changed)
@@ -188,50 +291,43 @@ class Panel(Dialog):
         text(self.body, self.activity, "Strong", wraplength=805)
         text(self.body, self.loading, "Body", wraplength=804)
         control = line(self.body, space=3)
-        self.rule_btn = button(control, "核对规则", self.target_rules, "Link", "targets", True)
+        self.source_btn = button(control, "查看哪些节点变了", self.sources, "Action", "sources", True)
+        self.source_btn.pack_forget()
+        self.rule_btn = button(control, "核对规则", self.target_rules, "Action", "targets", True)
         self.rule_note = text(control, self.rules, "Muted", "left", "x", wraplength=640)
-        ttk.Separator(self.body).pack(fill="x", pady=5)
+        ttk.Separator(self.body).pack(fill="x", pady=2)
         text(self.body, self.baseline, "Accent", wraplength=804)
-        head = line(self.body, style="Bar", pad=(10, 6), space=1)
-        head.columnconfigure((0, 1, 2), weight=1, uniform="exit")
-        for i, label in enumerate(("出口与回显站", "① 独立对照 IP", "② 当前组合实测 IP")):
-            ttk.Label(head, text=label, style="Bar.TLabel").grid(row=0, column=i, sticky="w")
-        ttk.Style(self).configure("IP.TEntry", padding=(4, 1))
-        for tag, domain in policy.TARGETS.items():
-            row = line(self.body, pad=(10, 1), space=2)
-            row.columnconfigure((0, 1, 2), weight=1, uniform="exit")
-            ttk.Label(row, text=self.tags[tag] + "　" + domain, style="Body.TLabel").grid(
-                row=0, column=0, sticky="w"
-            )
-            for i, field in enumerate(self.values, 1):
-                cell = ttk.Frame(row)
-                cell.grid(row=0, column=i, sticky="ew")
-                ip = ttk.Entry(
-                    cell,
-                    textvariable=self.ips[field][tag],
-                    width=16,
-                    state="readonly",
-                    style="IP.TEntry",
-                    font="TkTextFont",
-                    exportselection=False,
-                )
-                ip.pack(side="left", padx=(0, 8))
-                ip.bind("<ButtonRelease-1>", lambda e: e.widget.selection_range(0, tk.END))
-                text(cell, self.values[field][tag], "Strong", "left")
-        ttk.Separator(self.body).pack(fill="x", pady=6)
-        self.result = text(self.body, self.summary, "Accent", wraplength=802)
-        text(self.body, self.detail, "Body", wraplength=802)
+        foot = line(self.body, side="bottom", space=(6, 1))
+        self.result = text(foot, self.summary, "Accent", wraplength=812)
+        text(foot, self.detail, "Body", wraplength=812)
         text(
-            self.body,
-            "仅点击联网按钮时访问这两站。点选 IP 后按 Ctrl+C 可复制。脱敏结果不含 IP，分享截图前请遮挡。",
+            foot,
+            "点出口查看关联规则。点 IP 后 Ctrl+C 复制，分享截图前请遮挡。只有点击联网按钮才访问检测站。",
             "Muted",
-            wraplength=803,
+            wraplength=818,
+        )
+        self.rows = probe_ui.Rows(self)
+        self.bind_rows()
+        self.history_btn = button(
+            self.actions, "本次记录", lambda: probe_ui.history(self), "Link", "records"
         )
         self.start_btn = button(self.actions, "联网建立对照", lambda: self.run("establish"), key="baseline")
         self.actions.children["cancel"].configure(text="关闭")
         self.present("联网比较当前组合", lambda: self.run("compare"))
         self.run("inspect")
         self.tick()
+
+    def bind_rows(self):
+        app = self.app
+        mid = app.mode_choices[self.selection.get()]
+        before = len(self.targets)
+        self.targets = probes.targets(books.for_mode(app.draft.saved, mid))
+        if len(self.targets) != before:
+            self.height = 456 + 62 * min(len(self.targets), 6)
+            if before:
+                self.fit()
+        self.tags = {k: app.draft.saved.get("exits", {}).get(k, TAGS.get(k, k)) for k in self.targets}
+        self.rows.configure(self.targets, self.tags, app.draft.saved["modes"][mid])
 
     def destroy(self):
         if self.app.busy:
@@ -255,6 +351,7 @@ class Panel(Dialog):
         self.app.pick.set(selected)
         self.app.change_target()
         self.state_info = None
+        self.bind_rows()
         self.run("inspect")
 
     def model(self):
@@ -266,8 +363,8 @@ class Panel(Dialog):
             app.validation = dict(
                 mid=mid,
                 version=app.draft.base,
-                sample=statuses("待建立"),
-                comparison=statuses("未请求"),
+                sample=statuses("待建立", self.targets),
+                comparison=statuses("未请求", self.targets),
                 measured={},
                 code="unknown",
                 outcome="未比较",
@@ -277,6 +374,9 @@ class Panel(Dialog):
         return app.validation
 
     def tick(self):
+        self.ticks += 1
+        if self.ticks % 5 == 0:
+            guard(self.app, self)
         if not self.app.busy and expire(self.app):
             self.render()
         else:
@@ -295,12 +395,14 @@ class Panel(Dialog):
 
     def display_local(self, info):
         self.state_info = info
-        state = self.model()
+        self.model()
         stamp = publish.now()
-        observe_activity(self.app, info["code"], info["runtime"], stamp, info["rules_ok"])
+        observe_activity(self.app, info["code"], info["runtime"], stamp, bool(info["rule_positions"]))
         self.app.local_status(info, stamp, {info["mid"]: info["code"]})
+        name = self.app.draft.saved["modes"][info["mid"]]["name"]
+        suffix = f"（组合「{name}」）" if name != info["target"] else ""
         self.activity.set(
-            f"v2rayN 当前选中　{info['kind']}「{info['active']}」　核对目标「{info['target']}」"
+            f"v2rayN 当前选中　{self.app.active_summary}　核对目标「{info['target']}」{suffix}"
         )
         self.tun.set("TUN 已启用" if info["tun"] else "TUN 未开启，无需开启")
         self.loading.set(
@@ -309,58 +411,107 @@ class Panel(Dialog):
             + ("已核对运行文件和监听进程。" if info["code"] == "ready" else info["detail"])
         )
         self.rule_note.configure(style="Muted.TLabel" if info["rules_ok"] else "Warning.TLabel")
+        ready = info["rule_positions"]
+        count = len(self.targets)
+        self.source_btn.pack_forget()
+        self.rule_btn.pack_forget()
+        if info.get("source_changed"):
+            self.source_btn.pack(side="right")
         if info["rules_ok"]:
-            self.rules.set("两条检测规则已就绪，无需再添加。")
+            self.rules.set(f"{count} 个出口的检测规则就绪　·　仅请求下表 HTTPS 回显站")
             self.rule_btn.configure(text="规则已就绪")
         else:
-            checks = editor.probe_checks(
-                books.for_mode(self.app.draft.saved, info["mid"]), info["rule_positions"]
-            )
             labels = []
-            for tag, check in checks.items():
-                row = f"第 {check['number']} 条" if check["number"] else ""
-                labels.append(self.tags[tag] + row + check["reason"].split("、")[0])
-            self.rules.set("暂不能比较　" + "。".join(labels))
+            view = books.for_mode(self.app.draft.saved, info["mid"])
+            checks = editor.probe_checks(view, ready, self.targets)
+            destinations = egress.labels(view, True)
+            for tag in self.targets:
+                if tag in ready:
+                    continue
+                if not self.targets[tag]:
+                    msg = "未分配检测站"
+                elif tag in info["protected"]:
+                    msg = "无法排除前置保护规则"
+                else:
+                    check = checks[tag]
+                    row = f"第 {check['number']} 条" if check["number"] else ""
+                    if conflict := info["conflicts"].get(tag):
+                        number, other = conflict
+                        earlier = f"第 {number} 条可能先走" + probe_ui.compact(destinations[other], 88)
+                        msg = (row + " 之前，" if row and number < check["number"] else "") + earlier
+                        if row and number == check["number"]:
+                            msg = row + " " + check["reason"].split("、")[0]
+                    else:
+                        msg = (row + " " + check["reason"].split("、")[0]).strip()
+                labels.append(probe_ui.compact(self.tags[tag], 104) + " " + msg)
+            self.rules.set(
+                f"可比较 {len(ready)}/{count}　" + "。".join(labels[:2]) + ("…" if len(labels) > 2 else "")
+            )
             self.rule_btn.configure(text="预览修复")
-        if info["code"] == "config" and self.app.reference:
+            if self.repairable() and info["code"] not in ("source", "config"):
+                self.rule_btn.pack(side="right")
+        if info["code"] in ("source", "config"):
             self.app.reference = None
             self.app.tests = {}
-            state.update(
-                sample=statuses("已失效"),
-                comparison=statuses("待重新比较"),
-                outcome="未完成",
-                summary="本机配置无法核实，旧对照已失效。请按上方提示处理后重新建立对照。",
-                detail="",
+        self.app.loaded = {info["mid"]: "已匹配" if info["code"] in ("ready", "source") else "未匹配"}
+
+    def eligible(self):
+        ref = self.app.reference
+        return (
+            self.state_info["rule_positions"].keys() & ref.values.keys()
+            if ref and self.state_info
+            else set()
+        )
+
+    def repairable(self):
+        info = self.state_info
+        return bool(
+            info
+            and any(
+                domain and tag not in info["rule_positions"] and tag not in info["protected"]
+                for tag, domain in self.targets.items()
             )
-        self.app.loaded = {info["mid"]: "已匹配" if info["code"] == "ready" else "未匹配"}
+        )
 
     def next_step(self):
         info = self.state_info
         if not info:
             return ""
+        if info["code"] in ("source", "config"):
+            return "先核实当前组合的来源和设置，再重新建立对照。"
         if not self.app.reference:
-            return "" if info["rules_ok"] else "建议先点「预览修复」核对规则，避免更新后重复取样。"
-        if not info["rules_ok"]:
-            return "点「预览修复」核对规则。修改后保存并更新，在 v2rayN 重启服务，再重新建立对照。"
+            return (
+                "可先预览修复，保存更新并重载后再取样。"
+                if self.repairable()
+                else "独立取样按下表逐条连接，不切换活动节点。"
+            )
         if info["code"] != "ready":
-            return "请按上方提示处理，完成后点「重新核对加载」。本次不会通过其他线路发出比较请求。"
-        return "下一步点「联网比较当前组合」。"
+            return "请按上方提示处理，再点「重新核对加载」。"
+        if self.eligible():
+            return f"将通过已核对的当前组合请求 {len(self.eligible())} 个检测站。跳过未就绪的出口。"
+        if self.repairable():
+            return "请先预览修复。确认后仅改草稿，保存并更新、重载后再核对。"
+        return "没有可比较的出口。请核对回显站、对照和前置规则。"
 
     def controls(self):
         busy = self.app.busy
         info = self.state_info
         enable(self.local_btn, not busy)
+        enable(self.source_btn, not busy)
+        enable(self.history_btn, not busy and self.app.validation_history)
         enable(self.picker, not busy)
         enable(self.actions.children["cancel"], not busy)
-        enable(self.rule_btn, not busy and info and not info["rules_ok"])
-        enable(self.start_btn, not busy and info and info["code"] != "config")
+        enable(self.rule_btn, not busy and self.repairable())
+        enable(
+            self.start_btn,
+            not busy and info and info["code"] not in ("config", "source") and any(self.targets.values()),
+        )
         enable(
             self.accept,
             not busy
             and info
             and info["code"] == "ready"
-            and info["rules_ok"]
-            and self.app.reference
+            and self.eligible()
             and self.app.reference.remaining() > 0,
         )
 
@@ -370,8 +521,12 @@ class Panel(Dialog):
         for key, results in self.values.items():
             addresses = (ref.values if key == "sample" else state["measured"]) if ref else {}
             for tag, var in results.items():
-                var.set(state[key][tag])
+                status = state[key][tag]
+                if key == "comparison" and status == "未请求" and self.state_info:
+                    status = verify.unavailable(tag, self.state_info, ref) or status
+                var.set(status)
                 self.ips[key][tag].set(str(addresses.get(tag, "")))
+        self.rows.styles()
 
     def render(self):
         app = self.app
@@ -382,7 +537,8 @@ class Panel(Dialog):
         self.summary.set(state["summary"])
         self.detail.set(state["detail"] or self.next_step())
         self.result.configure(
-            style="Warning.TLabel" if state["outcome"] in ("未完成", "不一致") else "Accent.TLabel"
+            style="Strong.TLabel" if state["outcome"] not in ("通过", "未比较") else "Accent.TLabel",
+            foreground=probe_ui.WARN if state["outcome"] not in ("通过", "未比较") else probe_ui.ACCENT,
         )
         lines = [
             self.summary.get(),
@@ -390,17 +546,24 @@ class Panel(Dialog):
             self.loading.get(),
             self.baseline.get().split("。剩余")[0],
         ]
-        for tag in policy.EXITS:
+        for tag in self.targets:
             parts = [self.tags[tag]]
             for key, label in (("sample", "对照"), ("comparison", "实测")):
                 ip = self.ips[key][tag].get()
-                status = state[key][tag]
+                status = self.values[key][tag].get()
                 parts.append(f"{label} {ip}（{status}）" if ip else status)
             lines.append("　".join(parts))
         lines.append(self.detail.get())
         app.log_text("\n".join(filter(None, lines)))
         app.notice(self.summary.get())
         app.paint_home()
+
+    def sources(self):
+        import source_ui
+
+        if not self.app.busy:
+            self.destroy()
+            source_ui.review(self.app)
 
     def target_rules(self):
         info, app = self.state_info, self.app
@@ -413,38 +576,56 @@ class Panel(Dialog):
         )
         sid = app.draft.saved["modes"][info["mid"]]["rule_set"]
         selected_view = books.view(app.draft.project, sid)
-        checks = editor.probe_checks(selected_view, info["rule_positions"])
+        checks = editor.probe_checks(
+            selected_view,
+            info["rule_positions"],
+            {k: v for k, v in self.targets.items() if k not in info["protected"]},
+        )
         draft, selected = editor.probe_draft(selected_view, checks, info["rule_inbounds"])
-        numbers = sorted({n for check in checks.values() for n in check["matches"]})
+        numbers = sorted(
+            {n for check in checks.values() for n in check["matches"]}
+            | {n for n, _ in info["conflicts"].values()}
+        )
         original = [selected_view["rule_ids"][n - 1] for n in numbers]
-        preview = Dialog(self, "修复检测规则", "repair_rules", 690)
+        preview = Dialog(self, "预览检测规则", "repair_rules", 865, 475)
         text(
             preview.body,
-            "当前组合需要两条独立的检测规则，排在有效分流规则的最前面。",
-            "Body",
-            wraplength=640,
+            f"仅改「{app.draft.labels()[sid]}」草稿　·　涉及 {len(books.refs(app.draft.project, sid))} 个组合",
+            "Strong",
+            wraplength=790,
         )
-        actions = {"reuse": "复用并置顶", "keep": "沿用原规则", "add": "新增一条专用规则并置顶"}
+        actions = {"reuse": "复用并置顶", "keep": "保持原位", "add": "新增并置顶"}
+        table = grid(
+            preview.body, [("出口", 105), ("检测站", 186), ("现状与可能冲突", 303), ("确认后", 145)], "plan"
+        )
+        rows = []
+        labels = egress.labels(selected_view, True)
         for tag, check in checks.items():
-            title = line(preview.body, style="Bar", pad=(10, 6))
-            text(title, self.tags[tag] + "　" + policy.TARGETS[tag], "Bar", "left")
-            text(title, actions[check["action"]], "Bar", "right")
             row = f"第 {check['number']} 条" if check["number"] else ""
-            other = len(check["matches"]) - 1
-            suffix = f"。另有 {other} 条含此域名，保持原样" if other > 0 else ""
-            text(preview.body, row + check["reason"] + suffix, "Body", wraplength=640)
-        ttk.Separator(preview.body).pack(fill="x", pady=8)
+            conflict = info["conflicts"].get(tag)
+            description = row + check["reason"]
+            action = actions[check["action"]]
+            if conflict:
+                description = f"第 {conflict[0]} 条可能先走{labels[conflict[1]]}"
+                if check["action"] == "reuse":
+                    action = "置顶" + row
+                elif check["number"]:
+                    action = "新增，保留" + row
+            rows.append(
+                (tag, (self.tags[tag], check["domain"], description, action), "warn" if conflict else "")
+            )
+        sync(table, rows)
         text(
             preview.body,
-            f"仅修改「{app.draft.labels()[sid]}」，共 {len(books.refs(app.draft.project, sid))} 个组合引用。两个域名将优先于已有直连和阻断规则。",
+            "仅对置顶的检测站生效，会优先于原有直连、阻断等规则。无法核对的出口保持原状。",
             "Warning",
-            wraplength=640,
+            wraplength=780,
         )
         text(
             preview.body,
-            "本次只改本地草稿，可撤销。核对后点「保存并更新」，勾选目标组合。在 v2rayN 重启服务后，回到这里重新建立对照。",
+            "可撤销。确认后仍需保存并更新，在 v2rayN 重启服务后重新建立对照。",
             "Muted",
-            wraplength=640,
+            wraplength=780,
         )
 
         def show_rows(ids):
@@ -457,6 +638,11 @@ class Panel(Dialog):
                 app.book.tree.see(ids[0])
 
         def apply():
+            app.draft._check()
+            require(
+                app.draft.generated(info["mid"]) and app.draft.base == info["version"],
+                "预览已变化，请重新核对",
+            )
             app.draft.select(sid)
             app.commit(
                 draft,
@@ -481,14 +667,17 @@ class Panel(Dialog):
         # A panel observation supersedes the last all-mode report, even if this check fails.
         app.report = {}
         ref = app.reference
+        expected_runtime = state.get("runtime")
         if stage != "inspect":
             state.pop("comparedUTC", None)
-            state.update(comparison=statuses("未请求"), measured={}, outcome="未比较", detail="")
+            state.update(
+                comparison=statuses("未请求", self.targets), measured={}, outcome="未比较", detail=""
+            )
             app.log_text("正在重新验证出口…")
             app.tests = {}
         if stage == "establish":
             app.reference = None
-            state["sample"] = statuses("等待取样")
+            state["sample"] = statuses("等待取样", self.targets)
         app.busy = True
         self.controls()
         self.clock()
@@ -496,7 +685,7 @@ class Panel(Dialog):
         self.summary.set(
             {
                 "inspect": "正在本机核对，不请求公网…",
-                "establish": "正在独立建立两条线路的对照…",
+                "establish": "正在按出口独立取样…",
                 "compare": "正在核对加载状态和检测规则…",
             }[stage]
         )
@@ -512,13 +701,19 @@ class Panel(Dialog):
         def work():
             app.draft._check()
             local = verify.inspect_mode(app.folder, mid)
+            require(
+                local["version"] == state["version"] and local["targets"] == self.targets,
+                "组合版本或检测目标已改变，请重新打开",
+            )
             updates.put(("local", None, local))
             if stage == "establish":
-                require(local["code"] != "config", local["detail"])
+                require(local["code"] not in ("config", "source"), local["detail"])
                 return verify.establish(app.folder, mid, progress)
             if stage == "compare":
                 require(local["code"] == "ready", local["detail"])
-                require(local["rules_ok"], "请先核对检测规则，未发送比较请求")
+                if not expected_runtime or local["runtime"] != expected_runtime:
+                    raise verify.Gate("reload", "核对后监听进程发生变化，请重新核对加载。未发送比较请求")
+                require(local["rule_positions"], "请先核对检测规则，未发送比较请求")
                 return verify.compare(
                     app.folder, mid, ref, progress, on_ip=on_ip, expected_runtime=local["runtime"]
                 )
@@ -544,22 +739,24 @@ class Panel(Dialog):
             app.busy = False
             try:
                 value = job.result()
+                app.draft._check()
                 if stage == "establish":
                     app.reference = value
-                    state["summary"] = "已为当前组合建立两个可区分的出口对照。"
+                    count = len(value.values)
+                    state["summary"] = f"已取得 {count}/{len(self.targets)} 个独立对照"
+                    if verify.repeated(value.values):
+                        state["summary"] += "　·　部分对照相同，仅凭 IP 无法区分"
+                    if count < len(self.targets):
+                        state["summary"] += "　·　缺少对照的出口将跳过"
                 elif stage == "compare":
-                    ok = set(value.values()) == {"与对照一致"}
-                    state["summary"] = OK if ok else "有出口不符合预期，请核实节点归属和规则。"
-                    state["detail"] = (
-                        "本次核对完成。此结果不验证全机防漏、协议或端口跳跃。"
-                        if ok
-                        else "不要据此切换线路。请核对分流规则和节点归属，再重新取样。"
-                    )
-                    state["outcome"] = "通过" if ok else "不一致"
-                    state["comparedUTC"] = publish.now()
+                    summary, detail, outcome, label = self.explain(value)
+                    state.update(summary=summary, detail=detail, outcome=outcome, comparedUTC=publish.now())
                     app.recheck.discard(mid)
-                    app.tests[mid] = "符合预期" if ok else "不一致"
-                elif state["outcome"] == "未完成":
+                    app.tests[mid] = label
+                    first_issue = next((k for k in self.targets if value[k] != verify.MATCH), None)
+                    if first_issue:
+                        self.rows.reveal(first_issue)
+                elif state["outcome"] == "未完成" and state["code"] not in ("source", "config"):
                     state.update(summary="已重新核对本机状态。", detail="", outcome="未比较")
             except Exception as exc:
                 state["outcome"] = "未完成"
@@ -569,12 +766,12 @@ class Panel(Dialog):
                     "compare": "比较未完成",
                 }[stage]
                 state["detail"] = reason(exc)
-                for tag in policy.EXITS:
+                for tag in self.targets:
                     if state["sample"][tag] == "等待取样":
                         state["sample"][tag] = "未取样"
                 if stage == "inspect":
                     app.tests = {}
-                    state["comparison"] = statuses("待重新核对")
+                    state["comparison"] = statuses("待重新核对", self.targets)
                 if stage == "compare":
                     app.tests[mid] = "未完成"
                 if isinstance(exc, verify.Gate) or stage == "inspect" or not self.state_info:
@@ -590,9 +787,54 @@ class Panel(Dialog):
                     and ("版本" in str(exc) or "过 30 分钟" in str(exc) or "另一窗口" in str(exc))
                 ):
                     app.reference = None
-                    state["sample"] = statuses("已失效")
+                    state["sample"] = statuses("已失效", self.targets)
+                if isinstance(exc, verify.Gate) and exc.code in ("source", "config"):
+                    app.reference = None
+                    state["sample"] = statuses("已失效", self.targets)
                 if not app.reference or stage == "inspect" or isinstance(exc, verify.Gate):
                     state["measured"].clear()
+                if stage == "compare":
+                    state["measured"].clear()
+                    state["comparison"] = statuses("待重新核对", self.targets)
+            probe_ui.remember(app, state, self.targets, stage)
             self.render()
 
         self.after(70, finish)
+
+    def explain(self, result):
+        counts = list(result.values())
+        total = len(self.targets)
+        matched = counts.count(verify.MATCH)
+        if matched == total:
+            title = OK if total == 2 else f"{total} 个出口本次观测均与对照一致"
+            return title, "仅核对表中检测站的本次 IP。", "通过", "符合预期"
+        if verify.FAILED in counts or any(
+            x in counts for x in (verify.NO_SAMPLE, verify.NO_STATION, verify.UNPROVEN, verify.BLOCKED)
+        ):
+            issues = [
+                self.tags[k]
+                for k in self.targets
+                if result[k] not in (verify.MATCH, verify.CHANGED, verify.SAME)
+            ]
+            names = "、".join(probe_ui.compact(n, 125) for n in issues[:2])
+            if len(issues) > 2:
+                names += f" 等 {len(issues)} 个出口"
+            return (
+                f"比较未完成　·　{matched}/{total} 个出口与对照一致",
+                f"{names} 未完成。请核对线路、检测规则或重新取样。",
+                "部分完成",
+                "部分完成",
+            )
+        if verify.SAME in counts:
+            return (
+                "仅凭 IP 无法区分　·　部分出口回显相同",
+                "共享公网地址也会出现这种情况。核实节点归属，必要时重新建立对照。",
+                "无法区分",
+                "同 IP",
+            )
+        return (
+            "地址变化，需重新核对",
+            "原对照已保留。请核实动态地址与节点归属，再主动重建对照。",
+            "不一致",
+            "需复核",
+        )

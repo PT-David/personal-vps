@@ -250,12 +250,20 @@ def scope(app, focus=None):
     chosen = win.chosen = {target} & groups
     if shared and not d.base:
         chosen.add("shared")
+    deletions = {sid for sid in groups if sid not in d.project["rule_sets"] and not books.refs(d.saved, sid)}
+    if deletions == groups and not shared:
+        chosen.update(deletions)
     rows = []
     for sid in sorted(groups, key=lambda k: labels[k]):
         old = d.saved["rule_sets"].get(sid)
         new = d.project["rule_sets"].get(sid)
         refs = [m["name"] for m in d.project["modes"].values() if m["rule_set"] == sid]
-        rows.append((sid, labels[sid], _changes(old, new), "、".join(refs) or "未引用"))
+        if not new and not books.refs(d.saved, sid):
+            rows.append((sid, labels[sid], "待完成删除，不在使用", "可单独完成，不写入 v2rayN"))
+        elif not new:
+            rows.append((sid, labels[sid], "移除并改绑", "请一并选择改绑后的规则集"))
+        else:
+            rows.append((sid, labels[sid], _changes(old, new), "、".join(refs) or "未引用"))
     if shared:
         nodes = d.project["nodes"]
         old = d.saved["nodes"]
@@ -274,6 +282,10 @@ def scope(app, focus=None):
         rows.append(("shared", "共享出口、节点与设置", message, "、".join(refs) or "核对共享变更"))
 
     def draw():
+        if hasattr(win, "accept"):
+            win.accept.configure(
+                text="核对本地删除" if chosen and chosen <= deletions else "下一步，核对副本"
+            )
         sync(
             table,
             [
@@ -311,7 +323,7 @@ def scope(app, focus=None):
     if rows:
         table.focus(rows[0][0])
     _more(win, details)
-    win.present("下一步，核对副本", preview)
+    win.present("核对本地删除" if chosen and chosen <= deletions else "下一步，核对副本", preview)
 
 
 class Review(Dialog):
@@ -341,6 +353,9 @@ class Review(Dialog):
         self.warnings = self._warnings()
         self.summary = self._summary()
         text(self.body, self.summary, "Accent", wraplength=790)
+        self.effect = self._line_effects()
+        if self.effect:
+            text(self.body, self.effect, "Body", wraplength=785)
         if self.warnings:
             text(self.body, _short(self.warnings[0], 40) + " 请查看详情。", "Warning")
         text(
@@ -390,6 +405,24 @@ class Review(Dialog):
         if self.referenced:
             message += f"节点库变更涉及 {len(self.referenced)} 个组合。"
         return message
+
+    def _line_effects(self):
+        """Show the first changed exit for an existing combination before confirmation."""
+        affected = {}
+        previous = self.app.draft.saved["modes"]
+        for mid, mode in editor.display_modes(self.project):
+            if mid not in previous:
+                continue
+            for tag, nid in mode["selected"].items():
+                if previous[mid]["selected"].get(tag) != nid or nid in self.plan["node_refs"]:
+                    affected.setdefault((mode["rule_set"], tag), mid)
+        if not affected:
+            return ""
+        (_, tag), mid = next(iter(affected.items()))
+        view = books.for_mode(self.project, mid)
+        prefix = _short(egress.labels(view)[tag], 14)
+        other = f" 等 {len(affected)} 处，详见「查看详情」" if len(affected) > 1 else ""
+        return f"{prefix}　·　{_short(egress.impact(view, tag), 49)}{other}"
 
     def _warnings(self):
         result = []
@@ -483,9 +516,16 @@ class Review(Dialog):
             if current:
                 previous = saved["modes"].get(mid, {}).get("selected", {})
                 for tag in current["selected"]:
-                    if current["selected"][tag] != previous.get(tag):
-                        parts.append(
-                            "线路　" + new_names[tag] + "　" + editor.label(self.project, current, tag)
+                    if (
+                        current["selected"][tag] != previous.get(tag)
+                        or current["selected"][tag] in plan["node_refs"]
+                    ):
+                        parts.extend(
+                            [
+                                "线路　" + new_names[tag] + "　" + editor.label(self.project, current, tag),
+                                "明确引用　" + egress.impact(books.for_mode(self.project, mid), tag),
+                                "按顺序匹配，实际命中请用试匹配核对。",
+                            ]
                         )
                 for tag in previous.keys() - current["selected"].keys():
                     parts.append("不再使用　" + old_names[tag])

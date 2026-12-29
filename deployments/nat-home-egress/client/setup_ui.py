@@ -9,9 +9,9 @@ import egress
 import nodes
 import policy
 import sources
-from common import Refused, decode, reason, require
+from common import Refused, decode, digest, reason, require
 from toolbar import divider, panel, tool
-from widgets import Dialog, button, clear, combo, enable, entry, grid, line, sync, text
+from widgets import Dialog, button, clear, combo, confirm, enable, entry, grid, line, sync, text
 
 EXITS = editor.EXITS
 KINDS = editor.KINDS
@@ -66,6 +66,7 @@ class NodePicker:
         self.parent = parent
         self.old = app.p["nodes"].get(nid)
         self.groups = {}
+        self.new_groups = set()
         self.labels = egress.labels(app.p)
         self.existing = {n["source"]: k for k, n in app.p["nodes"].items() if n["source"]}
         self.options = {r["IndexId"]: r for r in sources.profiles(app.data())}
@@ -151,13 +152,19 @@ class NodePicker:
         win = Dialog(self.dialog or self.app.root, "新增出口", "new_exit", 480)
         name = tk.StringVar(win)
         field = entry(line(win.body), name, 22, "name", True)
-        text(win.body, "保存到草稿，所选的新节点会自动分到此出口。", "Muted")
+        text(
+            win.body,
+            "新增出口先存入草稿。取消添加节点时空出口仍保留，可在「管理出口」移除。",
+            "Muted",
+            wraplength=432,
+        )
 
         def add():
             draft = deepcopy(self.app.draft.project)
             key = egress.add(draft, name.get())
             self.app.draft._edit(draft, self.app.draft.sid)
-            self.app.edited("已新增出口。")
+            self.new_groups.add(key)
+            self.app.edited("空出口已保留在草稿。取消添加节点后可在「管理出口」移除。")
             win.destroy()
             self.assign_controls()
             self.assign_group(key)
@@ -235,19 +242,26 @@ class NodePicker:
         draft = deepcopy(self.app.p)
         raw = sources.profiles(self.app.data(), self.groups)
         settings = sources.app_settings(self.app.data())
+        checked = False
         for j, (source, tag) in enumerate(self.groups.items()):
             row = raw[source]
-            require(
-                all(row.get(k) == v for k, v in self.options[source].items()),
-                "选择期间节点库已改变，请重新打开添加页面",
-            )
             try:
+                require(
+                    all(row.get(k) == v for k, v in self.options[source].items()),
+                    "选择期间节点库已改变，请重新打开添加页面",
+                )
+                if not checked:
+                    checked = nodes.check_adapter(draft["location"], [row])
                 item = nodes.candidate(nodes.from_profile(row, settings), tag, self.names[source], source)
                 nodes.put(draft, item, confirmed=True)
             except Exception as exc:
                 self.tree.selection_set(source)
                 self.tree.see(source)
-                raise Refused("已选第 " + str(j + 1) + " 个节点未能添加。" + reason(exc)) from None
+                tip = "新增出口已保留在草稿，可在管理出口中移除。" if self.new_groups else "原草稿未改动。"
+                raise Refused(
+                    f"第 {j + 1} 个节点未添加。{reason(exc)}。请返回节点选择页核对原节点。"
+                    "本次分组未写入。" + tip
+                ) from None
         self.app.commit(draft, "已添加 " + str(len(raw)) + " 个原节点的本地引用。")
         if self.dialog:
             self.dialog.destroy()
@@ -259,7 +273,9 @@ class NodePicker:
             value = self.app.root.clipboard_get()
         except tk.TclError:
             raise Refused("剪贴板没有文本。请先在 v2rayN 复制一条原节点的分享链接") from None
-        info = nodes.read_text(value, sources.app_settings(self.app.data()), self.app.data())
+        info = nodes.read_text(
+            value, sources.app_settings(self.app.data()), self.app.data(), location=self.app.p["location"]
+        )
         win = Dialog(
             self.dialog or self.app.root, "确认替换节点" if self.old else "确认添加节点", "paste_preview"
         )
@@ -320,6 +336,8 @@ class Importer:
     def __init__(self, app, parent, dialog=None, clipboard=None, prefill=None):
         self.app, self.parent, self.dialog = app, parent, dialog
         self.clipboard = clipboard
+        self.original = digest(app.p)
+        self.sid = app.draft.sid
         self.options = {}
         self.mode = tk.StringVar(value="替换全部本地规则")
         self.source = tk.StringVar()
@@ -353,6 +371,9 @@ class Importer:
             text(bar, "剪贴板规则　仅导入本工具", "Strong", "left")
         if app.p["rules"]:
             combo(bar, self.mode, ("替换全部本地规则", "追加到本地末尾"), 17, "operation", self.paint)
+        self.info = tk.StringVar()
+        self.show_rows = tool(bar, "查看原规则", self.details, "Link", "originals", True)
+        text(line(parent, space=2), self.info, "Muted", wraplength=820)
         bottom = line(parent, side="bottom")
         text(bottom, self.msg, "Accent", "left", fill="x", wraplength=625)
         if dialog:
@@ -362,16 +383,18 @@ class Importer:
         extra = line(parent, side="bottom")
         text(extra, self.detail, "Warning", wraplength=830)
         self.assign = line(parent, side="bottom")
-        text(self.assign, "选择原出站，再指定本地出口", "Body", "left")
+        self.map_hint = tk.StringVar()
+        text(self.assign, self.map_hint, "Body", "left")
         combo(self.assign, self.target, self.tags, 24, "dest")
         self.map_button = button(self.assign, "应用映射", self.assign_tag, key="map")
         self.tree = grid(
             parent,
-            [("#", 48), ("原规则名", 153), ("原出站", 130), ("本工具出口", 134), ("匹配条件", 253)],
+            [("涉及规则", 80), ("位置", 120), ("原出站", 170), ("本地出口", 142), ("当前组合线路", 248)],
             key="preview",
             height=5,
         )
         self.tree.bind("<<TreeviewSelect>>", self.selected)
+        panel(self.tree)
         self.load()
 
     def load(self):
@@ -408,18 +431,64 @@ class Importer:
             self.paint()
         except Exception as exc:
             self.rows = []
+            self.info.set("")
+            enable(self.show_rows, False)
             sync(self.tree, [])
             self.msg.set("未能导入。" + reason(exc))
             self.detail.set("请改选原有的正常规则集。原件未改动。")
             enable(self.accept, False)
             enable(self.map_button, False)
 
+    def details(self):
+        if not self.rows:
+            return
+        win = Dialog(self.dialog or self.app.root, "原规则与出口映射", "originals", 875, 495)
+        table = grid(
+            win.body,
+            [("#", 55), ("规则", 150), ("原出站", 124), ("本地出口", 130), ("条件", 303)],
+            "originals",
+        )
+        panel(table)
+        links = {**self.fixed, **self.mapping}
+        items = []
+        for i, row in enumerate(self.rows):
+            tag = row["outboundTag"]
+            label = ("" if row["enabled"] else "停　") + row.get("remarks", "")
+            items.append(
+                (
+                    str(i),
+                    (i + 1, label, tag, self.exits.get(links.get(tag), "待指定"), rule_targets(row)),
+                    "",
+                )
+            )
+        sync(table, items)
+        win.actions.children["cancel"].pack_forget()
+        win.present("返回", win.destroy)
+        table.focus_set()
+
+    def suggested(self, tag):
+        if not self.ident or tag in self.fixed or tag in self.mapping:
+            return None
+        # Only suggest an explicit mapping from this very source. Never infer a region from a label.
+        links = {
+            origin.get("mapped")
+            for origin in self.app.p.get("origins", {}).values()
+            if origin.get("source_id") == self.ident
+            and origin.get("original") == tag
+            and not origin.get("edited")
+        }
+        return next(iter(links)) if len(links) == 1 and links <= self.exits.keys() else None
+
     def selected(self, *_):
         selection = self.tree.selection()
         tag = self.sources.get(selection[0]) if selection and self.rows else None
+        suggested = self.suggested(tag) if tag else None
         if tag != self.current_tag:
-            self.target.set(self.exits.get(self.mapping.get(tag), ""))
+            self.target.set(self.exits.get(self.mapping.get(tag, suggested), ""))
         self.current_tag = tag
+        count = len(self.groups.get(tag, [])) if tag else 0
+        hint = "上次映射，需确认" if suggested else "统一指定出口"
+        self.map_hint.set(f"{count} 条规则　{hint}" if tag not in self.fixed else "内置映射，无需分配")
         enable(self.map_button, self.current_tag and self.current_tag not in self.fixed)
 
     def assign_tag(self):
@@ -461,11 +530,32 @@ class Importer:
             values = (number, name, source, self.exits.get(mapped, "请选择出口"), conditions)
             rendered.append((key, values, "" if mapped else "warn"))
 
+        self.groups = {}
         for j, r in enumerate(self.rows):
-            name = ("" if r["enabled"] else "停　") + r.get("remarks", "")
-            append(str(j), j + 1, name, r["outboundTag"], rule_targets(r))
+            self.groups.setdefault(r["outboundTag"], []).append(j)
+        enable(self.show_rows, True)
+        current = self.app.p["modes"].get(self.app.book.mid)
+        if current and current.get("rule_set") != self.sid:
+            current = None
+
+        def route(tag):
+            if tag not in labels:
+                return "待指定"
+            dest = labels[tag]
+            if dest in egress.ACTIONS:
+                return self.exits[dest]
+            return editor.label(self.app.p, current, dest) if current else "创建组合时选线路"
+
+        chosen = "当前组合「" + current["name"] + "」" if current else "未选组合"
+        self.info.set(
+            chosen + "　·　proxy 默认归入" + self.exits["LC"] + "。同一原出站只需分配一次，协议由组合决定。"
+        )
+        for tag, positions in self.groups.items():
+            indexes = "、".join(str(i + 1) for i in positions)
+            append(str(positions[0]), str(len(positions)) + " 条", "第 " + indexes + " 条", tag, route(tag))
         if self.logical and self.mode.get().startswith("替换"):
-            append("default", "—", "默认出口", self.data["default"], "未命中业务规则")
+            tag = self.data["default"]
+            append("default", "默认", "未命中时", tag, route(tag))
         sync(self.tree, rendered, select=missing[:1] or None, reveal=bool(missing))
         self.selected()
         if not self.fixed.keys() >= set(self.sources.values()):
@@ -505,13 +595,39 @@ class Importer:
         enable(self.accept, True)
 
     def done(self):
-        require(self.exits == egress.labels(self.app.p, True), "可用出口已改变，请重新导入并核对映射")
-        if self.ident is not None:
+        def check():
+            self.app.draft._check()
             require(
-                sources.routes(self.app.data(), self.ident) == (self.data, self.strategy),
-                "预览后原规则已改变，请重新选择并核对",
+                self.sid == self.app.draft.sid and self.original == digest(self.app.p),
+                "本地规则、出口或组合已变化，请重新预览",
             )
+            if self.ident is not None:
+                require(
+                    sources.routes(self.app.data(), self.ident) == (self.data, self.strategy),
+                    "预览后原规则已改变，请重新选择并核对",
+                )
+
+        check()
+        old = self.app.p
         p = self.build()
+
+        def accept():
+            check()
+            self.apply(p)
+
+        if old["rules"] and self.mode.get().startswith("替换"):
+            modes = [m["name"] for m in old["modes"].values() if m.get("rule_set") == self.sid]
+            desc = (
+                f"本地规则 {len(old['rules'])} → {len(p['rules'])} 条。"
+                f"默认出口　{self.exits[old['default']]} → {self.exits[p['default']]}。\n"
+                "引用组合　" + ("、".join(modes) or "未引用") + "\n"
+                "仅替换此规则集草稿，可撤销。要保留两套规则，请先独立复制。"
+            )
+            confirm(self.dialog or self.app.root, "核对替换范围", desc, "替换草稿", accept, True)
+        else:
+            accept()
+
+    def apply(self, p):
         self.app.commit(p, "原规则保持只读。已保存本工具的智能节点规则。")
         if self.dialog:
             self.dialog.destroy()

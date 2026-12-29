@@ -295,7 +295,11 @@ def network(ob, app, raw):
         ob.setdefault("streamSettings", {})["sockopt"] = sock
 
 
-def generate(p):
+def generate(p, *, mid=None, snapshot=False):
+    """Diagnostic projection may use a trusted snapshot. All publications resolve live sources."""
+    if mid is not None:
+        require(mid in p["modes"], "组合不存在，请重新核对")
+        p = dict(p, modes={mid: p["modes"][mid]})
     require(p["modes"], "请先添加至少一个组合")
     root = Path(p["location"]["data"])
     app = sources.app_settings(root)
@@ -306,7 +310,9 @@ def generate(p):
     inbounds = {i["tag"] for i in base["inbounds"]} | {"dns-module"}
     problems = [egress.problem(books.for_mode(p, mid), item) for mid, item in p["modes"].items()]
     require(not any(problems), "；".join(filter(None, problems)) + "。请编辑组合补齐，或只保存其他规则集。")
-    originals = nodes.resolve(p, {i for mode in p["modes"].values() for i in mode["selected"].values()})
+    originals = nodes.resolve(
+        p, {i for mode in p["modes"].values() for i in mode["selected"].values()}, snapshot=snapshot
+    )
     outputs = {}
     for mid, item in p["modes"].items():
         selected = books.for_mode(p, mid)

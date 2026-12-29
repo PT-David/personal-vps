@@ -23,6 +23,7 @@ import policy
 import publish
 import removal
 import sources
+import source_ui
 import toolbar
 from toolbar import Value, divider, tool
 import verification_ui
@@ -79,6 +80,7 @@ def guidance(record, code):
     if status != "bound":
         return "先保存并生成，再导入这个组合。"
     return {
+        "source": "运行文件匹配，但所用源节点有变化。请核实后再刷新并更新副本。",
         "config": "请查看只读诊断的检查详情，核对生成版和程序设置。",
         "unknown": "请等待 v2rayN 保存活动记录，再检查当前节点。",
         "ready": "已核对活动记录、运行文件和监听进程。需要核对实际出口时，请在设置中选择「可选出口验证」。",
@@ -106,6 +108,7 @@ class App:
         self.report = {}
         self.tests = {}
         self.recheck = set()
+        self.validation_history = []
         verification_ui.clear(self)
         self.stage = 0
         self.tracked = None
@@ -115,7 +118,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 7 试用")
+        root.title("智能节点工作台　修订 8 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -127,7 +130,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 8))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 7 试用", "Hint", "left")
+        text(header, "修订 8 试用", "Hint", "left")
         self.status = tk.StringVar()
         tool(header, "常见问题", self.open_faq, "Quiet", "faq", True, glyph="help")
         self.meta = [tk.StringVar(header) for _ in range(4)]
@@ -221,6 +224,13 @@ class App:
                     "Body",
                     wraplength=580,
                 )
+            if "源节点" in self.error or "节点已变化" in self.error:
+
+                def inspect_sources():
+                    win.destroy()
+                    source_ui.review(self, parent)
+
+                button(win.actions, "查看哪些节点变了", inspect_sources, "Action", "sources")
             win.actions.children["cancel"].pack_forget()
             win.present("返回", win.destroy)
 
@@ -557,6 +567,11 @@ class App:
         tool(top, "新建组合", lambda: self.mode("new"), "Subtle", "new", glyph="add")
         self.more = tool(top, "补充标准组合", self.more_presets, key="more")
 
+        self.source_link = tool(
+            top, "查看哪些节点变了", lambda: source_ui.review(self), "Action", "sources", True
+        )
+        self.source_link.pack_forget()
+
         # Keep the activity strip independent from the selected row. User labels
         # may be much wider than the viewport, but cannot consume table height.
         active = line(self.home, style="Strip", space=(0, 5), pad=(12, 4, 5, 4))
@@ -650,10 +665,13 @@ class App:
         if self.stage != 5:
             return
         p = self.p
+        if self.report.get("sourceChanges"):
+            self.source_link.pack(side="right", padx=6)
+        else:
+            self.source_link.pack_forget()
         old = self.mode_id()
         rows = []
         for mid, m in editor.display_modes(p):
-            view = books.view(self.draft.project, m["rule_set"])
             state = self.scanned.get(mid, {}).get("status")
             status = STATES.get(state, "识别中" if mid in self.draft.saved["modes"] else "未导入")
             loaded = verification_ui.REASONS.get(self.codes.get(mid), "未核对")
@@ -672,9 +690,7 @@ class App:
                         rev,
                         status,
                         loaded,
-                        self.tests.get(mid, "需重验" if mid in self.recheck else "待验证")
-                        if egress.legacy_pair(view, m)
-                        else "未核验",
+                        verification_ui.verdict(self, mid),
                     ),
                     "warn" if state == "drift" else "good" if self.codes.get(mid) == "ready" else "",
                 )
@@ -768,7 +784,9 @@ class App:
         if missing:
             message = egress.problem(view, mode) + "。请编辑组合并补齐线路。"
         elif not egress.legacy_pair(view, mode) and code == "ready":
-            message = "已核对本机加载。此组合的多个出口尚未联网核验。"
+            message = "已核对本机加载。出口观测　" + verification_ui.verdict(self, mid) + "。"
+        elif code in ("ordinary", "other", "wrong_copy"):
+            message = f"当前为{self.active_label}，所选为「{mode['name']}」。" + message
         if not missing and code in ("reload", "process", "config", "unknown", "ambiguous", "wrong_copy"):
             message = verification_ui.REASONS[code] + "。" + message
         if not missing and status and d.mode_dirty(mid):
@@ -787,6 +805,8 @@ class App:
                 "bound": "已绑定，待检查当前节点",
                 "drift": "绑定异常，请核对副本",
             }.get(status, "请先保存并生成")
+        if code == "ready" and self.report.get("sourceChanges"):
+            brief = "正在使用，其他节点有变化"
         if missing:
             brief = "编辑组合，补齐" + "、".join(exits[t] for t in missing) + "线路"
         self.instruction.configure(
@@ -905,6 +925,7 @@ class App:
         text(top, "节点库", "Heading", "left")
 
         self.add_nodes = tool(top, "添加节点", self.node_picker, "Primary", "add", True, glyph="add")
+        tool(top, "查看哪些节点变了", lambda: source_ui.review(self), "Link", "sources", True)
         tool(top, "管理出口", self.manage_exits, "Action", "manage_exits", True, glyph="layers")
         self.node_note = tk.StringVar()
         self.library_info = tk.StringVar()
@@ -997,23 +1018,24 @@ class App:
         require(pairs and all(key for _, key in pairs), "只能刷新仍关联 v2rayN 的原节点")
         raw = sources.profiles(self.data(), [key for _, key in pairs])
         app = sources.app_settings(self.data())
-        lines = []
+        nodes.check_adapter(p["location"], raw.values())
+        changes = []
         for nid, key in pairs:
             old = p["nodes"][nid]
             node = nodes.candidate(nodes.from_profile(raw[key], app), old["exit"], old["alias"], key)
-            diff = nodes.changes(old, node)
+            diff = nodes.changes(old, node, raw[key])
             if diff:
-                lines.append(
-                    old["alias"]
-                    + " → "
-                    + (raw[key]["Remarks"] or "未命名")
-                    + "　"
-                    + KINDS[node["kind"]]
-                    + "　"
-                    + "、".join(diff)
+                changes.append(
+                    (
+                        old["alias"],
+                        egress.labels(p)[old["exit"]],
+                        KINDS[node["kind"]],
+                        diff,
+                        editor.references(p, [nid]),
+                    )
                 )
             nodes.put(draft, node, nid, True)
-        if not lines:
+        if not changes:
             if parent:
                 parent.destroy()
             self.notice("同一来源的节点参数未改变，保留本地别名和组合关联。")
@@ -1029,8 +1051,7 @@ class App:
             if parent:
                 parent.destroy()
 
-        msg = "\n".join(lines) + "\n\n保留本地别名、原有出口和组合。请独立核实变更的认证、证书和出口归属。"
-        confirm(parent or self.root, "核对节点变化", msg, "确认更新", done, True)
+        source_ui.confirmation(parent or self.root, changes, done)
 
     def rename(self):
         nid = self.library.selection()[0]
@@ -1102,6 +1123,7 @@ class App:
         if self.busy or self._grab_path():
             return
         verification_ui.expire(self)
+        verification_ui.guard(self)
         if (
             not self.busy
             and self.stage == 5
@@ -1241,6 +1263,19 @@ class App:
             self.later("核对规则集、节点和绑定文件", lambda: self.draft.plan(selection, shared), self.review)
 
     def review(self, plan):
+        if plan.get("local_deletion"):
+            labels = books.labels(self.draft.project, self.draft.saved)
+            names = "、".join(
+                labels[k] for k in plan["selection"] if k not in self.draft.project["rule_sets"]
+            )
+            confirm(
+                self.root,
+                "完成本地删除",
+                f"规则集「{names}」没有组合引用。只保存这次删除，不写入 v2rayN。其他草稿和历史版本保留。",
+                "完成删除",
+                lambda: self.write_plan(plan, []),
+            )
+            return
         workbench_ui.Review(self, plan)
 
     def write_plan(self, plan, mids):
@@ -1251,6 +1286,9 @@ class App:
     def published(self, result):
         focus = self.mode_id()
         self.draft.after_publish()
+        if result.get("local_deletion"):
+            self.finished_publication(result, focus, None)
+            return
         self.later(
             "完成发布并按授权检查存档",
             lambda: history.after_publish(self.folder, result),
@@ -1275,6 +1313,8 @@ class App:
         self.paint_home(focus)
         if count:
             msg = f"已更新 {count} 份副本。若包含活动项，请在 v2rayN 手动重启服务，然后检查加载。"
+        elif result.get("local_deletion"):
+            msg = "已完成本地删除。原有配置和 v2rayN 文件保持不变。"
         elif result.get("published"):
             msg = "已保存本地版本。未绑定或未勾选的副本仍是原内容，请在首页核对新版导入步骤。"
         else:
@@ -1290,7 +1330,7 @@ class App:
                 self.paint_home(focus)
         self.notice(msg)
         if checked:
-            self.diagnose(False)
+            self.diagnose(False, deletion_receipt=msg if result.get("local_deletion") else "")
 
     def open_faq(self, query="", parent=None):
         import faq_ui
@@ -1346,6 +1386,10 @@ class App:
         tool(bar, "只读诊断", self.diagnose, "Subtle", key="diagnose", glyph="pulse")
         tool(bar, "检查详情", self.show_checks, "Link", "checks")
         tool(bar, "复制脱敏结果", self.copy_report, key="redacted", glyph="copy")
+        self.source_check = tool(
+            bar, "查看哪些节点变了", lambda: source_ui.review(self), "Action", "sources"
+        )
+        self.source_check.pack_forget()
         self.advanced_test = tool(
             bar, "可选出口验证", self.network, "Action", key="test", right=True, glyph="route"
         )
@@ -1400,7 +1444,7 @@ class App:
         active = self.mode_choices.get(self.pick.get())
         ready = self.draft.generated(active)
         pair = not active or verification_ui.supported(self.draft.project, active)
-        self.advanced_test.configure(text="可选出口验证" if pair else "多出口未核验")
+        self.advanced_test.configure(text="可选出口验证" if pair else "无可核验出口")
         enable(self.advanced_test, ready and pair)
         if self.draft.warning:
             self.log_text(self.draft.warning)
@@ -1649,6 +1693,7 @@ class App:
         loc = self.p.get("location") or sources.location(saved["root"])
         root = Path(loc["data"])
         raw = sources.profiles(root, list(saved["ids"].values()))
+        nodes.check_adapter(loc, raw.values())
         draft = deepcopy(self.p)
         draft["location"] = loc
         lines = []
@@ -1688,9 +1733,11 @@ class App:
         self.last_check = datetime.fromisoformat(stamp).astimezone().strftime("%m-%d %H:%M:%S")
         kind = local.get("kind", "未知")
         self.active_label = kind + "「" + local["active"] + "」" if kind != "未知" else "无法确认"
-        self.active_mode = ""
+        self.active_mode = local.get("related", "")
+        if self.active_mode == local.get("active"):
+            self.active_mode = ""
         for mid, code in codes.items():
-            if code in ("ready", "reload", "process") and mid in self.draft.saved["modes"]:
+            if code in ("ready", "reload", "process", "source") and mid in self.draft.saved["modes"]:
                 name = self.draft.saved["modes"][mid]["name"]
                 if name != local.get("active"):
                     self.active_mode = name
@@ -1707,7 +1754,7 @@ class App:
     def diagnose_here(self):
         self.diagnose(False)
 
-    def diagnose(self, show=True):
+    def diagnose(self, show=True, *, deletion_receipt=""):
         source = self.draft.saved if self.draft.base else self.draft.project
         loc = source.get("location")
         target = self.mode_choices.get(self.pick.get()) if show else self.mode_id()
@@ -1733,9 +1780,9 @@ class App:
                 if self.validation.get("mid") == k:
                     verification_ui.observe_activity(self, code, runtime, report["checkedUTC"])
                 name = source["modes"][k]["name"]
-                egress_state = self.tests.get(k, "需重验" if k in self.recheck else "待验证")
-                if not verification_ui.supported(source, k):
-                    egress_state = "未核验　本版只支持原双出口组合联网对照"
+                egress_state = (
+                    verification_ui.verdict(self, k) if k in self.draft.project["modes"] else "未核验"
+                )
                 status = verification_ui.REASONS.get(code, "未确认")
                 info.append((row["number"], name, status, row["managed"], egress_state))
             self.local_status(local, report["checkedUTC"], self.codes)
@@ -1744,9 +1791,13 @@ class App:
             if outcome == "ready":
                 summary = f"正在使用，配置一致\n上次核对的组合　{title}"
             elif outcome == "other" or (outcome == "wrong_copy" and "已匹配" in self.loaded.values()):
-                summary = "所选组合未选用。当前活动的是另一个节点，需要时请在 v2rayN 切换。"
+                summary = f"v2rayN 选中另一组合。{self.active_summary}。要使用「{title}」，请在 v2rayN 设为活动并重启服务。"
+            elif outcome == "source":
+                summary = "已加载生成版，所用源节点有变化\n请查看哪些节点变了，核实后再刷新。"
             elif outcome == "ordinary":
-                summary = "当前是普通节点。请在 v2rayN 把目标自定义配置设为活动。"
+                summary = (
+                    f"当前是普通节点。{self.active_label}。请在 v2rayN 把目标自定义配置「{title}」设为活动。"
+                )
             elif outcome in (
                 "drift",
                 "outdated",
@@ -1762,6 +1813,13 @@ class App:
                 )
             else:
                 summary = "暂时无法确认目标加载。请查看检查详情，核对安装位置与当前服务。"
+            changes = local.get("changes", [])
+            if changes:
+                self.source_check.pack(side="left", padx=4)
+                affected = sum(target in c["modes"] for c in changes)
+                summary += f"\n{len(changes)} 个源节点有变化，其中 {affected} 个用于所选组合。"
+            else:
+                self.source_check.pack_forget()
             if self.draft.dirty:
                 summary += " 本次仅核对已生成版。"
             self.tracked = summary
@@ -1772,14 +1830,20 @@ class App:
             if show:
                 self.tabs.select(3)
             self.paint_home()
-            if outcome == "ready":
+            # A successful automatic check must not erase the deletion receipt
+            # just because a different edit still has an unpublished draft.
+            if deletion_receipt and outcome == "ready":
+                self.notice(deletion_receipt)
+            elif outcome == "ready":
                 self.notice(
                     "核对的是已生成版，草稿尚未发布。"
                     if self.draft.dirty
+                    else "当前组合加载一致。其他节点有变化，请查看变更清单。"
+                    if changes
                     else "已核对本机加载，未测试出口。"
                 )
             else:
-                self.notice(summary)
+                self.notice(("已完成本地删除。" if deletion_receipt else "") + summary)
 
         self.later("只读检查加载状态", lambda: verify.inspect_desktop(self.folder, loc), done)
 

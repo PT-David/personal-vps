@@ -412,7 +412,7 @@ def run(root, files, pid):
     )
 
 
-def main():
+def main(exercise=run):
     assert not sys.flags.optimize
     core = Path(os.environ["P3_CORE"]).resolve(strict=True)
     if os.name == "nt":
@@ -423,7 +423,7 @@ def main():
         sys.path.insert(0, str(trial))
         tempfile.tempdir = str(tmp)
         root, port, files = interaction.prepare(tmp)
-        official.run(root, port, lambda live, pid: run(root, files, pid))
+        official.run(root, port, lambda live, pid: exercise(root, files, pid))
     else:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
         with tempfile.TemporaryDirectory() as tmp:
@@ -451,7 +451,7 @@ def main():
                     log=dict(loglevel="warning"),
                 ),
             )
-            run(root, files, None)
+            exercise(root, files, None)
 
 
 if __name__ == "__main__":

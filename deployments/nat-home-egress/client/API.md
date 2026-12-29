@@ -8,7 +8,7 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 | matcher | `analyze(p, target, port=443, net="tcp")` 读取单套 schema 3 视图。复用 `policy.indexed_rules` 的实际分支顺序。返回首个可能或确定的行号、稳定编号及条件路径。tag 为空表示尚不能确定。无行号且有 tag 表示使用默认出口。 |
 | comparison | `difference(a,b)` 对照两份规则集，`Side` 引用草稿和内存中的上次副本状态。只说明配置差异，不证明实际加载。 |
 | policy | `project()` 提供兼容的 schema 3 单套起点，调用者传入 location。规则导出含 schema、default、domainStrategy、rules 和可选 exits。见 [最小示例](example-rules.json)，不要用示例替换原白名单。导入先 `import_plan(data,legacy_names)` 预览保留行及旧辅助项，再 `import_rules(rows,mapping,logical)` 明确映射。logical 仅用于本工具导出。单独的协议锁定规则不支持。 |
-| nodes | `from_profile(row,app)` 或 `from_text(text,app,data_path)` 生成单个出站。用 `candidate(outbound,group,alias,source)` 构造候选，`changes(old,new)` 返回脱敏类别，获得本地确认后 `put(project,entry,nid,confirmed)` 返回节点 ID。刷新用原 IndexId，替换保留本地 ID，别名不参与路由。 |
+| nodes | `from_profile(row,app)` 或 `from_text(text,app,data_path,location=loc)` 生成单个出站。用 `candidate(outbound,group,alias,source)` 构造候选，`changes(old,new)` 返回脱敏类别，获得本地确认后 `put(project,entry,nid,confirmed)` 返回节点 ID。刷新用原 IndexId，替换保留本地 ID，别名不参与路由。 |
 | books | `upgrade(source,folder)` 投影旧项目。`check(project)` 核实引用和稳定标识。`for_mode(project,mid)` 按组合选择规则、策略、默认出口和来源。`refs(project,sid)` 返回引用它的组合 ID。 |
 | editor | `Draft(folder)` 持有完整工作副本、上次发布版、当前规则集和草稿校验标记。选择规则集只在内存中进行。详见下方更新顺序。 |
 | compose | `generate(project)` 返回组合 ID 到完整私有配置的映射。一次读取节点及全局基线，按组合引用的规则集分别编译路由、DNS、保护项和未命中时的首个出站。只生成明确建立的组合。 |
@@ -22,7 +22,7 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 - 项目继续用 schema 4，单套编辑视图用 schema 3。可选 `exits` 为出口 ID 到显示名的覆盖表。LC、HOME 在旧项目中隐式存在。新增出口 ID 由 `x_` 加 32 位十六进制字符组成。direct、block 永远是独立动作。删除前检查规则、默认、节点和组合引用，名称不参与推断。
 - 规则导出仍不含节点或凭据。只有引用自建出口时才附其编号和名称。导入保留旧 proxy 映射，外部原始列表及陌生 ID 必须显式映射。导入含保留标签冲突的元数据会拒绝。
 - `egress.required(view)` 统计有效业务和默认代理，`egress.missing(view,mode)` 返回缺失 ID。允许缺项留草稿。生成时对所选发布候选完整检查，缺失、身份变化或失效均拦下写入。独立发布继续从上次发布版叠加选中的规则集和共享变更。
-- Xray 按现有优先顺序逐条编译，默认出站放首位，无自动故障转移。原有 DNS 和保护规则保留。dns-module 兜底优先 LC、代理默认出口、稳定顺序中实际使用的代理，无代理时阻断该兜底。未增加地区 DNS 或更改系统 DNS。旧联网核对只允许原 LC 与 HOME 配对。
+- Xray 按现有优先顺序逐条编译，默认出站放首位，无自动故障转移。原有 DNS 和保护规则保留。dns-module 兜底优先 LC、代理默认出口、稳定顺序中实际使用的代理，无代理时阻断该兜底。未增加地区 DNS 或更改系统 DNS。不自动切换备用出口。
 
 ## 存档和对照的边界
 
@@ -30,9 +30,17 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 - 根据完整版本通过校验的 UTC 生成时间排序，旧格式的同秒边界全部保留。额外保留 current 的两项、managed 每项的 version 和 old_version、草稿 base 指向的完整版本及在用备份。清理只识别本工具版本目录和命名匹配、内容摘要可在完整版本核实的冗余备份。未知项跳过，遇到未完成的更新、缺失引用、异常路径、共享文件或损坏的版本时停止。占用按核实过的文件长度求和，未计目录开销和未识别文件。
 - 清理在发布锁内重新核对清单和引用。一次只处理一个过期版本，先原子写入 `cleanup.json`，再将整版从 `versions` 重命名为同一文件系统的 `cleanup`。记录绑定目录、文件身份与字节摘要，只有既定删除顺序的剩余部分可继续。待处理时 `pending_cleanup` 为真，`free` 包含剩余数据文件字节，空目录也可重试。移走前中断按新保留策略重新评估。预览、只读摘要和设置本身不续删。未知内容、链接或没有有效清理记录的残缺目录始终保留。
 - 出口面板的新核对会清空旧全量诊断。重新只读诊断后，仅在版本、活动项、运行文件和监听进程一致时保留有效比较。脱敏结果的 `checkedUTC` 为最近核对时间，`network.comparedUTC` 只标记有效比较时间。仅有出口核对时 `modes` 只有目标组合，按 `number` 对应 `network.target`。进程标记只在内存比对，不导出。复制不启动诊断或联网。
-- 只读诊断和打开验证窗口不请求公网。只有用户主动建立对照或比较时联网。建立对照用两个独立的临时 Xray，允许普通节点活动。比较前检查对照属于同一组合和同一生成版、未超过 30 分钟且两个出口可区分。再检查规则优先级、当前自定义配置 ID、文件内容和主监听进程。每次请求前后核对运行状态。切换组合、修改项目、重新发布或过期后需重建。
-- `policy.target_positions` 用编译后的前两个有效分流分支严格核对两个独立域名和出口，允许顺序互换。`editor.probe_checks` 映射回未筛选的原始行号，`editor.probe_draft` 在副本上拟定调整并复用同一检查。仅移动独立、已启用且没有附加限制的正确条目。混合规则原地保留，必要时补充仅用于分流的专用规则。若移动末尾规则会改变简单 DNS 的默认解析方式，保留末条。只有用户确认才写可撤销草稿，发布仍需另行确认。
+- `probes.targets(view)` 只分配启用业务和默认去向使用的代理。内置 LC、HOME 保留各自旧站，自建代理优先保留已匹配的精确站点映射，再从内置 HTTPS 列表分配空闲站。无可用站时跳过。不会把任意导入域名、直连或阻断变成请求目标。
+- `policy.target_positions` 对照 `policy.indexed_rules` 的展开顺序。仅放行能证明首个可能命中分支是对应无附加条件的精确域名规则的请求。`verify_windows._rule_state` 同时检查生成文件的实际分支和 TUN 前缀。对不确定条件保守跳过。`editor.probe_checks` 标注原行号，`editor.probe_draft` 先对副本求解。复用能安全移动的独立行，混合规则或移动后可能改变简单 DNS 兜底的末行留在原位。确认后仅生成可撤销草稿。
+- `verify_windows.establish` 按出口启动独立临时核心，仅含该出站，使用随机凭据和回环监听。仅支持 IP 入口。`Baseline` 将 30 分钟对照与组合 ID、版本、项目及配置摘要、站点分配关联。旧双出口记录不能覆盖新增出口。`compare` 在请求前后核对版本、来源、运行文件、活动项、匹配副本和进程。仅支持当前主 SOCKS，禁用代理环境变量及重试。`verification_ui.guard` 后台只使失效结果退出显示，不会自动联网重测。
+- 单路超时、拒绝、缺对照或规则不确定时，保留其他行的结果。对照或实测内重复 IP 的相关行标为无法区分。地址变化须另行确认。`probe_ui.remember` 只保留本进程最近 12 条摘要，含组合、版本、线路、站点及状态，不含 IP。脱敏导出以序号代替出口标签。
 - `progress(tag,message)` 只传出口代号和阶段。可选的 `on_ip(tag,ip)` 仅在每项比较通过运行状态复核后向本机界面传递本次实测 IPv4，和对照值分别显示。用户可以点选单个地址复制。地址不写入项目、磁盘日志或 `verification_ui.redacted(app)` 的脱敏结果。关闭程序后内存中的对照及比较记录失效。
+
+## 修订 8 日常兼容
+
+- `nodes.audit` 分项只读比对，输出内部 ID 和预定义类别。`compose.generate(mid=...)` 核对组合实际使用的节点。受影响时只允许用已确认快照诊断加载，标记 `source`，禁止沿用实测结论。正常生成和发布仍检查选中候选的所有实际引用、信任记录和全局防护。
+- 对照 v2rayN 7.25.6 的 [HY2 分支](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs#L261-L315)，固定版本的 Xray HY2 允许未参与生成的字符串 GrpcMode、XhttpMode。未知非空字段依旧拒绝，含 0 和 false。按方向核对 [带宽继承](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs#L515-L550) 和 [Finalmask 覆盖](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs#L647-L650)。刷新与添加都需本人确认。
+- `publish._only_deletions` 只接受从上版移除零引用规则集后的精确项目。新版本逐字复制上版已校验配置，绑定、历史、其他草稿与待补写进度不变。沿用事务恢复，跳过副本更新和可选自动清理。回退时也要求配置内容完全一致。非此路径仍执行原有生成检查。
 
 ## 项目、规则集与版本
 
@@ -45,7 +53,7 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 
 1. `d = editor.Draft(folder)` 读取兼容的草稿。`d.select(sid)` 切换，`add_set(name,copy=True)` 独立复制，`rename_set(name)` 和 `drop_set()` 操作当前套。对 `d.p` 深拷贝后调用 `d.change(copy)`。`d.p` 是当前单套编辑视图，禁止当作整版写回。每套内存最多保留 15 步，重开可撤销各套最近的独立编辑。逆向变更记录含当前值摘要，共享节点与规则编辑分开保留。保存时核对当前版本和草稿摘要，拒绝陈旧窗口覆盖。
 2. `editor.imported(p,data,name,strategy,mapping,replace,legacy,ident)` 返回候选项目与被识别的旧辅助行。当前工具规则与只读原始来源分开保存，`origins` 记录原序号、原名、原出站、初始映射与导入时间。 `batch(p,selected,visible,action,target)` 只接受可见 ID 的子集。按实际顺序交换可见位置。 `warnings(p)` 和 `preview_domain(p,name,port,network)` 只提示风险，不调用网络，不代替实际内核验证。
-3. `nodes.read_text(text,app,data_path)` 在显示对话框之前完成一次解析，返回 form、alias、kind、note 和私有 outbound。仅保留本地用户确认的快照，不用分享中的索引绑定原节点。7.25.6 内部分享使用 Base64URL 的单条 ProfileItem。标准 HY2 无 Finalmask 时，只接受入口、身份、SNI、证书等字段唯一匹配的本机原节点。端口缺省按标准 HTTPS 端口处理。订阅、拼接、未知参数、歧义或不受支持的信任设置均不自动兼容。只接受一份 Xray 出站或唯一 proxy 出站。
+3. `nodes.read_text(text,app,data_path,location=loc)` 在显示对话框之前完成一次解析，返回 form、alias、kind、note 和私有 outbound。仅保留本地用户确认的快照，不用分享中的索引绑定原节点。7.25.6 内部分享使用 Base64URL 的单条 ProfileItem。标准 HY2 无 Finalmask 时，只接受入口、身份、SNI、证书等字段唯一匹配的本机原节点。端口缺省按标准 HTTPS 端口处理。订阅、拼接、未知参数、歧义或不受支持的信任设置均不自动兼容。只接受一份 Xray 出站或唯一 proxy 出站。
 4. 首次生成写入私有版本目录。 `scan(folder)` 按组合返回 new、found、bound、outdated、drift 及候选。available 排除已授权给其他组合的记录，ambiguous 标记多份命中或同内容的多组合。界面不预选这类候选。 `enroll_many(folder,{mid:index_id},True)` 在用户确认后记录一对一匹配，`unbind(folder,mids,True)` 只解除授权。原生节点、非 GUID、自定义出站、共享文件、重解析点、硬链接、带前置端口或非 Xray 的配置不允许更新。
 5. `d.pending()` 返回待确认规则集 ID 与共享变更标记。先 `plan = d.plan(selection={sid}, shared=False)`。从最近生成版出发，仅合入所选规则集及其组合。改绑归目标套，删除原套时须确保无剩余引用。首次生成要包含所需共享节点。仅补写旧副本可传空集合和 False。预览的 creates_version 表示本次需要新版本，changed 为本次生成文件差异，eligible 为确需写入的已授权项，backlog 为此前未写且本次内容未变的项，outstanding 包括本次也发生变化的原欠更新项。node_refs 按实际基础节点列引用范围。
    - 确认后调用 `d.publish(plan,mids,True)`，mids 只决定实际写入哪些副本。锁内复核预览、核心语法、来源、绑定及文件。备份通过后才写 `pending.json`，逐个替换同目录文件并同步指针与剩余草稿。其他套保留未确认内容和撤销点。文件系统无法同时原子替换多个文件，操作中不要重载。

@@ -11,6 +11,7 @@ import egress
 import impact_ui
 import matcher
 import policy
+import probes
 import workbench_ui
 from toolbar import divider, tool, panel as style_table
 from common import Refused, decode, require
@@ -546,7 +547,7 @@ class RuleBook:
             msg += "\n本机直连范围可能变化。请核对哪些目标仍需直连。"
         if full:
             msg += "\n全匹配影响其余未命中的流量。请核对例外规则和默认出口。"
-        if any("full:" + host in r.get("domain", []) for host in policy.TARGETS.values() for r in rows):
+        if any("full:" + host in r.get("domain", []) for host in probes.HOSTS for r in rows):
             msg += "\n所选条件含对照域名。若更改其出口或优先级，内置对照可能不可用。"
         msg += "\n本次仅修改本地草稿，可撤销。"
         dialog = confirm(

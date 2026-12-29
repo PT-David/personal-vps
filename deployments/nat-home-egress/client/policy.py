@@ -6,11 +6,12 @@ from collections import Counter
 from copy import deepcopy
 
 import egress
+import probes
 from common import Refused, require, unique
 
 EXITS = ("LC", "HOME")
 KINDS = {"HY2": "固定 HY2", "HY2-hop": "跳跃 HY2", "VLESS": "VLESS"}
-TARGETS = {"LC": "ipv4.icanhazip.com", "HOME": "api.ipify.org"}
+TARGETS = probes.LEGACY
 STRATEGIES = ("AsIs", "IPIfNonMatch", "IPOnDemand")
 ARRAYS = ("domain", "ip", "process", "inboundTag", "protocol")
 KEYS = (*ARRAYS, "id", "type", "enabled", "remarks", "ruleType", "outboundTag", "port", "network")
@@ -186,20 +187,30 @@ def validate(p, inbounds):
     )
     rows = normalize(p["rules"])
     egress.check(p.get("exits", {}))
-    compiled = compile_rules(rows, {k: k for k in egress.labels(p, True)}, inbounds)
+    indexed = indexed_rules(rows, {k: k for k in egress.labels(p, True)}, inbounds)
+    # An optional new station can be an existing business destination. Only
+    # reserve the two legacy hosts and the new dedicated helpers we created.
+    legacy = {"full:" + domain for domain in TARGETS.values()}
+    optional = {"full:" + domain for domain in probes.EXTRA}
+    helpers = {
+        n
+        for n, rid in enumerate(p.get("rule_ids", ()), 1)
+        if p.get("origins", {}).get(rid, {}).get("kind") == "手动添加的出口检测"
+    }
     require(
         any(
             not r.get("domain")
             or any(
-                v not in {"full:" + s for s in TARGETS.values()}
+                v not in legacy
+                and not (n in helpers and v in optional)
                 and not re.fullmatch(r"full:p3-[a-z-]+\.invalid", v)
                 for v in r["domain"]
             )
-            for r in compiled
+            for n, r in indexed
         ),
         "当前只有测试或取参规则，缺少原安全与直连策略。请重新导入正常规则集",
     )
-    return compiled
+    return [r for _, r in indexed]
 
 
 def generation_issue(p):
@@ -226,15 +237,11 @@ def direct_dns_fallback(last):
     )
 
 
-def target_positions(p, inbounds):
-    """One-based positions in the first two compiled branches, never raw row numbers."""
-    first = validate(p, inbounds)[:2]
-    positions = {}
-    for tag, domain in TARGETS.items():
-        exact = dict(type="field", domain=["full:" + domain], outboundTag=tag)
-        if exact in first:
-            positions[tag] = first.index(exact) + 1
-    return positions
+def target_positions(p, inbounds, targets=None):
+    """Return a position only when every preceding branch provably misses that station."""
+    validate(p, inbounds)
+    indexed = indexed_rules(p["rules"], {k: k for k in egress.labels(p, True)}, inbounds)
+    return probes.proof(indexed, TARGETS if targets is None else targets)[0]
 
 
 def _proposal(entries, base, limit):
