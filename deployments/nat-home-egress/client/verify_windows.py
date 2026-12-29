@@ -14,7 +14,9 @@ from pathlib import Path
 import books
 import egress
 import compose
+import nodes
 import policy
+import probes
 import publish
 import sources
 from common import (
@@ -170,9 +172,15 @@ def inspect_all(folder, loc, *, local=None):
         if seen:
             runtime = digest((directory.name, seen))
         report["generatedUTC"] = manifest["utc"]
-        check("节点及基线与生成版一致", lambda: identical(p, manifest))
+        changes = check("只读核对源节点", lambda: nodes.audit(p))
+        if local is not None:
+            local["changes"] = changes or []
+        report["sourceChanges"] = [item["categories"] for item in changes or ()]
         records = check("绑定记录", lambda: publish.managed(folder))
         for n, (mid, h) in enumerate(manifest["files"].items(), 1):
+            affected = changes is None or any(mid in item["modes"] for item in changes)
+            stage = f"组合 {n} 生成版与防护基线"
+            check(stage, lambda: identical(p, manifest, mid, snapshot=affected))
             copies = check(f"组合 {n} 副本", lambda: publish.copies(folder, mid))
             if report["steps"]["程序与核心版本"] == "通过":
                 check(f"组合 {n} 语法", lambda: publish.syntax(loc, directory / "import" / (mid + ".json")))
@@ -190,7 +198,7 @@ def inspect_all(folder, loc, *, local=None):
             loaded = bool(
                 code == "selected"
                 and report["steps"].get(f"组合 {n} 语法") == "通过"
-                and report["steps"]["节点及基线与生成版一致"] == "通过"
+                and report["steps"][stage] == "通过"
                 and report["steps"]["全局入站与防护"] == "通过"
                 and seen
                 and copies
@@ -206,13 +214,14 @@ def inspect_all(folder, loc, *, local=None):
                 elif seen["file"] != h:
                     code = "reload"
                 else:
-                    code = "ready" if loaded else "config"
+                    code = ("source" if affected else "ready") if loaded else "config"
             report["modes"].append(
                 dict(
                     number=n,
                     copies=len(copies) if copies is not None else None,
                     managed=managed,
                     loaded=loaded,
+                    sourceChanged=affected,
                     code=code,
                     egress="未验证",
                 )
@@ -227,9 +236,11 @@ def inspect_desktop(folder, loc):
     return report, runtime, local
 
 
-def identical(project, manifest):
+def identical(project, manifest, mid=None, *, snapshot=False):
+    expected = manifest["files"] if mid is None else {mid: manifest["files"][mid]}
+    generated = compose.generate(project, mid=mid, snapshot=snapshot)
     require(
-        {k: digest(v) for k, v in compose.generate(project).items()} == manifest["files"],
+        {k: digest(v) for k, v in generated.items()} == expected,
         "节点或全局设置已变，请预览后重新生成",
     )
 
@@ -245,6 +256,7 @@ class Baseline:
     version: str
     project: str
     config: str
+    targets: dict | None = None
 
     def remaining(self):
         age = time.monotonic() - self.created
@@ -267,24 +279,39 @@ def check_baseline(baseline, mid, root, info):
         and baseline.config == info["files"].get(mid),
         "本地配置版本已改变，请重新建立对照",
     )
-    require(
-        set(baseline.values) == set(policy.EXITS) and len(set(baseline.values.values())) == 2,
-        "对照不完整或两个出口无法区分，请重新建立",
-    )
+    scope = baseline.targets if baseline.targets is not None else policy.TARGETS
+    require(baseline.values and set(baseline.values) <= scope.keys(), "对照缺失，请重新取样")
 
 
 def _rule_state(p, config):
     inbounds = {i["tag"] for i in config["inbounds"]} | {"dns-module"}
-    positions = policy.target_positions(p, inbounds)
+    targets = probes.targets(p)
+    indexed = policy.indexed_rules(p["rules"], {k: k for k in egress.labels(p, True)}, inbounds)
+    positions, conflicts = probes.proof(indexed, targets)
+    # Generation places TUN guards before business rules. Never assume an
+    # earlier opaque guard, IP or process predicate cannot capture this request.
+    rules = config["routing"]["rules"]
+    with_tun = any(i.get("protocol") == "tun" for i in config["inbounds"])
+    prefix = rules[:5] if with_tun else []
+    require(
+        rules[len(prefix) : len(prefix) + len(indexed)] == [r for _, r in indexed],
+        "生成文件中的路由与待核对规则不同，未发送请求",
+    )
+    protected = [k for k, v in targets.items() if v and any(not probes.disjoint(g, v) for g in prefix)]
+    for key in protected:
+        positions.pop(key, None)
     missing = [
         tag
-        for tag, domain in policy.TARGETS.items()
-        if not any("full:" + domain in r.get("domain", []) for r in p["rules"])
+        for tag, domain in targets.items()
+        if domain and not any("full:" + domain in r.get("domain", []) for r in p["rules"])
     ]
     return dict(
-        rules_ok=positions.keys() == policy.TARGETS.keys(),
+        targets=targets,
+        rules_ok=bool(targets) and positions.keys() == targets.keys(),
         rule_positions=positions,
         rule_inbounds=sorted(inbounds),
+        conflicts=conflicts,
+        protected=protected,
         missing=missing,
     )
 
@@ -374,11 +401,17 @@ def inspect_mode(folder, mid):
     runtime = None
     try:
         sources.check_version(loc)
-        identical(p, info)
+        affected = any(mid in change["modes"] for change in nodes.audit(p))
+        identical(p, info, mid, snapshot=affected)
         if code == "selected":
             publish.syntax(loc, root / "import" / (mid + ".json"))
             runtime = digest((root.name, _checked_observation(folder, p, info, mid, index)))
-            code, detail = "ready", "活动自定义配置、运行文件和监听进程均匹配"
+            if affected:
+                code, detail = "source", "已加载生成版，所用源节点有变化。请查看哪些节点变了，核实后再刷新。"
+            else:
+                code, detail = "ready", "活动自定义配置、运行文件和监听进程均匹配"
+        elif affected:
+            code, detail = "config", "目标组合的源节点已变化，请先核对节点。"
     except Gate as exc:
         code, detail = exc.code, reason(exc)
     except Exception as exc:
@@ -402,12 +435,31 @@ def running(folder, mid):
     _, p, info = publish.current(folder)
     loc = p["location"]
     sources.check_version(loc)
-    identical(p, info)
+    identical(p, info, mid)
     index, _, kind = _profile(Path(loc["data"]))
     _, code, detail = _selection(folder, p, info, mid, index, kind)
     if code != "selected":
         raise Gate(code, detail)
     return _checked_observation(folder, p, info, mid, index)
+
+
+def unchanged(folder, mid, version, runtime):
+    """Passive guard for displayed measurements. Never launch a process, write or resolve a name."""
+    try:
+        publish.available(folder)
+        current, project, manifest = publish.current(folder)
+        if current.name != version or mid not in manifest["files"]:
+            return False
+        identical(project, manifest, mid)
+        loc = project["location"]
+        index, _, kind = _profile(Path(loc["data"]))
+        _, code, _ = _selection(folder, project, manifest, mid, index, kind)
+        if code != "selected":
+            return False
+        obs = _checked_observation(folder, project, manifest, mid, index)
+        return digest((version, obs)) == runtime
+    except Exception:
+        return False
 
 
 def query(host, port, domain, auth=""):
@@ -449,13 +501,16 @@ def query(host, port, domain, auth=""):
     return ip
 
 
-def reference(loc, cfg, tag):
+def reference(loc, cfg, tag, domain=None):
     # One outbound only. No TUN/system settings or GUI listener changes.
+    domain = domain or policy.TARGETS.get(tag)
+    require(domain in probes.HOSTS, "此出口尚未分配可用检测站")
     user, password = secrets.token_hex(10), secrets.token_hex(18)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    outbound = next(x for x in cfg["outbounds"] if x["tag"] == tag)
+    outbound = next((x for x in cfg["outbounds"] if x["tag"] == tag), None)
+    require(outbound, "此出口缺少对应线路")
     require(
         not compose.is_domain(outbound["settings"]["address"]),
         "独立对照暂只支持 IP 入口，域名解析需先独立核实",
@@ -488,7 +543,7 @@ def reference(loc, cfg, tag):
             child.stdin.close()
             host, pid, stamp = listener(port, core, 16)
             require(pid == child.pid and child.poll() is None, "临时 Xray 对照监听与启动进程不一致")
-            result = query(host, port, policy.TARGETS[tag], user + ":" + password)
+            result = query(host, port, domain, user + ":" + password)
             require(child.poll() is None and owner(port, core) == (host, pid, stamp), "对照期间进程改变")
             return result
         finally:
@@ -496,95 +551,140 @@ def reference(loc, cfg, tag):
                 child.kill()
 
 
-def _require_pair(p, mid):
-    require(
-        mid in p["modes"] and egress.legacy_pair(books.for_mode(p, mid), p["modes"][mid]),
-        "当前组合未核验。本版只对原双出口建立对照，未发出请求。",
-    )
+def _source_stamp(loc):
+    data = Path(loc["data"])
+    path = sources.live_path(data)
+    return (sources.app_settings(data).get("IndexId"), path.stat().st_mtime_ns, digest(file_json(path)))
+
+
+def _stable(folder, root, info, mid, initial):
+    publish.available(folder)
+    latest, project, manifest = publish.current(folder)
+    if not (latest == root and info == manifest):
+        raise Gate("config", "核验期间配置版本改变，请重新建立对照")
+    if _source_stamp(project["location"]) != initial:
+        raise Gate("reload", "活动项或运行文件在核验期间变化，结果作废")
+    try:
+        identical(project, manifest, mid)
+    except Exception:
+        raise Gate("config", "源节点或保护设置已变化，结果作废。请重新核对。") from None
+
+
+MATCH = "与对照一致"
+CHANGED = "不一致，需核实"
+SAME = "仅凭 IP 无法区分"
+FAILED = "比较请求失败"
+NO_SAMPLE = "缺少对照"
+BLOCKED = "规则未确认"
+NO_STATION = "缺检测站"
+UNPROVEN = "保护规则待核对"
+
+
+def repeated(values):
+    return {k for k, v in values.items() if list(values.values()).count(v) > 1}
 
 
 def establish(folder, mid, progress=None):
+    """Only the user-initiated independent sampling path can start a one-line core."""
     publish.available(folder)
     root, p, info = publish.current(folder)
-    _require_pair(p, mid)
     require(mid in info["files"], "目标组合已移除，请重新核对")
-    sources.check_version(p["location"])
-    identical(p, info)
+    loc = p["location"]
+    sources.check_version(loc)
+    identical(p, info, mid)
     config = file_json(root / "import" / (mid + ".json"))
+    targets = probes.targets(books.for_mode(p, mid))
+    require(targets, "此组合没有需要独立取样的代理出口")
+    initial = _source_stamp(loc)
     values = {}
-    for tag in policy.EXITS:
+    created = time.monotonic()
+    for tag, domain in targets.items():
+        if not domain:
+            if progress:
+                progress(tag, NO_STATION)
+            continue
         if progress:
             progress(tag, "正在独立取样")
+        _stable(folder, root, info, mid, initial)
         try:
-            require(publish.state(folder)["active"] == root.name, "配置已更新，停止建立对照")
-            values[tag] = reference(p["location"], config, tag)
-        except Exception as exc:
+            if policy.TARGETS.get(tag) == domain:
+                values[tag] = reference(loc, config, tag)
+            else:
+                values[tag] = reference(loc, config, tag, domain)
+        except (Refused, OSError, ValueError, subprocess.SubprocessError):
+            # An unreachable station affects this row only. Never retry with
+            # an alternate exit or fall back to a machine-wide proxy.
             if progress:
                 progress(tag, "独立取样失败")
-            raise Refused({"LC": "莱卡云", "HOME": "家宽"}[tag] + "独立对照失败。" + reason(exc)) from None
-        if progress:
+        _stable(folder, root, info, mid, initial)
+        if progress and tag in values:
             progress(tag, "独立取样成功")
-    if len(set(values.values())) != 2:
-        if progress:
-            for tag in policy.EXITS:
-                progress(tag, "两出口无法区分")
-        raise Refused("两个独立对照出口相同，无法区分。请核实两条原节点的实际归属")
-    publish.available(folder)
-    current, project, manifest = publish.current(folder)
-    require(root == current and info == manifest, "建立对照时配置版本改变，请重新建立")
-    identical(project, manifest)
-    return Baseline(time.monotonic(), values, mid, root.name, info["project"], info["files"][mid])
+    require(values, "没有取得独立对照。请核实所选线路及回显站后重新取样。")
+    if progress:
+        for tag in repeated(values):
+            progress(tag, "对照 IP 相同")
+    return Baseline(created, values, mid, root.name, info["project"], info["files"][mid], targets)
 
 
 def compare(folder, mid, baseline, progress=None, *, on_ip=None, expected_runtime=None):
     publish.available(folder)
     root, p, info = publish.current(folder)
-    _require_pair(p, mid)
     check_baseline(baseline, mid, root, info)
-    config = compose.generate(p)[mid]
+    config = compose.generate(p, mid=mid)[mid]
+    route = _rule_state(books.for_mode(p, mid), config)
+    targets = route["targets"]
     require(
-        _rule_state(books.for_mode(p, mid), config)["rules_ok"],
-        "请将两条正确的无附加条件回显域名规则置顶，保存更新并重载，避免检测流量意外直连",
+        (baseline.targets if baseline.targets is not None else policy.TARGETS) == targets,
+        "检测目标已改变，请重新建立对照",
     )
+    require(route["rule_positions"], "无法确认回显站的首条命中，请预览检测规则。未发送比较请求")
     first = running(folder, mid)
     if expected_runtime is not None and expected_runtime != digest((root.name, first)):
         raise Gate("reload", "核对后监听进程发生变化，请重新核对加载。未发送比较请求")
-    result = {}
+    initial = _source_stamp(p["location"])
+    result, observed = {}, {}
 
-    def unchanged():
-        publish.available(folder)
-        latest, _, manifest = publish.current(folder)
-        check_baseline(baseline, mid, latest, manifest)
+    def check():
+        check_baseline(baseline, mid, root, info)
+        _stable(folder, root, info, mid, initial)
+        # A GUID copy can be replaced even if the live file and PID did not
+        # change. Stop before any further request in that case.
+        _, code, detail = _selection(folder, p, info, mid, initial[0], "自定义配置")
+        if code != "selected":
+            raise Gate(code, detail)
+        if first != observe(p["location"]):
+            raise Gate("reload", "检测期间监听进程变化，结果作废，请重新核对")
 
-    for tag, domain in policy.TARGETS.items():
+    for tag, domain in targets.items():
+        if not domain:
+            result[tag] = NO_STATION
+        elif tag not in baseline.values:
+            result[tag] = NO_SAMPLE
+        elif tag in route["protected"]:
+            result[tag] = UNPROVEN
+        elif tag not in route["rule_positions"]:
+            result[tag] = BLOCKED
+        else:
+            if progress:
+                progress(tag, "核对当前线路")
+            check()
+            if progress:
+                progress(tag, "正在比较出口")
+            try:
+                observed[tag] = query(first["address"], first["port"], domain)
+            except (Refused, OSError, ValueError, subprocess.SubprocessError):
+                result[tag] = FAILED
+            check()
         if progress:
-            progress(tag, "核对当前线路")
-        try:
-            require(first == observe(p["location"]), "检测前监听变化，已中止。请在服务稳定后重新核对")
-            unchanged()
-        except Exception:
-            if progress:
-                progress(tag, "核对失败，未请求")
-            raise
-        if progress:
-            progress(tag, "正在比较出口")
-        try:
-            ip = query(first["address"], first["port"], domain)
-        except Exception as exc:
-            if progress:
-                progress(tag, "比较请求失败")
-            raise Refused({"LC": "莱卡云", "HOME": "家宽"}[tag] + "出口检测失败。" + reason(exc)) from None
-        try:
-            require(first == running(folder, mid), "检测期间发生重载，结果作废，请重新核对")
-            unchanged()
-        except Exception:
-            if progress:
-                progress(tag, "复核失败，结果作废")
-            raise
-        # Send only post-checked addresses to the local display. Statuses stay safe to export.
+            progress(tag, result.get(tag, "已响应，待复核"))
+    if first != running(folder, mid):
+        raise Gate("reload", "检测期间发生重载，结果作废，请重新核对")
+    check()
+    same = repeated(baseline.values) | repeated(observed)
+    for tag, ip in observed.items():
+        result[tag] = SAME if tag in same else MATCH if ip == baseline.values[tag] else CHANGED
         if on_ip:
             on_ip(tag, ip)
-        result[tag] = "与对照一致" if ip == baseline.values[tag] else "不一致，需核实"
         if progress:
             progress(tag, result[tag])
-    return result
+    return {tag: result[tag] for tag in targets}

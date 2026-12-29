@@ -98,13 +98,15 @@ class Editing(unittest.TestCase):
         self.assertEqual(checks["LC"]["matches"], [1, 5])
         draft, selected = editor.probe_draft(p, checks, set())
         self.assertEqual(before, p)
-        self.assertEqual(draft["rule_ids"], [first, second, disabled, *self.ids])
+        # The existing HOME rule follows UDP-only traffic and is already safe for TCP/443.
+        self.assertEqual(checks["HOME"]["action"], "keep")
+        self.assertEqual(draft["rule_ids"], [second, disabled, self.ids[0], first, *self.ids[1:]])
         self.assertEqual(set(selected), {first, second})
         self.assertEqual(draft["origins"], p["origins"])
-        self.assertEqual(policy.target_positions(draft, set()), {"HOME": 1, "LC": 2})
+        self.assertEqual(policy.target_positions(draft, set()), {"LC": 1, "HOME": 3})
         # No new rows, even when the already valid pair is reversed or follows an inactive row.
         editor.batch(draft, [disabled], draft["rule_ids"], "top")
-        self.assertEqual(policy.target_positions(draft, set()), {"HOME": 1, "LC": 2})
+        self.assertEqual(policy.target_positions(draft, set()), {"LC": 1, "HOME": 3})
         checks = editor.probe_checks(draft, policy.target_positions(draft, set()))
         self.assertEqual(editor.probe_draft(draft, checks, set())[0], draft)
 
@@ -264,6 +266,8 @@ class Editing(unittest.TestCase):
         p["rules"] = [mixed, first, *self.p["rules"]]
         self.assertIn("IP", editor.warnings(p)[1])
         p["rules"] = [self.p["rules"][0], first, second]
+        self.assertNotIn(3, editor.warnings(p))
+        p["rules"][0] = dict(enabled=True, outboundTag="direct", domain=["domain:ipify.org"])
         self.assertIn("优先级", editor.warnings(p)[3])
 
     def test_shadow_hints_distinguish_shared_conditions_and_fallback(self):

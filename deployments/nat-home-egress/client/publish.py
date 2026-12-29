@@ -125,16 +125,42 @@ def _impact(prior, p, folder):
     return summary, sets, refs
 
 
+def _only_deletions(prior, candidate):
+    """No external changes: exact projection of a verified project minus unused sets."""
+    if prior["schema"] != 4 or candidate["schema"] != 4:
+        return False
+    removed = prior["rule_sets"].keys() - candidate["rule_sets"].keys()
+    if not removed or any(books.refs(prior, sid) for sid in removed):
+        return False
+    retained = {k: v for k, v in prior["rule_sets"].items() if k not in removed}
+    if not retained or digest(dict(prior, rule_sets=retained)) != digest(candidate):
+        return False
+    books.check(prior)
+    books.check(candidate)
+    return True
+
+
 def _stage(p, folder, preview, expected=None):
     old = state(folder)
     prior, previous = policy.project(), {}
     if old["active"]:
-        _, prior, previous = current(folder)
-    sources.check_version(p["location"])
-    outputs = compose.generate(p)
+        root, prior, previous = current(folder)
+    local = _only_deletions(prior, p)
+    if local:
+        originals = {
+            mid: (root / "import" / (identifier(mid) + ".json")).read_bytes() for mid in previous["files"]
+        }
+        outputs = {mid: decode(raw) for mid, raw in originals.items()}
+        require(
+            {k: digest(v) for k, v in outputs.items()} == previous["files"], "上次保存内容有变化，停止删除"
+        )
+    else:
+        sources.check_version(p["location"])
+        outputs = compose.generate(p)
     files = {k: digest(v) for k, v in outputs.items()}
     rule_delta, sets, refs = _impact(prior, p, folder)
     diff = dict(
+        local_deletion=local,
         draft=_draft_token(folder),
         rule_sets=sets,
         node_refs=refs,
@@ -149,7 +175,10 @@ def _stage(p, folder, preview, expected=None):
     )
     if expected is not None:
         require(
-            all(diff[k] == expected[k] for k in ("base", "files", "project", "bindings", "draft")),
+            all(
+                diff[k] == expected[k]
+                for k in ("base", "files", "project", "bindings", "draft", "local_deletion")
+            ),
             "预览后数据发生变化，未覆盖任何智能节点，请重新预览",
         )
     parent = folder / "versions"
@@ -159,10 +188,16 @@ def _stage(p, folder, preview, expected=None):
         (temp / "import").mkdir()
         for mid, config in outputs.items():
             f = temp / "import" / (identifier(mid) + ".json")
-            atomic(f, config)
-            syntax(p["location"], f)
+            if local:
+                write_new(f, originals[mid])
+            else:
+                atomic(f, config)
+                syntax(p["location"], f)
             require(digest(file_json(f)) == files[mid], "配置检查期间文件变化")
-        require(outputs == compose.generate(p), "读取期间全局配置或节点改变，请核对后重试")
+        if local:
+            require(current(folder)[2] == previous, "上次保存内容有变化，停止删除")
+        else:
+            require(outputs == compose.generate(p), "读取期间全局配置或节点改变，请核对后重试")
         same = previous.get("project") == digest(p)
         if p["schema"] == 4 and previous and prior["schema"] == 3:
             same = books.upgrade(prior, folder) == p
@@ -203,14 +238,19 @@ def rollback(folder=DEFAULT, *, workspace=None, expected=None):
             expected is None or expected == digest([s, manifest, managed(folder)]),
             "历史已改变，请重新查看回退清单。",
         )
-        sources.check_version(project["location"])
-        require(
-            (not project["modes"] and project["schema"] == 4)
-            or {mid: digest(obj) for mid, obj in compose.generate(project).items()} == manifest["files"],
-            "旧版与现有节点或防护基线不符，拒绝回退。请使用保留的原节点并核对来源",
+        _, active, info = current(folder)
+        local = info["files"] == manifest["files"] and (
+            _only_deletions(project, active) or _only_deletions(active, project)
         )
-        for mid in manifest["files"]:
-            syntax(project["location"], root / "import" / (mid + ".json"))
+        if not local:
+            sources.check_version(project["location"])
+            require(
+                (not project["modes"] and project["schema"] == 4)
+                or {mid: digest(obj) for mid, obj in compose.generate(project).items()} == manifest["files"],
+                "旧版与现有节点或防护基线不符，拒绝回退。请使用保留的原节点并核对来源",
+            )
+            for mid in manifest["files"]:
+                syntax(project["location"], root / "import" / (mid + ".json"))
         # A clean undo point is cleared with the version change. A new edit after the
         # transaction must survive the GUI refresh. Preserve bindings from both revisions.
         _commit(folder, dict(active=s["previous"], previous=s["active"]), {}, drafts)
@@ -421,7 +461,7 @@ def plan(p, folder=DEFAULT):
         eligible = []
         require(not set(diff["removed"]).intersection(records), "要移除的组合仍有绑定。请先在设置中解除绑定")
         for mid, h in diff["files"].items():
-            if mid in records:
+            if mid in records and not diff["local_deletion"]:
                 bound_file(folder, mid, records)
                 require(records[mid]["data"] == p["location"]["data"], "新旧安装位置不同，请先核实原绑定")
                 if records[mid]["hash"] != h:
@@ -568,7 +608,10 @@ def update(p, folder, expected, mids, confirm=False, *, workspace=None):
             workspace._check()
         records = managed(folder)
         require(expected["bindings"] == digest(records), "绑定关系变化，请重新检查")
-        for mid in p["modes"].keys() & records.keys():
+        local = expected["local_deletion"]
+        if local:
+            require(not mids and _only_deletions(current(folder)[1], p), "仅能完成未引用的规则集删除")
+        for mid in () if local else p["modes"].keys() & records.keys():
             bound_file(folder, mid, records)
             require(records[mid]["data"] == p["location"]["data"], "安装位置变化，必须先核实旧绑定")
         require(not set(expected["removed"]).intersection(records), "删除前请先解除绑定")

@@ -10,9 +10,10 @@ import books
 import egress
 import migration
 import policy
+import probes
 import publish
 from books import prepare
-from common import atomic, digest, file_json, require, transaction
+from common import Refused, atomic, digest, file_json, require, transaction
 
 EXITS = {"LC": "莱卡云出口", "HOME": "家宽出口", "direct": "本机直连", "block": "阻断"}
 KINDS = policy.KINDS
@@ -340,7 +341,7 @@ def imported(p, data, source, strategy, mapping, replace, legacy=None, ident=Non
             rules=[],
             rule_ids=[],
             origins={},
-            default=tags[data["default"]] if logical else "LC",
+            default=tags[data["default"]] if logical else p["default"],
             domainStrategy=data["domainStrategy"] if logical else strategy,
         )
     require(
@@ -422,7 +423,7 @@ def position_notes(before, after, rid):
         notes.append("末条变化会改变简易 DNS 的默认处理。请核对原先的直连范围。")
     if not row["enabled"] or row.get("ruleType") == 2:
         return notes
-    probe = {"full:" + v for v in policy.TARGETS.values()}
+    probe = {"full:" + v for v in probes.HOSTS}
 
     def counts(r):
         return r["enabled"] and r.get("ruleType") != 2
@@ -439,7 +440,7 @@ def position_notes(before, after, rid):
 
     def explain(tags):
         if "出口检测" in tags:
-            return "请检查两条检测规则是否仍占前两个路由分支，否则内置对照受限。"
+            return "请检查前面的规则是否影响内置对照的首条命中。"
         return "若条件重叠，先匹配的规则决定出口。请核对保护范围。"
 
     # Compare existing moves to the original order, insertions to the automatic slot.
@@ -540,11 +541,13 @@ def _probe_issues(row, tag, domain, p):
     return issues
 
 
-def probe_checks(p, positions):
+def probe_checks(p, positions, targets=None):
     """Explain verified branch positions using the original, unfiltered rule numbers."""
     checks = {}
-    complete = positions.keys() == policy.TARGETS.keys()
-    for tag, domain in policy.TARGETS.items():
+    targets = policy.TARGETS if targets is None else targets
+    for tag, domain in targets.items():
+        if not domain:
+            continue
         target = "full:" + domain
         matches = [n for n, row in enumerate(p["rules"], 1) if target in row.get("domain", [])]
         number = matches[0] if matches else None
@@ -555,21 +558,21 @@ def probe_checks(p, positions):
             issues = _probe_issues(row, tag, target, p)
             # IP and process become separate branches. Never move those along with the domain.
             extra = [name for key, name in (("ip", "IP"), ("process", "进程")) if row.get(key)]
-            if not issues and (complete or (extra and positions.get(tag) == 1)):
-                # An existing first domain can stay in a mixed row when only one rule goes ahead of it.
+            if not issues and tag in positions:
+                # Keep already effective rules; no need to move other branches with them.
                 number, reason, action = n, "已就绪", "keep"
                 break
             if not issues and not extra:
-                number, reason, action = n, "已在前两项" if tag in positions else "优先级靠后", "reuse"
+                number, reason, action = n, "前面的条件可能先命中", "reuse"
                 break
             if n == number:
                 reason = "、".join(issues + ["同条含" + item for item in extra])
-        checks[tag] = dict(matches=matches, number=number, reason=reason, action=action)
+        checks[tag] = dict(domain=domain, matches=matches, number=number, reason=reason, action=action)
     # Moving the last dedicated rows can expose a direct fallback for unrelated DNS queries.
     moving = {c["number"]: c for c in checks.values() if c["action"] == "reuse"}
     last = len(p["rules"])
     if last in moving:
-        tail = next(n for n in range(last - 1, 0, -1) if n not in moving)
+        tail = next((n for n in range(last - 1, 0, -1) if n not in moving), last)
         if policy.direct_dns_fallback(p["rules"][tail - 1]):
             moving[last].update(action="add", reason="移走会改变默认 DNS，保留此条")
     return checks
@@ -586,7 +589,7 @@ def probe_draft(p, checks, inbounds):
                 ruleType=1,
                 remarks="出口检测 " + egress.labels(p)[tag],
                 outboundTag=tag,
-                domain=["full:" + policy.TARGETS[tag]],
+                domain=["full:" + check["domain"]],
             )
             rid = edit_rule(draft, row, kind="手动添加的出口检测", index=len(draft["rules"]))
         else:
@@ -597,8 +600,9 @@ def probe_draft(p, checks, inbounds):
     if move:
         batch(draft, move, draft["rule_ids"], "top")
     require(
-        policy.target_positions(draft, set(inbounds)).keys() == policy.TARGETS.keys(),
-        "修复预览未通过检测规则检查，未修改草稿。请手动核对两条检测规则",
+        policy.target_positions(draft, set(inbounds), {k: v["domain"] for k, v in checks.items()}).keys()
+        == checks.keys(),
+        "无法确认修复后的去向，未修改草稿。请手动核对检测规则",
     )
     return draft, selected
 
@@ -657,21 +661,16 @@ def _overlap(known, value, row):
     return min(matches, default=None, key=lambda pair: pair[0])
 
 
-def _probe_hint(row, probe, expected, position, first_probe, p):
+def _probe_hint(row, probe, expected, positions, p):
     issues = _probe_issues(row, expected, probe, p)
-    # IP/process compile after the domain. They cannot invalidate a ready pair.
-    if (row.get("ip") or row.get("process")) and not (
-        position == 2 and first_probe and expected != first_probe
-    ):
-        issues.append("另含 IP 或进程分支")
-    if position > 2:
-        issues.append("优先级靠后")
+    if expected not in positions:
+        issues.append("优先级或命中条件待核对")
     if not issues:
         return ""
     return (
-        f"内置对照要求 {probe} 在前两个路由分支中单独走{egress.labels(p, True)[expected]}。"
+        f"内置对照需要 {probe} 首先命中{egress.labels(p, True)[expected]}的精确规则。"
         + "、".join(issues)
-        + "。有意这样分流可保留。要使用对照，请打开「可选出口验证」核对。"
+        + "。有意这样分流可保留。可在「可选出口验证」核对。"
     )
 
 
@@ -681,14 +680,19 @@ def warnings(p):
     result = {}
     known = {}
     first_all = None
-    first_probe = None
-    probes = {"full:" + domain: tag for tag, domain in policy.TARGETS.items()}
+    assigned = {**policy.TARGETS, **probes.targets(p)}
+    stations = {"full:" + domain: tag for tag, domain in assigned.items() if domain}
+    positions = {}
+    if any(stations.keys() & set(row.get("domain", [])) for row in rows):
+        try:
+            inbounds = {tag for row in rows for tag in row.get("inboundTag", [])}
+            compiled = policy.indexed_rules(rows, {k: k for k in egress.labels(p, True)}, inbounds)
+            positions = probes.proof(compiled, assigned)[0]
+        except Refused:
+            pass
     active = [i for i, r in enumerate(rows, 1) if r["enabled"] and r.get("ruleType") != 2]
-    branches = 0
     for n in active:
         row = rows[n - 1]
-        first_position = branches + 1
-        branches += max(1, sum(bool(row.get(k)) for k in ("domain", "ip", "process")))
         tag = row["outboundTag"]
         messages = []
         if first_all:
@@ -726,12 +730,12 @@ def warnings(p):
                 messages.append(
                     f"与第 {other} 条{why}。前条走{egress.labels(p, True)[old]}，{effect}本条中的 {value}。请核对条件和顺序。"
                 )
-            if value in probes:
-                hint = _probe_hint(row, value, probes[value], first_position, first_probe, p)
+            if value in stations:
+                hint = _probe_hint(row, value, stations[value], positions, p)
+                if not hint and (row.get("ip") or row.get("process")) and set(assigned) - positions.keys():
+                    hint = "本条另含 IP 或进程分支，请核对其余检测规则。"
                 if hint:
                     messages.append(hint)
-                elif first_position == 1:
-                    first_probe = probes[value]
         for value in set(domains):
             known.setdefault(value.lower(), []).append((n, row))
         if messages:

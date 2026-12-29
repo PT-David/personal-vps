@@ -51,13 +51,18 @@ def protocols(p, mode):
 def line_details(project, mode):
     view = books.view(project, mode["rule_set"])
     labels = egress.labels(project)
-    result = [(labels[tag], editor.label(view, mode, tag)) for tag in routes(project, mode)]
+    result = []
+    for tag in routes(project, mode):
+        entry = project["nodes"].get(mode["selected"].get(tag))
+        hop = "开启" if entry and entry["kind"] == "HY2-hop" else "关闭" if entry else "未定"
+        result.append((labels[tag], editor.label(view, mode, tag) + "　·　跳跃" + hop))
+        result.append(("", egress.impact(view, tag)))
     if not result:
         result.append(("", "仅使用本机直连或阻断。"))
     elif issue := egress.problem(view, mode):
         result.append(("", issue))
-    elif not egress.legacy_pair(view, mode):
-        result.append(("联网验证", "此组合暂未核验。"))
+    else:
+        result.append(("", "列出明确引用。实际生效取决于先命中的规则，请用试匹配核对具体目标。"))
     return result
 
 

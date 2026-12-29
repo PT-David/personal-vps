@@ -6,11 +6,12 @@ from collections import Counter
 from copy import deepcopy
 
 import egress
+import probes
 from common import Refused, require, unique
 
 EXITS = ("LC", "HOME")
 KINDS = {"HY2": "固定 HY2", "HY2-hop": "跳跃 HY2", "VLESS": "VLESS"}
-TARGETS = {"LC": "ipv4.icanhazip.com", "HOME": "api.ipify.org"}
+TARGETS = probes.LEGACY
 STRATEGIES = ("AsIs", "IPIfNonMatch", "IPOnDemand")
 ARRAYS = ("domain", "ip", "process", "inboundTag", "protocol")
 KEYS = (*ARRAYS, "id", "type", "enabled", "remarks", "ruleType", "outboundTag", "port", "network")
@@ -191,7 +192,7 @@ def validate(p, inbounds):
         any(
             not r.get("domain")
             or any(
-                v not in {"full:" + s for s in TARGETS.values()}
+                v not in {"full:" + s for s in probes.HOSTS}
                 and not re.fullmatch(r"full:p3-[a-z-]+\.invalid", v)
                 for v in r["domain"]
             )
@@ -226,15 +227,11 @@ def direct_dns_fallback(last):
     )
 
 
-def target_positions(p, inbounds):
-    """One-based positions in the first two compiled branches, never raw row numbers."""
-    first = validate(p, inbounds)[:2]
-    positions = {}
-    for tag, domain in TARGETS.items():
-        exact = dict(type="field", domain=["full:" + domain], outboundTag=tag)
-        if exact in first:
-            positions[tag] = first.index(exact) + 1
-    return positions
+def target_positions(p, inbounds, targets=None):
+    """Return a position only when every preceding branch provably misses that station."""
+    validate(p, inbounds)
+    indexed = indexed_rules(p["rules"], {k: k for k in egress.labels(p, True)}, inbounds)
+    return probes.proof(indexed, TARGETS if targets is None else targets)[0]
 
 
 def _proposal(entries, base, limit):

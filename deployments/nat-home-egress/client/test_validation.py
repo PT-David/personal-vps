@@ -121,7 +121,15 @@ class Validation(unittest.TestCase):
         self.assertFalse(self.calls)
 
     def test_rule_priority_and_post_request_recheck(self):
-        self.p["rules"].insert(0, self.p["rules"].pop())
+        # An unrelated exact rule now passes. Test actual precedence against both stations.
+        self.p["rules"].insert(
+            0,
+            dict(
+                self.p["rules"].pop(),
+                outboundTag="direct",
+                domain=["domain:icanhazip.com", "domain:ipify.org"],
+            ),
+        )
         self.update()
         self.activate(self.vl)
         blocked = verify.inspect_mode(self.folder, self.vl)
@@ -218,7 +226,10 @@ class Validation(unittest.TestCase):
         idle()
         self.assertEqual(app.tabs.index("current"), 2)
         self.assertEqual(app.book.query.get(), "")
-        self.assertEqual(set(app.book.tree.selection()), set(ids))
+        # Locating the conflict must include the earlier blocking row, too.
+        conflicts = {previous["rule_ids"][n - 1] for n, _ in win.state_info["conflicts"].values()}
+        self.assertTrue(conflicts)
+        self.assertEqual(set(app.book.tree.selection()), set(ids) | conflicts)
         self.assertFalse(app.draft.dirty)
         self.assertIs(app.reference, ref)
         for undo in (True, False):
@@ -522,12 +533,20 @@ class Validation(unittest.TestCase):
 
     def test_failed_second_sample_and_comparison_show_separate_steps(self):
         root, app, idle, win = self.open_gui()
-        with patch.object(verify, "reference", side_effect=["a", PermissionError("private failure")]):
+        with patch.object(
+            verify, "reference", side_effect=[self.addresses["LC"], PermissionError("private failure")]
+        ):
             win.actions.children["baseline"].invoke()
             idle()
-        self.assertIsNone(app.reference)
+        self.assertEqual(app.reference.values, {"LC": self.addresses["LC"]})
         self.assertEqual(app.validation["sample"], {"LC": "独立取样成功", "HOME": "独立取样失败"})
-        self.assertTrue(win.accept.instate(["disabled"]))
+        self.assertFalse(win.accept.instate(["disabled"]))
+        win.accept.invoke()
+        idle()
+        self.assertEqual(self.calls, [policy.TARGETS["LC"]])
+        self.assertEqual(app.validation["comparison"], {"LC": verify.MATCH, "HOME": verify.NO_SAMPLE})
+        self.assertEqual(app.validation["outcome"], "部分完成")
+        self.assertNotIn("符合预期", win.summary.get())
         win.actions.children["baseline"].invoke()
         idle()
         win.accept.invoke()

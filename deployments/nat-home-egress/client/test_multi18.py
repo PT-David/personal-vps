@@ -238,10 +238,11 @@ class Multi(unittest.TestCase):
         self.activate(self.ah)
         with (
             patch("verify_windows.query", side_effect=AssertionError),
+            patch("verify_windows.reference", side_effect=AssertionError),
             patch("verify_windows.listener", return_value=self.listener()),
         ):
             for mid in (self.av, self.ah):
-                self.assertRaises(Refused, verify_windows.establish, self.folder, mid)
+                self.assertTrue(verification_ui.supported(d.saved, mid))
                 self.assertRaises(Refused, verify_windows.compare, self.folder, mid, None)
             self.assertTrue(verification_ui.supported(d.saved, self.bv))
             root, app, idle = self.open_gui()
@@ -253,8 +254,11 @@ class Multi(unittest.TestCase):
             idle()
             self.assertEqual(app.codes[self.ah], "ready")
             self.assertEqual(app.modes.item(self.ah, "values")[7], "未核验")
-            self.assertTrue(app.advanced_test.instate(["disabled"]))
-            self.assertRaises(Refused, app.network)
+            self.assertFalse(app.advanced_test.instate(["disabled"]))
+            app.network()
+            idle()
+            self.assertFalse(app.reference)
+            self.assertTrue(root.grab_current().accept.instate(["disabled"]))
             self.assertNotIn("符合预期", packed(verification_ui.redacted(app)))
 
     def test_missing_dialog_repair_and_preview_cancellation(self):

@@ -157,3 +157,28 @@ def dns_path(view, mode):
 
 def legacy_pair(view, mode):
     return set(mode["selected"]) == BUILTIN.keys() and set(required(view)) <= BUILTIN.keys()
+
+
+def impact(view, tag):
+    """Only describe actual references. A catch-all does not enumerate sites."""
+    parts = []
+    if view["default"] == tag:
+        parts.append("默认出口（未命中时，网站范围不固定）")
+    uncertain = False
+    for i, rule in enumerate(view["rules"], 1):
+        if not rule["enabled"] or rule.get("ruleType") == 2 or rule["outboundTag"] != tag:
+            continue
+        hosts = [s[5:] for s in rule.get("domain", []) if s.startswith("full:")]
+        exact = len(hosts) == len(rule.get("domain", [])) and hosts
+        limited = any(rule.get(f) for f in ("ip", "process", "protocol", "network", "port", "inboundTag"))
+        if not exact or limited:
+            uncertain = True
+        label = "第 " + str(i) + " 条"
+        if hosts:
+            label += " " + "、".join(hosts)
+        if limited or not exact:
+            label += "（按条件）"
+        parts.append(label)
+    if not parts:
+        return "已保留映射，无启用的业务引用"
+    return "　".join(parts) + ("　部分目标需结合运行条件判断" if uncertain else "")
