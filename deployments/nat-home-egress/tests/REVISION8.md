@@ -2,14 +2,14 @@
 
 [任务 #19](https://github.com/PT-David/personal-vps/issues/19) · [实机反馈](https://github.com/PT-David/personal-vps/issues/19#issuecomment-8190579006) · [带宽和传输兼容用例](https://github.com/PT-David/personal-vps/issues/19#issuecomment-8191525374) · [修订 7 复审](https://github.com/PT-David/personal-vps/pull/20#issuecomment-8189298632)
 
-**交给 Work 独立复审。** [下载 Windows 试用 ZIP](https://raw.githubusercontent.com/PT-David/personal-vps/cfac834a73a6943a00afe7f15c0b0bfb879c25ef/deployments/nat-home-egress/client/trials/Workbench-r8.zip)　868411 字节，87 个文件。已从这个固定链接下载，与提交文件逐字节核对并检查 ZIP 完整性。
+**交给 Work 独立复审。** [下载 Windows 试用 ZIP](https://raw.githubusercontent.com/PT-David/personal-vps/49b1f7c928d0fd5b78ee75dad73c474e36f05ef7/deployments/nat-home-egress/client/trials/Workbench-r8.zip)　869426 字节，87 个文件。已从这个固定链接下载，与提交文件逐字节核对并检查 ZIP 完整性。
 
 | 项目 | 记录 |
 |---|---|
 | 修订 7 基线 | [e4167fe447f9a4e64dd2b4f440f3014d5155e965](https://github.com/PT-David/personal-vps/commit/e4167fe447f9a4e64dd2b4f440f3014d5155e965) |
-| 修订 8 程序和试用包 | [cfac834a73a6943a00afe7f15c0b0bfb879c25ef](https://github.com/PT-David/personal-vps/commit/cfac834a73a6943a00afe7f15c0b0bfb879c25ef) |
-| SHA-256 | `88b2eab80bac7fc20d20f07af450cc96219dc418934f77d2fea9b2e93050d1f0` |
-| Windows 实跑 | [试用包作业](https://github.com/PT-David/personal-vps/actions/runs/52570772410/job/162661962783) · [测试定义](../../../.github/workflows/p3d-windows.yml) · 增量 PR 列出最后一次完整作业及结论 |
+| 修订 8 程序和试用包 | [49b1f7c928d0fd5b78ee75dad73c474e36f05ef7](https://github.com/PT-David/personal-vps/commit/49b1f7c928d0fd5b78ee75dad73c474e36f05ef7) |
+| SHA-256 | `7ec612594a4b4cbdfc23c8d175b50c5ad54bd2c4e9a0cac8694d81999ae45271` |
+| Windows 实跑 | [试用包作业](https://github.com/PT-David/personal-vps/actions/runs/52573729205/job/162672261107) · [测试定义](../../../.github/workflows/p3d-windows.yml) · 增量 PR 列出最后一次完整作业及结论 |
 
 ## 先看最常用的三件事
 
@@ -17,11 +17,15 @@
 - **查正在用哪份配置。** 首页点「检查 v2rayN 当前节点」。活动项、绑定副本、运行文件和监听进程分别核对。只读检查不会切换节点或发起公网请求。若显示「已加载，来源有变」，点「查看哪些节点变了」。
 - **查每个出口的观测结果。** 设置与诊断 → 可选出口验证。主动建立对照，再比较当前组合。无需 TUN。点出口名查看可能受影响的规则。这里只显示已生成组合实际引用的代理出口。两条代理加第三个网站「本机直连」时，仍只对两条代理取样。真实直连会向目标暴露本机公网地址。
 
+**只有两个代理时的试法。** 给第三个网站添加精确规则，将去向设为「本机直连」。在「分流规则 → 试匹配」输入同一个域名，核对规则序号和去向。[打开离线试匹配原图](examples/r8/explicit-direct.png)。这次样例用 `third.example.org`，另核对了莱卡云和默认家宽。离线界面没有请求检测站，单独的回环测试只为两个代理各取一次样、比较一次。
+
 首页「复制」沿用同一套规则。要单独试改，先在「分流规则」选择「独立复制」，再把新组合的「引用规则集」切到副本。见[操作指南](../client/guide.html)、[内置 FAQ](../client/faq.html)和[升级说明](#升级与回退)。
 
 ## Windows 实跑截图
 
-Windows Server 2022 隔离作业，从校验过的官方 v2rayN 7.25.6 包启动 WPF 和 Xray 26.10.10。下图是该作业实际打开的工作台窗口。节点、名称和地址均为合成数据。站名用于分流判断，四出口回显来自本机接收端，双出口回显由测试脚本提供。Windows 图片来自[作业归档](https://github.com/PT-David/personal-vps/actions/runs/52570772410/artifacts/18163944841)，下表保留原图，归档过期后仍可查看。
+Windows Server 2022 隔离作业，从校验过的官方 v2rayN 7.25.6 包启动 WPF 和 Xray 26.10.10（701af60）。下图是该作业实际打开的工作台窗口。节点、名称和地址均为合成数据。站名用于分流判断，四出口回显来自本机接收端，双出口回显由测试脚本提供。Windows 图片来自[作业归档](https://github.com/PT-David/personal-vps/actions/runs/52573729205/artifacts/18165774219)，下表保留原图，归档过期后仍可查看。
+
+归档 SHA-256 `9c3de4f8a458431aac52233eb81121bce4b864dea66fba91cb6801d30d149513`。
 
 | 日本拒绝连接，其他三行保留结果 | 点击日本查看线路和受影响规则 |
 |---|---|
@@ -46,6 +50,16 @@ Windows Server 2022 隔离作业，从校验过的官方 v2rayN 7.25.6 包启动
 [原生核对脚本](native19.py) 用六个合成节点和三份绑定，对照 WPF 生成的固定 HY2 配置。全局上下行从 100/100 调整到 0/0，双向继承的一条从 Brutal 变为 BBR，另五条保持原样。核对类别为继承带宽、拥塞控制。取消刷新后检查原件，再确认更新一份，重载后重新核对。核验窗口的双出口回显使用隔离样本。
 
 兼容范围见 v2rayN 7.25.6 的 [HY2 分支](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs#L261-L315)、[带宽继承](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs#L515-L550)及 [Finalmask 覆盖](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs#L647-L650)。仅在适配的 Xray HY2 分支接受已证实无效的 `GrpcMode`、`XhttpMode` 残留。分别测单字段、两者共存、节点显式 0、正值、单向继承、Finalmask 和非活动组合。未知附加字段即使值为 0 或 false 仍拦截，未知 Network 单列。保留证书固定、身份和实际传输检查。不改源数据库。
+### 固定 HY2 活动期间，只改一条备用线路
+
+[测试脚本](native19.py)每次复制一套独立的合成客户端，启动前只改指定字段。两次分别核对实际活动的固定 HY2、三份副本的内容及修改时间、绑定表、源节点、运行文件和客户端设置。两次均禁止发起出口检测。第二次还在存在其他草稿时完成纯本地删除。
+
+| 只改备用 VLESS 的端口 | 只改跳跃 HY2 的间隔 |
+|---|---|
+| [首页仍匹配](examples/r8/win-inactive-port.png) · [仅备用 VLESS 受影响](examples/r8/win-category-port.png) | [首页仍匹配](examples/r8/win-inactive-interval.png) · [仅跳跃 HY2 受影响](examples/r8/win-category-interval.png) |
+
+**只删除未引用的测试集。** [确认只写本地](examples/r8/win-delete-only.png) → [自动核对后保留删除回执](examples/r8/win-delete-receipt.png) → [重开后只剩原规则集](examples/r8/win-delete-done.png)。空出口仍为未发布草稿。已检查过活动节点时，先前的自动复核会盖掉回执。新增回归覆盖自动复核成功和当前来源有变化两种结果，后者同时显示变化警告。
+
 ## 核验与故障定位
 
 | 合成操作 | 已核对的结果 | 复跑入口 |
@@ -74,6 +88,7 @@ Windows Server 2022 隔离作业，从校验过的官方 v2rayN 7.25.6 包启动
 | 各出口明细，单改日本线路 | [线路和规则](examples/r8/routes.png) · [两份受影响组合](examples/r8/japan-preview.png) |
 | 检测条件不明 | [跳过受阻出口](examples/r8/blocked.png) · [优先级预览](examples/r8/priority.png) |
 | 只完成未引用规则集删除 | [选择待完成删除](examples/r8/remove.png) → [确认本地范围](examples/r8/local.png) → [重开后的其余草稿](examples/r8/removed.png) |
+| 23 个组合共用一个节点 | [核对变化和列表首行](examples/r8/many-sources.png) · [滚至末行，提醒和确认键保持可见](examples/r8/many-end.png) |
 | 刷新与导入 | [确认刷新草稿](examples/r8/refresh.png) · [原出站分组](examples/r8/mapping.png) · [整套替换前](examples/r8/replace.png) |
 
 从 `deployments/nat-home-egress/client` 执行。使用带 Tk 的 Python 3.10+、Xvfb、xauth、中文字体、ImageMagick 和已核实的 Xray 26.10.10。环境变量 `P3_CORE` 指向核心绝对路径。浏览器检查另需 Playwright 和 Chromium。先手工核对 ZIP 摘要。Windows 原生项目仅在一次性隔离环境按上述工作流执行。
@@ -83,7 +98,7 @@ scratch=$(mktemp -d)
 python3 -I -B -X utf8 ../tests/matrix19.py trials/Workbench-r8.zip
 python3 -B ../tests/bundle.py --extract-test "$scratch/trial"
 (cd "$scratch/trial" && xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' python3 -B -X utf8 -m unittest -v)
-xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' python3 -I -B -X utf8 ../tests/screens19.py trials/Workbench-r8.zip "$scratch/shots" --sha256 88b2eab80bac7fc20d20f07af450cc96219dc418934f77d2fea9b2e93050d1f0
+xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' python3 -I -B -X utf8 ../tests/screens19.py trials/Workbench-r8.zip "$scratch/shots" --sha256 7ec612594a4b4cbdfc23c8d175b50c5ad54bd2c4e9a0cac8694d81999ae45271
 for task in stage2 multi18 verify19 upgrade18 upgrade19
 do
   xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' python3 -B -X utf8 "../tests/$task.py" || exit 1
@@ -91,8 +106,8 @@ done
 python3 -B -X utf8 ../tests/faq_check.py --browser
 ```
 
-- Linux 从与下载件一致的 ZIP 运行 255 项，253 项通过，跳过 Windows 目录联接与 Win32 权限两项。另跑焦点与窗口 12 次。FAQ 核对 35 个问题、135 个搜索词和 21 张插图，浏览器检查无联网请求。
-- [离线排列测试](matrix19.py) 禁止进程、解析及连接。24 种检测行排列 × 6 种默认出口，共 144 组。逐个遮挡并在副本上修复 576 次，另查 240 组前置条件。原业务行、规则 ID、来源和默认去向保持。
+- Linux 从与下载件一致的 ZIP 运行 257 项，255 项通过，跳过 Windows 目录联接与 Win32 权限两项。另跑焦点与窗口 12 次。长列表回归实际滚到末尾再返回，核对首尾可见内容，避免 Tk 折行尚未计算完时读到临时滚动比例。FAQ 核对 35 个问题、135 个搜索词和 21 张插图，浏览器检查无联网请求。
+- [离线排列测试](matrix19.py) 禁止进程、解析及连接。24 种检测行排列 × 6 种默认出口，共 144 组。逐个遮挡并在副本上修复 576 次，另查 240 组前置条件。原业务行、规则 ID、来源和默认去向保持。另验 9 个候选出口的 512 种启用子集 × 11 个默认去向，共 5632 组。包括零代理、单代理、旧双出口、超出可用站数、禁用与 DNS 专用规则。
 - [旧规则试匹配](stage2.py) 36 次请求，[多出口回归](multi18.py) 50 次请求及 4 次本地建连首包。专项测试和单元回归存在重叠，不能累加。
 - [升级与恢复](upgrade19.py) 使用实际修订 7 ZIP 建立三个绑定、两份草稿。首次打开不改原件。A 分两次只更新日常、再补写备用。B 的活动项、副本、绑定、草稿与撤销均保留。回退本地版本不改外部副本。完整恢复后用旧 ZIP 打开，逐字节一致。[修订 6.1 升级路径](upgrade18.py)也已复跑。
 

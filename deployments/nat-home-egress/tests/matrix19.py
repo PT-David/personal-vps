@@ -21,6 +21,36 @@ def exact(domain, tag):
     return dict(enabled=True, ruleType=1, outboundTag=tag, domain=["full:" + domain])
 
 
+def station_coverage(policy, probes):
+    """Include zero, one, legacy-only and more custom exits than available stations."""
+    extra = {"x_" + str(i) * 32: f"测试出口 {i}" for i in range(1, 8)}
+    tags = ("LC", "HOME", *extra)
+    checks = 0
+    for mask in range(1 << len(tags)):
+        explicit = {k for i, k in enumerate(tags) if mask & (1 << i)}
+        rules = [
+            dict(exact(f"site{i}.example.org", tag), enabled=tag in explicit)
+            for i, tag in enumerate(tags)
+        ]
+        # DNS-only rows must not create extra station requests.
+        rules.extend(dict(exact(f"dns{i}.example.org", k), ruleType=2) for i, k in enumerate(tags))
+        rules.extend([exact("direct.example.org", "direct"), exact("deny.example.org", "block")])
+        for default in ("direct", "block", *tags):
+            view = dict(policy.project(), rules=rules, default=default, exits=extra)
+            expected = explicit | ({default} if default in tags else set())
+            assigned = probes.targets(view)
+            assert assigned.keys() == expected
+            assert probes.targets(dict(view, rules=rules[::-1])) == assigned
+            for k in {"LC", "HOME"} & expected:
+                assert assigned[k] == probes.LEGACY[k]
+            custom = [assigned[k] for k in extra.keys() & expected if assigned[k]]
+            assert len(custom) == len(set(custom)) == min(len(extra.keys() & expected), 5)
+            assert set(custom) <= set(probes.EXTRA)
+            checks += 1
+    assert checks == 5632
+    print("matrix19", checks, "exit subsets and defaults, no extra, disabled or DNS-only destinations")
+
+
 def exercise(path):
     import editor
     import egress
@@ -30,6 +60,8 @@ def exercise(path):
 
     for module in (editor, egress, matcher, policy, probes):
         assert Path(module.__file__).parent == path
+
+    station_coverage(policy, probes)
 
     def positions(view, assignment):
         branches = policy.indexed_rules(view["rules"], {k: k for k in egress.labels(view, True)}, INBOUNDS)
