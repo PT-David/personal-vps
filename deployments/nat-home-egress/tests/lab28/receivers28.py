@@ -140,6 +140,8 @@ class Lab:
         self.failures = []
         self.udp = {}
         self.starts = []
+        self.probes = {}
+        self.probe_events = []
         self.receivers = {
             k: self.add_receiver(stack, k) for k in ("A", "B", "C", "D", "direct", "bypass", "cover")
         }
@@ -233,6 +235,32 @@ class Lab:
         except Exception as exc:
             self.failures.append(type(exc).__name__)
 
+    def reserve_probe(self, stack):
+        # 7.25.6 calls TestServerAvailability shortly after an ordinary profile loads.
+        # Isolate precisely that numeric loopback IP:port from the receipt monitors.
+        for name in ("local", "proxied"):
+            sock = listener(stack)
+            self.probes[name] = sock.getsockname()[1]
+            thread(stack, self.unavailable, sock, name)
+        return self.probes["local"]
+
+    def unavailable(self, stop, sock, name):
+        while not stop.is_set():
+            try:
+                conn, addr = sock.accept()
+            except socket.timeout:
+                continue
+            with conn:
+                conn.settimeout(1)
+                try:
+                    first = conn.recv(1)
+                except OSError:
+                    first = b""
+                if addr[0] != LOCAL or first not in (b"", b"\x16"):
+                    self.failures.append("unexpected status probe")
+                self.probe_events.append((name, bool(first)))
+                # Deliberately provide no HTTP success, so WPF cannot schedule a public IP lookup.
+
     def endpoints(self, stack, tags, kind):
         """Run one Xray server with separate sockets, auth, inbound tags and receiver per exit."""
         inbounds = []
@@ -303,6 +331,18 @@ class Lab:
                 self.profiles[kind, label] = user
         routes = [dict(type="field", inboundTag=[k], outboundTag="sink-" + k) for k in tags]
         observed = [redirect("sink-" + k, self.receivers[k]) for k in tags]
+        if self.probes:
+            routes.insert(
+                0,
+                dict(
+                    type="field",
+                    ip=[LOCAL],
+                    port=str(self.probes["local"]),
+                    network="tcp",
+                    outboundTag="availability",
+                ),
+            )
+            observed.append(redirect("availability", self.probes["proxied"]))
         server = dict(
             log=dict(loglevel="none"),
             inbounds=inbounds,

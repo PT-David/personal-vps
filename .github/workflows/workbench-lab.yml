@@ -54,7 +54,7 @@ jobs:
           $lab = Join-Path $env:RUNNER_TEMP '验证 28/tests/lab28'
           $out = Join-Path $env:RUNNER_TEMP 'evidence28'
           $env:LAB28_WHEELS = Join-Path $env:RUNNER_TEMP 'http3-wheel'
-          python -I -B -m pip --disable-pip-version-check download --no-cache-dir --no-deps --only-binary :all: --require-hashes -r "$lab/qh3-pins.txt" -d $env:LAB28_WHEELS
+          python -I -B -m pip --disable-pip-version-check download -q --progress-bar off --no-cache-dir --no-deps --only-binary :all: --require-hashes -r "$lab/qh3-pins.txt" -d $env:LAB28_WHEELS
           if ($LASTEXITCODE -ne 0) { throw 'Missing pinned test-only HTTP/3 dependency' }
           python -I -B -X utf8 "$lab/run28.py" $out
           if ($LASTEXITCODE -ne 0) { throw 'The isolated lab stopped. Do not claim acceptance.' }

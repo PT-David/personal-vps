@@ -14,6 +14,43 @@ from sniff23 import port_pair
 from test_modes import CORE, process
 
 
+def prefix_checks():
+    """Pure projection of synthetic routes. Never read or change a real routing table here."""
+    from native_tun import Families, check_routes, coverage, FULL, PARTIAL, NONE, UNKNOWN
+    from common import Refused
+
+    cases = [
+        ("both-default", ["0.0.0.0/0", "::/0"], True, True, (FULL, FULL), True),
+        ("split-both", ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"], True, True, (FULL, FULL), True),
+        ("ipv4-only-unrequested", ["0.0.0.0/0"], False, False, (FULL, NONE), True),
+        ("ipv4-partial", ["0.0.0.0/1", "::/0"], True, True, (PARTIAL, FULL), False),
+        ("ipv6-partial", ["0.0.0.0/0", "2001:db8::/64"], True, True, (FULL, PARTIAL), False),
+        ("ipv6-partial-unrequested", ["0.0.0.0/0", "2001:db8::/64"], False, False, (FULL, PARTIAL), False),
+        ("ipv6-missing-with-address", ["0.0.0.0/0"], False, True, (FULL, NONE), False),
+        ("ipv6-missing-requested", ["0.0.0.0/0"], True, False, (FULL, NONE), False),
+        ("unrecognized", ["0.0.0.0/0", "incomplete"], False, False, (UNKNOWN, UNKNOWN), False),
+    ]
+    rows = []
+    for name, routes, flag, global6, kind, ok in cases:
+        actual = coverage(routes)
+        assert actual == kind
+        try:
+            check_routes(
+                dict(EnableIPv6Address=flag),
+                dict(autoSystemRoutingTable=routes),
+                Families(True, True, global6, False),
+            )
+        except Refused:
+            accepted = False
+        else:
+            accepted = True
+        assert accepted is ok
+        rows.append(
+            dict(case=name, explicit6=flag, global6=global6, ipv4=actual[0], ipv6=actual[1], accepted=accepted)
+        )
+    return rows
+
+
 def startup_checks(observer, inventory):
     def rejected(payload, *, conflict=False):
         result = subprocess.run(
@@ -99,6 +136,8 @@ def exercise(dest):
     return dict(
         views=observer.rows,
         core=controls,
+        simulated_prefixes=prefix_checks(),
+        availability=fixture.health_views if WINDOWS else [],
         device="none",
         wpf_tun_selected=False,
         ipv6="direct-loopback-plus-SOCKS-metadata"

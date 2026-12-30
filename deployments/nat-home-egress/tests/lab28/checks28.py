@@ -60,6 +60,7 @@ def checks(source):
         reject("controls.json", lambda doc: doc.update(adapter_test="passed"))
         reject("controls.json", lambda doc: doc.update(ppm="tested"))
         reject("controls.json", lambda doc: doc.update(core_sha256="invalid"))
+        reject("controls.json", lambda doc: doc["simulated_prefixes"][4].update(accepted=True))
         if len(names) > 2:
             reject("ordinary.json", lambda rows: rows.pop())
             reject("controls.json", lambda doc: doc["views"].pop())

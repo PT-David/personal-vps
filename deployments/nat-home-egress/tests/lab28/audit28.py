@@ -221,6 +221,20 @@ def audit(folder):
     )
     assert controls["timeout_probe"] == "own-child-listener-released" and controls["ppm"] == "deferred"
     assert controls["protocol"] == "26.10.10" and controls["quic"] == "Initial + H3 GET with qh3 2.1.2"
+    prefixes = controls["simulated_prefixes"]
+    assert len(prefixes) == 9 and {p["case"] for p in prefixes if p["accepted"]} == {
+        "both-default",
+        "split-both",
+        "ipv4-only-unrequested",
+    }
+    assert {p["case"] for p in prefixes if not p["accepted"]} == {
+        "ipv4-partial",
+        "ipv6-partial",
+        "ipv6-partial-unrequested",
+        "ipv6-missing-with-address",
+        "ipv6-missing-requested",
+        "unrecognized",
+    }
     core = controls["core"]
     assert core["invalid_start_exit"] and core["conflicting_start_exit"] and core["prior_socks_replied"]
     assert core["isolated_process_stop"] == "listener-closed"
@@ -238,6 +252,9 @@ def audit(folder):
     ordinary = []
     if windows:
         assert controls["wpf"] == "7.25.6"
+        assert [v["stage"] for v in controls["availability"]] == ["seed", "VLESS", "HY2"]
+        for v in controls["availability"]:
+            assert v["local"] >= 0 and v["proxied"] >= 0 and 0 <= v["client_hellos"] <= v["local"] + v["proxied"]
         ordinary = read("ordinary.json")
         audit_rows(ordinary, True, ipv6)
         assert [v["case"] for v in views] == VIEWS and [v["case"] for v in outer] == SCOPE

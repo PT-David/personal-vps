@@ -54,6 +54,8 @@ class Fixture:
 
     @staticmethod
     def free_group(port):
+        if port > 65528:
+            return False
         with ExitStack() as hold:
             try:
                 for offset in (0, 1, 2, 3, 4, 5, 6, 7):
@@ -96,6 +98,7 @@ class Fixture:
             RouteOnly=False,
             DestOverride=["http", "tls"],
         )
+        config["SpeedTestItem"]["SpeedPingTestUrl"] = f"https://{LOCAL}:{self.health}/"
         # Keep the ordinary release fixture's native resolver settings.
         if kind is None:
             assert config["SimpleDNSItem"]["DirectDNS"] == "localhost"
@@ -198,6 +201,24 @@ class Fixture:
 
     def baseline(self, servers):
         lab = Lab(servers)
+        self.health = lab.reserve_probe(servers)
+        self.health_views = []
+
+        def record_probes(label):
+            grouped = {k: sum(e[0] == k for e in lab.probe_events) for k in ("local", "proxied")}
+            grouped["client_hellos"] = sum(e[1] for e in lab.probe_events)
+            self.health_views.append(dict(stage=label, **grouped))
+            print(
+                "stock28",
+                label,
+                "WPF availability",
+                grouped,
+                "application connections and receipts",
+                len(lab.starts),
+                len(lab.records),
+                flush=True,
+            )
+
         for protocol in ("VLESS", "HY2"):
             lab.endpoints(servers, ("A", "B"), protocol)
         log = Ledger(lab, self.dest / "ordinary.json")
@@ -213,6 +234,7 @@ class Fixture:
         except AssertionError:
             self.diagnose_start()
             raise
+        record_probes("seed")
         self.observer.check("three-imported", xray=2, inventory=self.inventory)
         for kind in ("VLESS", "HY2"):
             self.select(kind)
@@ -246,6 +268,7 @@ class Fixture:
                     log.tcp("ordinary-still-active", "b", "B", "receiver-only")
 
             official.run(self.root, self.port, ready)
+            record_probes(kind)
             self.observer.check("stock-forced-exit-" + kind, xray=2, inventory=self.inventory)
         log.finish()
 

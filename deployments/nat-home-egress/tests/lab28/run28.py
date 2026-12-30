@@ -149,11 +149,16 @@ def launch_worker(mode, dest):
                 else "0ff5c5185e9ac871e84251afea3bd8e5474929286348d0ae5ecfc155443e31b2"
             )
             assert hashlib.sha256(wheel.read_bytes()).hexdigest() == expected
+            # Windows holds the native extension open until process exit. The supervisor
+            # owns this temporary directory and only removes it after the worker exits.
+            library = dest.parent / "http3"
+            library.mkdir(exist_ok=False)
             with zipfile.ZipFile(wheel) as z:
-                z.extractall(root, [n for n in z.namelist() if n.startswith("qh3/")])
+                z.extractall(library, [n for n in z.namelist() if n.startswith("qh3/")])
+            sys.path.insert(1, str(library))
             import qh3
 
-            assert Path(qh3.__file__).resolve().is_relative_to(Path(root).resolve())
+            assert Path(qh3.__file__).resolve().is_relative_to(library.resolve())
             from events28 import exercise
 
             results = exercise(dest)
