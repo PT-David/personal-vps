@@ -1,0 +1,92 @@
+{
+  "100-home": {
+    "controls": 51,
+    "same": true,
+    "pixels": 0
+  },
+  "100-focus": {
+    "controls": 51,
+    "same": true,
+    "pixels": 0
+  },
+  "100-hover": {
+    "controls": 52,
+    "same": true,
+    "pixels": 0
+  },
+  "100-pressed": {
+    "controls": 51,
+    "same": true,
+    "pixels": 0
+  },
+  "100-nodes": {
+    "controls": 34,
+    "same": true,
+    "pixels": 0
+  },
+  "100-rules": {
+    "controls": 69,
+    "same": true,
+    "pixels": 0
+  },
+  "100-settings": {
+    "controls": 52,
+    "same": true,
+    "pixels": 0
+  },
+  "100-add": {
+    "controls": 25,
+    "same": true,
+    "pixels": 0
+  },
+  "100-long": {
+    "controls": 51,
+    "same": true,
+    "pixels": 0
+  },
+  "150-home": {
+    "controls": 51,
+    "same": true,
+    "pixels": 0
+  },
+  "150-focus": {
+    "controls": 51,
+    "same": true,
+    "pixels": 0
+  },
+  "150-hover": {
+    "controls": 52,
+    "same": true,
+    "pixels": 0
+  },
+  "150-pressed": {
+    "controls": 51,
+    "same": true,
+    "pixels": 0
+  },
+  "150-nodes": {
+    "controls": 34,
+    "same": true,
+    "pixels": 0
+  },
+  "150-rules": {
+    "controls": 69,
+    "same": true,
+    "pixels": 0
+  },
+  "150-settings": {
+    "controls": 52,
+    "same": true,
+    "pixels": 0
+  },
+  "150-add": {
+    "controls": 25,
+    "same": true,
+    "pixels": 0
+  },
+  "150-long": {
+    "controls": 51,
+    "same": true,
+    "pixels": 0
+  }
+}

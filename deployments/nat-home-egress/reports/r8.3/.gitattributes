@@ -1,0 +1,2 @@
+# Preserve the original Windows runner line endings in timing evidence.
+windows/*.json -text whitespace=cr-at-eol
