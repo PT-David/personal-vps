@@ -82,7 +82,9 @@ class Fixture:
             RouteOnly=False,
             DestOverride=["http", "tls"],
         )
-        config["SimpleDNSItem"].update(DirectDNS=LOCAL, RemoteDNS=LOCAL, BootstrapDNS=LOCAL)
+        # Keep the ordinary release fixture's native resolver settings.
+        if kind is None:
+            assert config["SimpleDNSItem"]["DirectDNS"] == "localhost"
         if kind is not None:
             assert kind in ("HY2", "VLESS")
             mid = self.modes[kind]
@@ -187,7 +189,11 @@ class Fixture:
         log = Ledger(lab, self.dest / "ordinary.json")
         self.populate(lab)
         self.select(None)
-        official.run(self.root, self.port, self.seed)
+        try:
+            official.run(self.root, self.port, self.seed)
+        except AssertionError:
+            self.diagnose_start()
+            raise
         self.observer.check("three-imported", xray=2, inventory=self.inventory)
         for kind in ("VLESS", "HY2"):
             self.select(kind)
@@ -223,6 +229,42 @@ class Fixture:
             official.run(self.root, self.port, ready)
             self.observer.check("stock-forced-exit-" + kind, xray=2, inventory=self.inventory)
         log.finish()
+
+    def diagnose_start(self):
+        # Classify only. Do not print configurations, paths, key material or raw errors.
+        file = sources.live_path(self.root)
+        if file.exists():
+            live = file_json(file)
+            ports = [i for i in live.get("inbounds", []) if i.get("port") == self.port]
+            print("stock28 runtime has requested mixed port", bool(ports), flush=True)
+            assert all(i.get("protocol") != "tun" for i in live["inbounds"])
+            check = subprocess.run(
+                [str(self.root / "bin/xray/xray.exe"), "run", "-test", "-c", str(file)],
+                cwd=file.parent,
+                capture_output=True,
+                timeout=12,
+            )
+            output = (check.stdout + check.stderr).lower()
+            labels = [
+                k.decode()
+                for k in (
+                    b"dns",
+                    b"invalid",
+                    b"inbound",
+                    b"routing",
+                    b"reality",
+                    b"vless",
+                    b"outbound",
+                    b"geosite",
+                    b"geoip",
+                    b"cannot",
+                    b"tag",
+                    b"failed",
+                    b"configuration ok",
+                )
+                if k in output
+            ]
+            print("stock28 runtime syntax result", check.returncode, labels, flush=True)
 
     def failed_restart(self):
         """A real WPF retry on its own occupied loopback port. No other listeners are stopped."""
