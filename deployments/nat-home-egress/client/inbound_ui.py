@@ -257,3 +257,5 @@ class Panel(Dialog):
         if self.previous and self.previous.winfo_exists() and self.focus_get():
             self.previous.focus_set()
         super().destroy()
+        # The dialog can remain in a widget cycle across the next background check.
+        self.caption = self.note = None

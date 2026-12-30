@@ -138,6 +138,7 @@ class RuleBook:
         self.destination = tk.StringVar(value="批量改出口")
         self.mid = None
         self.issues = {}
+        self.search_rows = None
         self.reveal = None
         top = line(panel, space=1)
         self.generate = tool(top, "保存并更新", app.generate, "Primary", "save", True, glyph="save")
@@ -254,6 +255,7 @@ class RuleBook:
         self.last = []
         self.reveal = None
         self.position = {}
+        self.search_rows = None
 
     def choose(self, sid, mid=None):
         self.app.draft.select(sid)
@@ -295,6 +297,7 @@ class RuleBook:
         self.filter_box.configure(values=("全部出口", *self.tags, "需留意"))
         self.exit_box.configure(values=list(self.tags))
         self.issues = editor.warnings(p)
+        self.search_rows = None
         self.position = {k: i for i, k in enumerate(p["rule_ids"])}
         if previous and self.group.get() != self.exits.get(previous):
             self.group.set(self.exits.get(previous, "全部出口"))
@@ -316,26 +319,32 @@ class RuleBook:
         p = self.app.p
         word = self.query.get().strip().casefold()
         group = self.group.get()
-        rows = []
-        mode = p["modes"].get(self.mid)
-        for j, (k, r) in enumerate(zip(p["rule_ids"], p["rules"], strict=True), 1):
-            tag = r["outboundTag"]
-            if group == "需留意" and j not in self.issues:
-                continue
-            if group in self.tags and tag != self.tags[group]:
-                continue
-            origin = p["origins"][k]
-            src = origin["kind"] + ("（已编辑）" if origin.get("edited") else "")
-            actual = editor.label(p, mode, tag)
-            if not r["enabled"]:
-                actual = "已停用"
-            elif r.get("ruleType") == 2:
-                actual = "仅 DNS"
-            status = "需留意" if j in self.issues else "启用" if r["enabled"] else "停用"
-            vals = (j, status, r.get("remarks") or "未命名", rule_targets(r), self.exits[tag], actual, src)
-            if word and word not in " ".join(str(v) for v in vals).casefold():
-                continue
-            rows.append((k, vals, "muted" if not r["enabled"] else "warn" if j in self.issues else ""))
+        # A search changes membership, not the expensive labels and searchable strings.
+        # Project edits and a different inspection mode both invalidate the projection.
+        cache = self.search_rows
+        if not cache or cache[0] is not self.app.draft.project or cache[1] != self.mid:
+            mode = p["modes"].get(self.mid)
+            entries = []
+            for j, (k, r) in enumerate(zip(p["rule_ids"], p["rules"], strict=True), 1):
+                tag = r["outboundTag"]
+                origin = p["origins"][k]
+                src = origin["kind"] + ("（已编辑）" if origin.get("edited") else "")
+                actual = editor.label(p, mode, tag)
+                if not r["enabled"]:
+                    actual = "已停用"
+                elif r.get("ruleType") == 2:
+                    actual = "仅 DNS"
+                status = "需留意" if j in self.issues else "启用" if r["enabled"] else "停用"
+                vals = (j, status, r.get("remarks") or "未命名", rule_targets(r), self.exits[tag], actual, src)
+                row = (k, vals, "muted" if not r["enabled"] else "warn" if j in self.issues else "")
+                entries.append((j, tag, " ".join(map(str, vals)).casefold(), row))
+            self.search_rows = self.app.draft.project, self.mid, entries
+        rows = [
+            row for j, tag, haystack, row in self.search_rows[2]
+            if (group != "需留意" or j in self.issues)
+            and (group not in self.tags or tag == self.tags[group])
+            and word in haystack
+        ]
         sync(self.tree, rows, select)
         self.selection()
 

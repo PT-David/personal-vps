@@ -114,7 +114,7 @@ class HistoryBar:
             if token != self.serial:
                 return
             if not job.done():
-                app.root.after(80, finish)
+                app.root.after(15, finish)
                 return
             value = job.result()
             if isinstance(value, dict):
@@ -123,7 +123,7 @@ class HistoryBar:
                 self.status.set("清理暂停。" + value)
                 enable(self.disable_btn, True)
 
-        app.root.after(60, finish)
+        app.root.after(15, finish)
 
     def off(self):
         self.app.later(

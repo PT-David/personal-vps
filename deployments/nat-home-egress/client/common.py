@@ -65,10 +65,12 @@ def atomic(path, value):
     atomic_bytes(path, packed(value).encode())
 
 
-def atomic_bytes(path, data):
+def atomic_bytes(path, data, *, before_replace=None):
     temp = path.with_name("." + uuid.uuid4().hex + ".tmp")
     try:
         write_new(temp, data)
+        if before_replace:
+            before_replace()
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)

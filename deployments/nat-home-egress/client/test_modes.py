@@ -107,7 +107,7 @@ class Cases(unittest.TestCase):
         self.root = root = Path(tmp.name).resolve() / "合成 样例"
         self.folder = root.parent / "tool"
         self.p = p = policy.project()
-        p["location"] = dict(root=str(root), data=str(root), core=CORE or "test")
+        p["location"] = dict(root=str(root), data=str(root), core=CORE or str(root / "bin/xray/xray.exe"))
         (root / "guiConfigs").mkdir(parents=True)
         (root / "binConfigs").mkdir()
         self.port = free()
