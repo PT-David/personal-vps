@@ -1,0 +1,2 @@
+# Preserve the Windows runner JSON byte streams.
+visual27/*.json -text whitespace=cr-at-eol
