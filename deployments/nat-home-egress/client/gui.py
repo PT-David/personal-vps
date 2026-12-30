@@ -29,6 +29,7 @@ import sources
 import source_ui
 import toolbar
 from toolbar import Value, divider, tool
+import variant_ui
 import verification_ui
 import verify_windows as verify
 import workbench_ui
@@ -127,7 +128,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 8.2 试用")
+        root.title("智能节点工作台　修订 8.4 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -139,7 +140,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 8))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 8.2 试用", "Hint", "left")
+        text(header, "修订 8.4 试用", "Hint", "left")
         self.status = tk.StringVar()
         tool(header, "常见问题", self.open_faq, "Quiet", "faq", True, glyph="help")
         self.meta = [tk.StringVar(header) for _ in range(4)]
@@ -884,6 +885,7 @@ class App:
         lines = [
             "所选组合",
             ("名称", m["name"]),
+            *variant_ui.details(self, mid),
             ("引用规则集", d.labels()[m["rule_set"]]),
             ("规则页在编辑", d.labels()[d.sid]),
             ("默认出口", labels[view["default"]]),
@@ -897,7 +899,8 @@ class App:
             ("操作建议", self.instructions.get()),
             ("", "本机核对不验证公网出口。"),
         ]
-        show_fields(self.root, "组合详情", "mode_details", lines)
+        win = show_fields(self.root, "组合详情", "mode_details", lines)
+        variant_ui.attach(win, self, mid)
 
     def primary_action(self):
         self.generate(self.mode_id())
@@ -909,6 +912,19 @@ class App:
     def mode(self, action):
         mid = self.mode_id() if action != "new" else None
         require(action == "new" or mid, "请在首页选择要编辑的组合")
+        parent = self.p["modes"][mid].get("tun_of") if mid else None
+        if parent:
+            name = self.p["modes"][parent]["name"]
+            copy = action == "copy"
+            return confirm(
+                self.root, "共用规则集和线路",
+                f"「{name}」是对应的普通版。" + (
+                    "复制会创建普通组合，之后可为新组合单独增加 TUN 版。"
+                    if copy else "请从普通版编辑。规则集和线路选择对两版一起生效，绑定副本可分别更新。"
+                ),
+                "复制普通版" if copy else "编辑普通版",
+                lambda: egress_ui.ModeEditor(self, action, parent),
+            )
         return egress_ui.ModeEditor(self, action, mid)
 
     def remove_mode(self):
@@ -1268,6 +1284,10 @@ class App:
         self.rescan()
         ids = self.bindable()
         require(ids, "未找到匹配的自定义配置，请先保存目标组合并完成首次手动导入")
+        selected_tun = self.mode_id() if self.p["modes"].get(self.mode_id(), {}).get("tun_of") else None
+        if selected_tun:
+            require(selected_tun in ids, "未找到此 TUN 版的独立副本，请先完成导入并重新识别")
+            ids = [selected_tun]
         win = Dialog(self.root, "绑定已导入的智能节点", "bind", 815, 490)
         text(
             win.body,
@@ -1277,7 +1297,9 @@ class App:
         )
         text(
             win.body,
-            "仅预选无歧义的独立副本。内容相同或候选不唯一时，请核对组合与文件尾号，用 Ctrl 逐个选择。",
+            ("只核对当前 TUN 版。请核对备注和文件尾号，绑定后保持普通版活动。"
+             if selected_tun else
+             "仅预选无歧义的独立副本。内容相同或候选不唯一时，请核对组合与文件尾号，用 Ctrl 逐个选择。"),
             "Muted",
         )
         choices = grid(
@@ -1311,10 +1333,10 @@ class App:
                         "good" if single else "warn",
                     )
                 )
-                if single:
+                if single and (selected_tun or not self.p["modes"][k].get("tun_of")):
                     pick.append(i)
         sync(choices, items, pick)
-        suffix = tk.BooleanVar(value=len(pick) != len(items))
+        suffix = tk.BooleanVar(value=bool(selected_tun) or len(pick) != len(items))
 
         def toggle_suffix():
             choices.configure(displaycolumns="#all" if suffix.get() else ("0", "1", "3"))
@@ -1338,6 +1360,8 @@ class App:
             win.destroy()
             self.rescan()
             self.tracked = "绑定完成。在 v2rayN 右键对应智能节点 → 设为活动，然后回这里点「检查 v2rayN 当前节点」。改规则后点「保存并更新」。"
+            if any(self.p["modes"][mid].get("tun_of") for mid in mapping):
+                self.tracked = "TUN 版已绑定，未加载。请保持普通版活动。仅在可恢复的隔离机试用，重载后核对入口和网卡。"
             self.paint_home()
             self.notice(f"已绑定 {len(mapping)} 个智能节点。尚未确认加载或出口。")
 
@@ -1368,13 +1392,17 @@ class App:
             return
         workbench_ui.Review(self, plan)
 
-    def write_plan(self, plan, mids):
-        draft, folder, focus = deepcopy(self.draft), self.folder, self.mode_id()
+    def write_plan(self, plan, mids, *, candidate=None):
+        draft = deepcopy(candidate if candidate is not None else self.draft)
+        folder, focus = self.folder, plan.get("addition") or self.mode_id()
 
         def write():
             result = draft.publish(plan, mids, True, refresh=False)
             draft.after_publish()
-            local = (publish.scan(folder), _controls(folder)) if result.get("local_deletion") else None
+            local_only = result.get("local_deletion") or result.get("addition") or not (
+                result.get("published") or result.get("updated")
+            )
+            local = (publish.scan(folder), _controls(folder)) if local_only else None
             return result, local
 
         def published(value):
@@ -1433,6 +1461,10 @@ class App:
             if cleanup.get("warning"):
                 self.tracked = msg
                 self.paint_home(focus)
+        if result.get("addition"):
+            self.notice("已新增 1 份本地 TUN 版。原有组合和副本均未改动。")
+            variant_ui.receipt(self, result["addition"])
+            return
         self.notice(msg)
         if checked:
             self.diagnose(False, deletion_receipt=msg if result.get("local_deletion") else "")

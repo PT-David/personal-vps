@@ -121,6 +121,7 @@ def _details(parent, title, key, lines):
     win.actions.children["cancel"].pack_forget()
     win.present("关闭", win.destroy)
     win.contents.focus_set()
+    return win
 
 
 class RuleBook:

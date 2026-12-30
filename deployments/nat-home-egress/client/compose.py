@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import egress
 import books
 import inbounds as inbound_policy
+import native_tun
 import nodes
 import policy
 import sources
@@ -31,7 +32,10 @@ def mixed(app, live):
 
 def baseline(root, app):
     """Read global protections only. No IndexId or active routing selection is involved."""
-    live = file_json(sources.live_path(root))
+    return validate_baseline(root, app, file_json(sources.live_path(root)), native_tun.families())
+
+
+def validate_baseline(root, app, live, system):
     core, tun = app["CoreBasicItem"], app["TunModeItem"]
     require(
         not any(core.get(k) for k in ("EnableFragment", "EnableFinalFragment")),
@@ -92,8 +96,7 @@ def baseline(root, app):
         )
         require(not tun.get("RouteExcludeAddress"), "暂不能独立核验 TUN 路由排除项，保留原配置")
         require(
-            "0.0.0.0/0" in settings["autoSystemRoutingTable"]
-            and entry.get("sniffing", {}).get("routeOnly") is True,
+            entry.get("sniffing", {}).get("routeOnly") is True,
             "原生 TUN 路由基线不完整",
         )
         leaks = settings.get("autoSystemWfpBlockLeak", [])
@@ -110,8 +113,7 @@ def baseline(root, app):
             except ValueError:
                 valid = False
             require(valid, "原生 TUN 的 DNS 防漏需要有效的入口 DNS 地址列表，请核对原配置并保留防护")
-        if tun.get("EnableIPv6Address"):
-            require(any(":" in net for net in settings["autoSystemRoutingTable"]), "原生 IPv6 路由缺失")
+        native_tun.check_routes(tun, settings, system)
         rules = live["routing"]["rules"]
         end = one(
             (
@@ -122,18 +124,7 @@ def baseline(root, app):
             "TUN 控制面 DNS 规则不唯一",
         )
         guards = rules[: end + 1]
-        require(
-            len(guards) == 5
-            and [r["outboundTag"] for r in guards] == ["block", "block", "dns", "direct", "dns"]
-            and guards[0].get("network") == "udp"
-            and guards[0].get("port") == "135,137-139,5353"
-            and set(guards[1].get("ip", [])) == {"224.0.0.0/3", "ff00::/8"}
-            and guards[2].get("port") == "53"
-            and guards[2].get("process") == guards[3].get("process")
-            and {"self/", "xray/"} <= set(guards[3].get("process", []))
-            and set(guards[3]) <= {"type", "process", "outboundTag"},
-            "TUN 控制面结构不兼容，不移除任何防护",
-        )
+        native_tun.validate_guards(guards, root)
     base = {k: deepcopy(live[k]) for k in ("inbounds", "log", "metrics", "policy", "stats") if k in live}
     if "metrics" in base:
         require(base["metrics"]["listen"].startswith("127.0.0.1:"), "统计监听不属于回环")
@@ -289,33 +280,72 @@ def network(ob, app, raw):
         ob.setdefault("streamSettings", {})["sockopt"] = sock
 
 
-def generate(p, *, mid=None, snapshot=False):
-    """Diagnostic projection may use a trusted snapshot. All publications resolve live sources."""
-    if mid is not None:
-        require(mid in p["modes"], "组合不存在，请重新核对")
-        p = dict(p, modes={mid: p["modes"][mid]})
-    require(p["modes"], "请先添加至少一个组合")
+def _projection(p, mid, app, current, anchors, system, companion):
+    """An entry belongs to its own saved file. A GUI switch never migrates the rest."""
     root = Path(p["location"]["data"])
-    app = sources.app_settings(root)
-    base, guards, hosts = baseline(root, app)
-    raw = sources.extras(root)
+    base, guards, hosts = current
+    old = anchors.get(mid)
+    parent = p["modes"][mid].get("tun_of")
+    if parent:
+        require(parent in anchors and not native_tun.kind(anchors[parent]), "缺少普通版来源，停止生成 TUN 版")
+        require(not old or native_tun.kind(old), "TUN 版方向与生成记录不一致")
+        source = anchors[parent]
+        plain = native_tun.for_kind(app, False)
+        validate_baseline(root, plain, source, system)
+        native_tun.compatible_mixed(plain, source["inbounds"])
+        requested = native_tun.for_kind(app, True)
+        native_tun.compatible(requested, system)
+        entries, prefix = native_tun.project(requested, source["inbounds"], system.global6, companion)
+        target = dict(source, inbounds=entries, routing=dict(rules=prefix))
+        if old:
+            require(old["inbounds"] == entries and old["routing"]["rules"][:5] == prefix,
+                    "原生入口、地址族或保护来源已改变，未改动旧版。请先返回普通版核对")
+        return requested, *validate_baseline(root, requested, target, system)
+    if old:
+        native = native_tun.kind(old)
+        # A legacy native file may use its own gateway/DNS. Never replace it with a template.
+        if native or native != bool(guards):
+            own = native_tun.for_kind(app, native)
+            return own, *validate_baseline(root, own, old, system)
+    elif guards and anchors and not all(native_tun.kind(c) for c in anchors.values()):
+        require(False, "新增普通组合前请先加载普通版，避免把原生入口带给其他组合")
+    return app, base, guards, hosts
+
+
+def generate(p, *, mid=None, snapshot=False, anchors=None):
+    """Validate the live source, each saved direction and the final generated file."""
     if p["schema"] == 4:
         books.check(p)
-    inbounds = {i["tag"] for i in base["inbounds"]} | {"dns-module"}
-    problems = [egress.problem(books.for_mode(p, mid), item) for mid, item in p["modes"].items()]
+    if mid is not None:
+        require(mid in p["modes"], "组合不存在，请重新核对")
+    modes = p["modes"] if mid is None else {mid: p["modes"][mid]}
+    require(modes, "请先添加至少一个组合")
+    root = Path(p["location"]["data"])
+    app = sources.app_settings(root)
+    system = native_tun.families()
+    current = validate_baseline(root, app, file_json(sources.live_path(root)), system)
+    raw = sources.extras(root)
+    anchors = anchors or {}
+    companion = ""
+    if any("tun_of" in m for m in modes.values()):
+        require(not raw, "存在自定义 DNS 模板，无法核实两版解析路径。保留原件")
+        companion = native_tun.verify_build(p["location"])
+    problems = [egress.problem(books.for_mode(p, mid), item) for mid, item in modes.items()]
     require(not any(problems), "；".join(filter(None, problems)) + "。请编辑组合补齐，或只保存其他规则集。")
     originals = nodes.resolve(
-        p, {i for mode in p["modes"].values() for i in mode["selected"].values()}, snapshot=snapshot
+        p, {i for mode in modes.values() for i in mode["selected"].values()}, snapshot=snapshot
     )
     outputs = {}
-    for mid, item in p["modes"].items():
+    for mid, item in modes.items():
+        own, base, guards, hosts = _projection(p, mid, app, current, anchors, system, companion)
+        inbounds = {i["tag"] for i in base["inbounds"]} | {"dns-module"}
         selected = books.for_mode(p, mid)
         policy.put_mode(deepcopy(selected), item["name"], item["selected"], mid)
         rules = policy.validate(selected, inbounds)
         cfg = deepcopy(base)
         exits = {g: dict(deepcopy(originals[nid]), tag=g) for g, nid in sorted(item["selected"].items())}
         dns, local_tags, fake = dns_for(
-            selected, app, hosts, [x["settings"]["address"] for x in exits.values()], raw
+            selected, own, hosts, [x["settings"]["address"] for x in exits.values()], raw
         )
         cfg["dns"] = dns
         if fake:
@@ -326,7 +356,7 @@ def generate(p, *, mid=None, snapshot=False):
         if guards:
             exits["dns"] = dict(protocol="dns", tag="dns")
         for tag in (*item["selected"], "direct"):
-            network(exits[tag], app, raw)
+            network(exits[tag], own, raw)
         cfg["outbounds"] = [exits.pop(selected["default"]), *exits.values()]
         controls = []
         if local_tags:
@@ -338,5 +368,13 @@ def generate(p, *, mid=None, snapshot=False):
         cfg["routing"] = dict(
             domainStrategy=selected["domainStrategy"], rules=deepcopy(guards + rules + controls)
         )
+        if guards:
+            # Leave a byte-equivalent old native file intact on no-op. Newly created
+            # and changed native files route internal DNS before catch-all rules.
+            if item.get("tun_of") or cfg != anchors.get(mid):
+                require(not any("dns-module" in r.get("inboundTag", []) for r in rules),
+                        "业务规则引用内部 DNS 标签，无法确认 TUN 版优先顺序")
+                cfg["routing"]["rules"] = deepcopy(guards + controls + rules)
+            validate_baseline(root, own, cfg, system)
         outputs[mid] = cfg
     return outputs

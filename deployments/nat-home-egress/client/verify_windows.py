@@ -185,7 +185,7 @@ def inspect_all(folder, loc, *, local=None):
         for n, (mid, h) in enumerate(manifest["files"].items(), 1):
             affected = changes is None or any(mid in item["modes"] for item in changes)
             stage = f"组合 {n} 生成版与防护基线"
-            check(stage, lambda: identical(p, manifest, mid, snapshot=affected))
+            check(stage, lambda: identical(p, manifest, mid, snapshot=affected, directory=directory))
             copies = check(f"组合 {n} 副本", lambda: publish.copies(folder, mid))
             if report["steps"]["程序与核心版本"] == "通过":
                 check(f"组合 {n} 语法", lambda: publish.syntax(loc, directory / "import" / (mid + ".json")))
@@ -260,9 +260,10 @@ def inspect_desktop(folder, loc):
     return report, runtime, local
 
 
-def identical(project, manifest, mid=None, *, snapshot=False):
+def identical(project, manifest, mid=None, *, snapshot=False, directory=None):
     expected = manifest["files"] if mid is None else {mid: manifest["files"][mid]}
-    generated = compose.generate(project, mid=mid, snapshot=snapshot)
+    saved = publish.anchors(directory, manifest) if directory else None
+    generated = compose.generate(project, mid=mid, snapshot=snapshot, anchors=saved)
     require(
         {k: digest(v) for k, v in generated.items()} == expected,
         "节点或全局设置已变，请预览后重新生成",
@@ -326,8 +327,24 @@ def _rule_state(p, config):
     rules = config["routing"]["rules"]
     with_tun = any(i.get("protocol") == "tun" for i in config["inbounds"])
     prefix = rules[:5] if with_tun else []
+    start = len(prefix)
+    if with_tun:
+        # Only skip the precisely reconstructed, private DNS controls. The five
+        # guards still participate in the proof with their native row numbers.
+        dns = config.get("dns", {})
+        tags = [s["tag"] for s in dns.get("servers", []) if isinstance(s, dict)
+                and str(s.get("tag", "")).startswith("direct-dns-")]
+        controls = []
+        if tags:
+            controls.append(dict(type="field", inboundTag=tags, outboundTag="direct"))
+        if dns.get("tag") == "dns-module":
+            selected = {o["tag"] for o in config["outbounds"] if o["tag"] not in ("block","direct","dns")}
+            controls.append(dict(type="field", inboundTag=["dns-module"],
+                                 outboundTag=egress.dns_path(p, dict(selected=selected))))
+        if rules[start:start+len(controls)] == controls:
+            start += len(controls)
     require(
-        rules[len(prefix) : len(prefix) + len(indexed)] == [r for _, r in indexed],
+        rules[start : start + len(indexed)] == [r for _, r in indexed],
         "生成文件中的路由与待核对规则不同，未发送请求",
     )
     guard_rows = {}
@@ -451,7 +468,7 @@ def inspect_mode(folder, mid):
     try:
         sources.check_version(loc)
         affected = any(mid in change["modes"] for change in nodes.audit(p))
-        identical(p, info, mid, snapshot=affected)
+        identical(p, info, mid, snapshot=affected, directory=root)
         if code == "selected":
             publish.syntax(loc, root / "import" / (mid + ".json"))
             runtime = digest((root.name, _checked_observation(folder, p, info, mid, index)))
@@ -483,10 +500,10 @@ def inspect_mode(folder, mid):
 
 def running(folder, mid):
     publish.available(folder)
-    _, p, info = publish.current(folder)
+    root, p, info = publish.current(folder)
     loc = p["location"]
     sources.check_version(loc)
-    identical(p, info, mid)
+    identical(p, info, mid, directory=root)
     index, _, kind = _profile(Path(loc["data"]))
     _, code, detail = _selection(folder, p, info, mid, index, kind)
     if code != "selected":
@@ -501,7 +518,7 @@ def unchanged(folder, mid, version, runtime):
         current, project, manifest = publish.current(folder)
         if current.name != version or mid not in manifest["files"]:
             return False
-        identical(project, manifest, mid)
+        identical(project, manifest, mid, directory=current)
         loc = project["location"]
         index, _, kind = _profile(Path(loc["data"]))
         _, code, _ = _selection(folder, project, manifest, mid, index, kind)
@@ -620,7 +637,7 @@ def _stable(folder, root, info, mid, initial):
     if _source_stamp(project["location"]) != initial:
         raise Gate("reload", "活动项或运行文件在核验期间变化，结果作废")
     try:
-        identical(project, manifest, mid)
+        identical(project, manifest, mid, directory=latest)
     except Exception:
         raise Gate("config", "源节点或保护设置已变化，结果作废。请重新核对。") from None
 
@@ -685,7 +702,7 @@ def establish(folder, mid, progress=None):
     require(mid in info["files"], "目标组合已移除，请重新核对")
     loc = p["location"]
     sources.check_version(loc)
-    identical(p, info, mid)
+    identical(p, info, mid, directory=root)
     config = file_json(root / "import" / (mid + ".json"))
     targets = probes.targets(books.for_mode(p, mid))
     require(targets, "此组合没有需要独立取样的代理出口")
@@ -731,7 +748,7 @@ def compare(folder, mid, baseline, progress=None, *, on_ip=None, expected_runtim
     publish.available(folder)
     root, p, info = publish.current(folder)
     check_baseline(baseline, mid, root, info)
-    config = compose.generate(p, mid=mid)[mid]
+    config = compose.generate(p, mid=mid, anchors=publish.anchors(root, info))[mid]
     route = _rule_state(books.for_mode(p, mid), config)
     targets = route["targets"]
     require(

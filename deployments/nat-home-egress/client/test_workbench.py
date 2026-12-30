@@ -131,13 +131,15 @@ class BookEditing(unittest.TestCase):
 class Workbench(unittest.TestCase):
     add_nodes = test_modes.Cases.add_nodes
 
-    def setUp(self):
+    def setUp(self, *, initial_entries=None):
         test_modes.Cases.setUp(self)
         self.add_nodes("56")
         self.p["rules"] = [site("example.org", "HOME")]
         (self.ah,) = policy.presets(self.p)
         self.av = self.vl
         # The original two modes were already bound under P3D.4.3.
+        if initial_entries:
+            initial_entries()
         self.old = publish.save(self.p, self.folder)["version"]
         self.copies = {}
         self.bind([self.av, self.ah])

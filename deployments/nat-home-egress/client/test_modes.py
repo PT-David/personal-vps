@@ -409,7 +409,11 @@ class Cases(unittest.TestCase):
             dict(enabled=True, outboundTag=tag, domain=["full:" + name])
             for tag, name in policy.TARGETS.items()
         ]
-        generated = digest(compose.generate(self.p)[self.vl])
+        cfg = compose.generate(self.p)[self.vl]
+        generated = digest(cfg)
+        # The mocked current revision also needs a real, verified entry source.
+        (self.root / "import").mkdir()
+        atomic(self.root / "import" / (self.vl + ".json"), cfg)
         ref = verify.Baseline(
             time.monotonic(), dict(LC=IPv4Address("192.0.2.12"), HOME=IPv4Address("198.51.100.1")), self.vl, self.root.name, "rev", generated
         )

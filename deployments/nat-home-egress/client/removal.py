@@ -126,6 +126,8 @@ def _scope(d, mid):
     work, saved = d.project, d.saved
     mode = work["modes"].get(mid)
     require(mode, "请在首页重新选择仍存在的组合。")
+    require(not any(m.get("tun_of") == mid for src in (saved, work) for m in src["modes"].values()),
+            "请先切回普通版并单独卸下关联的 TUN 版")
     prior = saved["modes"].get(mid)
     sid = mode["rule_set"]
     labels = books.labels(work, saved)
@@ -245,12 +247,15 @@ def _snapshot(d, saved):
             name = publish.identifier(k) + ".json"
             raw = migration._read(d.folder, Path("versions") / d.base / "import" / name)
             require(digest(decode(raw)) == h, STALE)
-            write_new(temp / "import" / name, raw)
+            path = temp / "import" / name
+            write_new(path, raw)
+            stamp = (parent / d.base / "import" / name).stat()
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         atomic(temp / "project.json", saved)
-        atomic(
-            temp / "manifest.json",
-            dict(project=digest(saved), files=files, utc=publish.now(), rules=books.fingerprint(saved)),
-        )
+        info = dict(project=digest(saved), files=files, utc=publish.now(), rules=books.fingerprint(saved))
+        if "artifacts" in d.info:
+            info["artifacts"] = {k: d.info["artifacts"][k] for k in files}
+        atomic(temp / "manifest.json",info)
         temp.rename(parent / version)
     publish.revision(d.folder, version)
     return dict(active=version, previous=d.base)

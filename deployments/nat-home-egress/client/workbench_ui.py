@@ -8,6 +8,7 @@ import editor
 import egress
 import policy
 import publish
+import variant_ui
 from common import require
 from widgets import Dialog, button, confirm, entry, grid, hint, line, sync, text
 
@@ -351,6 +352,11 @@ class Review(Dialog):
             text(self.body, "留在草稿　" + _short(self.deferred, 46), "Muted")
         self.referenced = set().union(*plan["node_refs"].values())
         self.warnings = self._warnings()
+        self.has_native = any(item["native"] for item in plan["entries"].values())
+        self.manual = {
+            mid for mid, item in plan["entries"].items()
+            if item["native"] or item["entry"] or (self.has_native and item["dns"])
+        }
         self.summary = self._summary()
         text(self.body, self.summary, "Accent", wraplength=790)
         self.effect = self._line_effects()
@@ -360,12 +366,13 @@ class Review(Dialog):
             text(self.body, _short(self.warnings[0], 40) + " 请查看详情。", "Warning")
         text(
             self.body,
-            "点行或按空格选择副本，待补写项需手动勾选。更新活动副本后请重启服务。",
+            ("TUN 和待补写副本默认不选。点行或按空格选择，先核对入口与 DNS 变化。"
+             if self.has_native else "点行或按空格选择副本，待补写项需手动勾选。更新活动副本后请重启服务。"),
             "Muted",
             wraplength=790,
         )
         # Even a second change to a previously postponed copy needs fresh consent.
-        self.included = set(plan["eligible"]).difference(plan["backlog"], plan["outstanding"])
+        self.included = set(plan["eligible"]).difference(plan["backlog"], plan["outstanding"], self.manual)
         self.changes = grid(
             self.body,
             [
@@ -400,6 +407,12 @@ class Review(Dialog):
             message = "仅保存改名或项目记录，线路配置不变。"
         else:
             message = "本次范围没有新变更。"
+        if self.has_native or any(x["entry"] and not x["added"] for x in plan["entries"].values()):
+            entry_count = sum(x["entry"] for x in plan["entries"].values())
+            dns_count = sum(x["dns"] for x in plan["entries"].values())
+            keep = len(plan["entries"]) - len(plan["changed"])
+            message = (f"本地变更 {len(plan['changed'])} 份，保留 {keep} 份，移除 {len(plan['removed'])} 份"
+                       f"　·　入口变化 {entry_count} 份，DNS 变化 {dns_count} 份。")
         if waiting:
             message += f"此前有 {waiting} 份待补写。"
         if self.referenced:
@@ -454,12 +467,18 @@ class Review(Dialog):
                 status = "已一致"
             else:
                 status = "仅生成，未绑定" if changed else "未绑定"
+            entry = plan["entries"][mid]
+            effect = "本次变更" if changed else "配置不变"
+            if self.has_native or (entry["entry"] and not entry["added"]):
+                direction = "TUN" if entry["native"] else "普通"
+                impact = "＋".join(k for k, val in (("入口",entry["entry"]),("DNS",entry["dns"])) if val)
+                effect = direction + " " + (impact or ("更新" if changed else "不变"))
             yield (
                 mid,
                 (
                     "✓" if picked else "□" if allowed else "—",
                     m["name"],
-                    "本次变更" if changed else "配置不变",
+                    effect,
                     "涉及" if mid in self.referenced else "—",
                     self.labels[m["rule_set"]],
                     status,
@@ -514,6 +533,19 @@ class Review(Dialog):
             )
             current = self.project["modes"].get(mid)
             if current:
+                details = plan["entries"][mid]
+                direction = "TUN 版" if details["native"] else "普通版"
+                old_versions = plan["stamps"].get(mid, {})
+                if old_versions.get("local_stamp"):
+                    parts.append("原本地版本　" + variant_ui.stamp(old_versions["local_stamp"]))
+                if mid in self.bound:
+                    parts.append("当前绑定副本　" + variant_ui.stamp(old_versions.get("copy_stamp")))
+                parts.append(f"入口　{direction} · " + ("有变化" if details["entry"] else "不变") +
+                             "　　DNS　" + ("有变化" if details["dns"] else "不变"))
+                if details["native"]:
+                    v4, v6 = details["routes"]
+                    parts.append(f"路由配置　IPv4 {v4}　·　IPv6 {v6}")
+                    parts.append("原生保护优先。更新活动副本后，请在隔离环境重载并复核网卡。")
                 previous = saved["modes"].get(mid, {}).get("selected", {})
                 for tag in current["selected"]:
                     if (

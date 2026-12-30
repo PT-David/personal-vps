@@ -136,6 +136,14 @@ class Panel(Dialog):
                 row=1, column=i, sticky="w", pady=(2, 0)
             )
 
+        proof = data.get("families")
+        if proof and ("有" in data["native"].values() or data["guiTun"] == "原生"
+                      or proof["device"] == "见在用"):
+            text(inner, proof["system"], "Body", wraplength=790)
+            text(inner, "xray_tun 网卡　" + proof["device"] + "　·　名称和状态不能证明接管", "Muted")
+            for key, label in (("custom", "活动副本"), ("runtime", "运行文件")):
+                v4, v6 = proof[key]
+                text(inner, f"{label}路由配置　IPv4 {v4}　·　IPv6 {v6}", "Body")
         # Select a row with mouse or keyboard. No network or disk access on selection.
         tags = [k for k in NAMES if k == "socks" or any(isinstance(data[src][k], dict) for src, _ in SOURCES)]
         table = self.entries = ttk.Treeview(

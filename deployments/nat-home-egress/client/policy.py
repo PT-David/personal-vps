@@ -285,7 +285,16 @@ def put_mode(p, name, selected, mid=None, *, rule_set=None):
         rule_set = p["modes"].get(mid, {}).get("rule_set")
     if p["schema"] == 4:
         require(rule_set in p["rule_sets"], "请为组合选择明确的规则集")
+    old = p["modes"].get(mid, {})
+    if "tun_of" in old:
+        require(selected == old["selected"] and rule_set == old["rule_set"] and name.startswith("TUN · "),
+                "请从普通版编辑共用的规则集和线路")
     p["modes"][mid] = dict(name=name, selected=dict(selected))
+    if "tun_of" in old:
+        p["modes"][mid]["tun_of"] = old["tun_of"]
+    for other in p["modes"].values():
+        if other.get("tun_of") == mid:
+            other.update(rule_set=rule_set, selected=dict(selected))
     if rule_set is not None:
         p["modes"][mid]["rule_set"] = rule_set
     return mid
