@@ -20,6 +20,7 @@ import grants
 import history
 import hy2_core
 import inbound_ui
+import node_jobs
 import nodes
 import policy
 import publish
@@ -97,6 +98,11 @@ def guidance(record, code):
 STEPS = ["定位程序", "选择节点", "导入规则", "创建组合", "导入智能节点"]
 
 
+def _controls(folder):
+    """Read together with the scan in a worker when a slow operation has already started."""
+    return publish.managed(folder), publish.state(folder)["previous"], (folder / "pending.json").exists()
+
+
 class App:
     def __init__(self, root, folder=DEFAULT, auto=True):
         # Finalize any closed Tk session on its owning thread before another worker starts.
@@ -104,6 +110,7 @@ class App:
         self.root, self.folder = root, Path(folder)
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.busy = False
+        self.node_task = None
         self.auto = auto
         self.scanned = {}
         self.clear_loading()
@@ -181,9 +188,15 @@ class App:
         return Path(self.p["location"]["data"])
 
     def close(self):
+        if getattr(self, "_closed", False):
+            return
+        if self.node_task:
+            self.node_task.closed = True
+            return
         if self.busy:
             self.notice("正在检查或保存，请等当前步骤完成。")
             return
+        self._closed = True
         for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
             self.root.after_cancel(timer)
         self.pool.shutdown(wait=True, cancel_futures=True)
@@ -271,9 +284,13 @@ class App:
         job = self.pool.submit(fn)
 
         def finish():
-            if not job.done():
-                self.root.after(70, finish)
+            nonlocal finish
+            if finish is None:
                 return
+            if not job.done():
+                self.root.after(12, finish)
+                return
+            finish = None
             self.busy = False
             bar.stop()
             overlay.destroy()
@@ -282,7 +299,7 @@ class App:
             except Exception as exc:
                 self.failed(exc, title)
 
-        self.root.after(70, finish)
+        self.root.after(12, finish)
 
     def entry_summary(self):
         data = self.report.get("inboundCheck") if self.diagnostic_details else None
@@ -303,16 +320,27 @@ class App:
             self.settings_state()
             self.archive.refresh()
 
-    def refresh(self, node_ids=None, rule_ids=None):
+    def refresh(self, node_ids=None, rule_ids=None, *, controls=None, paint=True):
         p = self.p
         loc = "已定位 v2rayN" if p.get("location") else "待定位"
         saved = "草稿已保存" if self.draft.dirty else ("本地已生成" if self.draft.base else "首次设置")
         counts = f"{len(p['nodes'])} 个原节点", f"{len(self.draft.project['rule_sets'])} 套规则"
         for field, value in zip(self.meta, (loc, *counts, saved)):
             field.set(value)
-        self.draw_nodes(node_ids)
-        self.book.refresh(rule_ids)
-        self.settings_state()
+        # Edits replace the model. Do not repopulate unchanged off-screen tables.
+        d = self.draft
+        stamp = d.base, d.token, d.sid, d.warning, self.book.mid
+        previous = getattr(self, "_rendered", None)
+        changed = not previous or previous[0] is not d.project or previous[1] != stamp
+        visible = self.tabs.index("current")
+        if changed or node_ids is not None or visible == 1:
+            self.draw_nodes(node_ids)
+        if changed or rule_ids is not None or visible == 2:
+            self.book.refresh(rule_ids)
+        self._rendered = d.project, (d.base, d.token, d.sid, d.warning, self.book.mid)
+        self.settings_state(controls)
+        if not paint:
+            return
         if self.stage == 5 and self.needed() == 5:
             self.paint_home()
         elif self.stage and self.tabs.index("current") != 0:
@@ -1033,61 +1061,83 @@ class App:
         self.library_info.set(msg)
 
     def node_picker(self, replace=False):
+        if self.busy:
+            if self.node_task and not self.node_task.current() and not replace:
+                self.node_task.reopen = self.node_picker
+            return
         nid = self.library.selection()[0] if replace else None
+        data = self.data()
+        request = node_jobs.Request(self, self.library, lambda: not nid or self.library.selection() == (nid,))
+        profiles = request.run(lambda: sources.profiles(data))
+        if profiles is None:
+            return
         win = Dialog(self.root, "替换节点" if replace else "添加节点", "pick", 925, 596)
         try:
-            self.extra_picker = NodePicker(self, win.body, win, nid)
+            self.extra_picker = NodePicker(self, win.body, win, nid, profiles=profiles)
         except Exception:
             win.destroy()
             raise
 
-    def refresh_nodes(self, pairs=None, parent=None):
-        p = self.p
-        draft = deepcopy(p)
-        pairs = pairs or [(k, p["nodes"][k]["source"]) for k in self.library.selection()]
+    def refresh_nodes(self, pairs=None, parent=None, *, selection=None):
+        if self.busy:
+            return
+        p = deepcopy(self.p)
+        data = self.data()
+        selection = selection or self.library.selection
+        selected = selection()
+        request = node_jobs.Request(self, parent or self.library, lambda: selection() == selected)
+        pairs = list(pairs or [(k, p["nodes"][k]["source"]) for k in selected])
         require(pairs and all(key for _, key in pairs), "只能刷新仍关联 v2rayN 的原节点")
-        raw = sources.profiles(self.data(), [key for _, key in pairs])
-        app = sources.app_settings(self.data())
-        nodes.check_adapter(p["location"], raw.values())
-        changes = []
-        evidence = []
-        for nid, key in pairs:
-            old = p["nodes"][nid]
-            node = nodes.candidate(
-                nodes.from_profile(raw[key], app, evidence=evidence), old["exit"], old["alias"], key
-            )
-            diff = nodes.changes(old, node, raw[key])
-            if diff:
-                changes.append(
-                    (
-                        old["alias"],
-                        egress.labels(p)[old["exit"]],
-                        KINDS[node["kind"]],
-                        diff,
-                        editor.references(p, [nid]),
-                    )
+        draft = deepcopy(p)
+        changes, evidence = [], []
+
+        def prepare():
+            raw = sources.profiles(data, [key for _, key in pairs])
+            app = sources.app_settings(data)
+            nodes.check_adapter(p["location"], raw.values())
+            for nid, key in pairs:
+                old = p["nodes"][nid]
+                node = nodes.candidate(
+                    nodes.from_profile(raw[key], app, evidence=evidence), old["exit"], old["alias"], key
                 )
-            nodes.put(draft, node, nid, True)
+                diff = nodes.changes(old, node, raw[key])
+                if diff:
+                    changes.append(
+                        (
+                            old["alias"],
+                            egress.labels(p)[old["exit"]],
+                            KINDS[node["kind"]],
+                            diff,
+                            editor.references(p, [nid]),
+                        )
+                    )
+                nodes.put(draft, node, nid, True)
+            return raw, app
+
+        result = request.run(prepare)
+        if result is None:
+            return
+        raw, settings = result
 
         def check_sources():
-            require(
-                sources.profiles_unchanged(self.data(), raw, app),
-                "核对期间来源改变，请重新刷新",
-            )
-            self.hy2_checked = evidence
+            require(sources.profiles_unchanged(data, raw, settings), "核对期间来源改变，请重新刷新")
+            return True
 
         if not changes:
-            check_sources()
-            if parent:
-                parent.destroy()
-            self.notice("同一来源的节点参数未改变，保留本地别名和组合关联。")
+            if request.run(check_sources):
+                self.hy2_checked = evidence
+                if parent:
+                    parent.destroy()
+                self.notice("同一来源的节点参数未改变，保留本地别名和组合关联。")
             return
 
         def done():
-            check_sources()
-            self.commit(draft, "节点已更新，组合关联保留。请保存并更新。", node_ids=[i for i, _ in pairs])
-            if parent:
-                parent.destroy()
+            if request.commit(
+                draft, check_sources, "节点已更新，组合关联保留。请保存并更新。", [i for i, _ in pairs]
+            ):
+                self.hy2_checked = evidence
+                if parent:
+                    parent.destroy()
 
         source_ui.confirmation(parent or self.root, changes, done)
 
@@ -1319,23 +1369,34 @@ class App:
         workbench_ui.Review(self, plan)
 
     def write_plan(self, plan, mids):
-        self.later(
-            "备份并保存更新", lambda: self.draft.publish(plan, mids, True, refresh=False), self.published
-        )
+        draft, folder, focus = deepcopy(self.draft), self.folder, self.mode_id()
 
-    def published(self, result):
-        focus = self.mode_id()
-        self.draft.after_publish()
-        if result.get("local_deletion"):
-            self.finished_publication(result, focus, None)
-            return
-        self.later(
-            "完成发布并按授权检查存档",
-            lambda: history.after_publish(self.folder, result),
-            lambda cleanup: self.finished_publication(result, focus, cleanup),
-        )
+        def write():
+            result = draft.publish(plan, mids, True, refresh=False)
+            draft.after_publish()
+            local = (publish.scan(folder), _controls(folder)) if result.get("local_deletion") else None
+            return result, local
 
-    def finished_publication(self, result, focus, cleanup):
+        def published(value):
+            result, local = value
+            self.draft = draft
+            if local is not None:
+                self.finished_publication(result, focus, None, *local)
+                return
+
+            def inspect():
+                cleanup = history.after_publish(folder, result)
+                return cleanup, publish.scan(folder), _controls(folder)
+
+            self.later(
+                "完成发布并按授权检查存档",
+                inspect,
+                lambda checked: self.finished_publication(result, focus, *checked),
+            )
+
+        self.later("备份并保存更新", write, published)
+
+    def finished_publication(self, result, focus, cleanup, scanned, controls):
         checked = "已匹配" in self.loaded.values()
         self.recheck.update(self.tests)
         self.clear_loading()
@@ -1347,10 +1408,14 @@ class App:
             if count
             else None
         )
-        self.refresh()
-        self.guide()
-        self.rescan()
-        self.paint_home(focus)
+        self.scanned = scanned
+        self.refresh(controls=controls, paint=False)
+        if self.stage == 5 and self.needed() == 5:
+            self.tabs.select(0)
+            self.paint_home(focus)
+        else:
+            self.guide()
+            self.paint_home(focus)
         if count:
             msg = f"已更新 {count} 份副本。若包含活动项，请在 v2rayN 手动重启服务，然后检查加载。"
         elif result.get("local_deletion"):
@@ -1456,14 +1521,14 @@ class App:
         )
         self.log.tag_configure("context", foreground="#4d6176", spacing3=3)
 
-    def settings_state(self):
+    def settings_state(self, controls=None):
         loc = self.p.get("location", {}).get("root", "尚未定位")
         self.path_info.set(loc)
         self.mode_choices = {m["name"]: k for k, m in editor.display_modes(self.p)}
         self.which.configure(values=list(self.mode_choices))
         if self.pick.get() not in self.mode_choices:
             self.pick.set(next(iter(self.mode_choices), ""))
-        self.managed = publish.managed(self.folder)
+        self.managed, previous, pending = controls if controls is not None else _controls(self.folder)
         old = len(self.managed.keys() - self.draft.saved["modes"].keys())
         if old:
             self.old_bindings_btn.configure(text=f"有 {old} 份旧绑定需要核对")
@@ -1476,10 +1541,10 @@ class App:
         enable(self.restore_btn, item and item.get("backup") and clean)
         enable(self.which, self.mode_choices)
         enable(
-            self.rollback_btn, publish.state(self.folder)["previous"] and clean and not self.draft.warning
+            self.rollback_btn, previous and clean and not self.draft.warning
         )
         enable(self.revert, self.draft.dirty or self.draft.warning)
-        enable(self.recover, (self.folder / "pending.json").exists())
+        enable(self.recover, pending)
         enable(self.recover_draft, self.draft.warning)
         active = self.mode_choices.get(self.pick.get())
         ready = self.draft.generated(active)
@@ -1802,7 +1867,15 @@ class App:
         loc = source.get("location")
         target = self.mode_choices.get(self.pick.get()) if show else self.mode_id()
 
-        def done(observation):
+        folder = self.folder
+        base = self.draft.base
+
+        def observe():
+            observation = verify.inspect_desktop(folder, loc)
+            return observation, (publish.scan(folder), _controls(folder)) if base else None
+
+        def done(checked):
+            observation, result = checked
             report, runtime, local = observation
             report["checkedUTC"] = publish.now()
             verification_ui.expire(self)
@@ -1812,8 +1885,9 @@ class App:
                 report["draft"] = "仅核对上次生成版，未发布的编辑不参与加载检查"
             if self.error:
                 report["lastError"] = self.error
-            if self.draft.base:
-                self.rescan()
+            if result is not None:
+                self.scanned, controls = result
+                self.settings_state(controls)
             self.report = report
             self.clear_loading()
             info = []
@@ -1889,7 +1963,7 @@ class App:
             else:
                 self.notice(("已完成本地删除。" if deletion_receipt else "") + summary)
 
-        self.later("只读检查加载状态", lambda: verify.inspect_desktop(self.folder, loc), done)
+        self.later("只读检查加载状态", observe, done)
 
     def copy_report(self):
         verification_ui.expire(self)

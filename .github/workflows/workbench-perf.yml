@@ -14,7 +14,7 @@ permissions:
 jobs:
   measure:
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,10 +36,10 @@ jobs:
           if (!(Test-Path -LiteralPath $core)) { throw 'Missing Xray executable' }
           "P3_CORE=$core" >> $env:GITHUB_ENV
           "P3_BUNDLE=1" >> $env:GITHUB_ENV
-      - name: Measure pinned trial on synthetic bindings
+      - name: Compare pinned trials on the same Windows runner
         shell: pwsh
         run: |
-          python -I -B -X utf8 deployments/nat-home-egress/tests/measure26.py (Join-Path $env:RUNNER_TEMP 'bench26') --before-only
+          python -I -B -X utf8 deployments/nat-home-egress/tests/measure26.py (Join-Path $env:RUNNER_TEMP 'bench26')
       - name: Collect synthetic Tk client areas and anonymous measurements
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -13,7 +13,7 @@ import policy
 import probes
 import publish
 from books import prepare
-from common import Refused, atomic, digest, file_json, require, transaction
+from common import Refused, atomic, atomic_bytes, packed, digest, file_json, require, transaction
 
 EXITS = {"LC": "莱卡云出口", "HOME": "家宽出口", "direct": "本机直连", "block": "阻断"}
 KINDS = policy.KINDS
@@ -145,7 +145,7 @@ class Draft:
         self._write(project, sid, stacks, recover=True)
         self.warning = ""
 
-    def _write(self, project, sid, stacks, recover=False):
+    def _write(self, project, sid, stacks, recover=False, *, before_replace=None):
         require(not self.warning or recover, "先在设置中处理不同步的草稿")
         books.check(project)
         require(sid in project["rule_sets"], books.BAD)
@@ -153,24 +153,27 @@ class Draft:
         with transaction(self.folder):
             self._check()
             migration.preserve(self.folder)
-            atomic(self.path, doc)
+            if before_replace:
+                atomic_bytes(self.path, packed(doc).encode(), before_replace=before_replace)
+            else:
+                atomic(self.path, doc)
         self.token = digest(doc)
         self.project, self.sid, self.stacks = project, sid, stacks
 
-    def _edit(self, project, sid):
+    def _edit(self, project, sid, *, before_replace=None):
         if project == self.project:
             return
         focus = sid if sid in self.project["rule_sets"] and self.sid in project["rule_sets"] else self.sid
         undo = books.delta(self.project, project, focus)
         stacks = {**self.stacks, sid: [*self.stacks.get(sid, [])[-14:], undo]}
-        self._write(project, sid, stacks)
+        self._write(project, sid, stacks, before_replace=before_replace)
 
-    def change(self, project):
+    def change(self, project, *, before_replace=None):
         updated = books.from_view(self.project, self.sid, project)
         owners, _ = books.differences(self.project, updated)
         # A combination can be edited on the dashboard while the rules tab still displays another set.
         owner = next(iter(owners)) if len(owners) == 1 else self.sid
-        self._edit(updated, owner)
+        self._edit(updated, owner, before_replace=before_replace)
 
     def undo(self):
         require(self.history, "当前规则集没有可撤销的编辑")

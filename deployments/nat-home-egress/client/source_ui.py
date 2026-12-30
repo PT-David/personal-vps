@@ -154,7 +154,7 @@ def review(app, parent=None):
         require(project is app.draft.project, "草稿已变，请重新打开")
         keys = table.selection()
         require(keys and set(keys) <= ready, "请选择可刷新的行")
-        app.refresh_nodes([(k, project["nodes"][k]["source"]) for k in keys], win)
+        app.refresh_nodes([(k, project["nodes"][k]["source"]) for k in keys], win, selection=table.selection)
 
     win.present("核对并刷新所选", refresh)
     win.actions.children["cancel"].configure(text="关闭")

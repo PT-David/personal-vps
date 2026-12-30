@@ -7,6 +7,7 @@ from copy import deepcopy
 import editor
 import egress
 import hy2_core
+import node_jobs
 import nodes
 import policy
 import sources
@@ -62,7 +63,7 @@ class NodePicker:
         tag = editor.propose(alias)
         return tag if tag and self.labels[tag] == egress.BUILTIN[tag] else ""
 
-    def __init__(self, app, parent, dialog=None, nid=None):
+    def __init__(self, app, parent, dialog=None, nid=None, *, profiles=None):
         self.app, self.dialog, self.nid = app, dialog, nid
         self.parent = parent
         self.old = app.p["nodes"].get(nid)
@@ -70,7 +71,9 @@ class NodePicker:
         self.new_groups = set()
         self.labels = egress.labels(app.p)
         self.existing = {n["source"]: k for k, n in app.p["nodes"].items() if n["source"]}
-        self.options = {r["IndexId"]: r for r in sources.profiles(app.data())}
+        if profiles is None:
+            profiles = sources.profiles(app.data())
+        self.options = {r["IndexId"]: r for r in profiles}
         self.names = {}
         used = {n["alias"].casefold() for n in app.p["nodes"].values()}
         for i, r in self.options.items():
@@ -235,48 +238,70 @@ class NodePicker:
         self.paint()
 
     def done(self):
+        if self.app.busy:
+            return
         if self.nid:
             source = self.tree.selection()[0]
-            self.app.refresh_nodes([(self.nid, source)], self.dialog)
+            self.app.refresh_nodes([(self.nid, source)], self.dialog, selection=self.tree.selection)
             return
         require(self.groups, "请先分组")
+        groups = self.groups.copy()
+        request = node_jobs.Request(self.app, self.tree, lambda: groups == self.groups)
         draft = deepcopy(self.app.p)
-        raw = sources.profiles(self.app.data(), self.groups)
-        settings = sources.app_settings(self.app.data())
-        checked = False
-        evidence = []
-        added = []
-        for j, (source, tag) in enumerate(self.groups.items()):
-            row = raw[source]
-            try:
-                require(
-                    all(row.get(k) == v for k, v in self.options[source].items()),
-                    "选择期间节点库已改变，请重新打开添加页面",
-                )
-                if not checked:
-                    checked = nodes.check_adapter(draft["location"], [row])
-                item = nodes.candidate(
-                    nodes.from_profile(row, settings, evidence=evidence), tag, self.names[source], source
-                )
-                added.append(nodes.put(draft, item, confirmed=True))
-            except Exception as exc:
-                self.tree.selection_set(source)
-                self.tree.see(source)
-                tip = "新增出口已保留在草稿，可在管理出口中移除。" if self.new_groups else "原草稿未改动。"
-                if isinstance(exc, hy2_core.Blocked):
-                    raise hy2_core.Blocked(exc.result, f"第 {j + 1} 个节点未添加。", tip) from None
-                raise Refused(
-                    f"第 {j + 1} 个节点未添加。{reason(exc)}。请返回节点选择页核对原节点。"
-                    "本次分组未写入。" + tip
-                ) from None
-        require(
-            sources.profiles_unchanged(self.app.data(), raw, settings),
-            "确认期间原节点或 v2rayN 设置已变，请重新打开添加页面。原草稿未改动。",
-        )
+        data = self.app.data()
+        options, names = self.options, self.names
+        added, evidence, failed = [], [], []
+        tip = "新增出口已保留在草稿，可在管理出口中移除。" if self.new_groups else "原草稿未改动。"
+
+        def prepare():
+            raw = sources.profiles(data, groups)
+            settings = sources.app_settings(data)
+            checked = False
+            for j, (source, tag) in enumerate(groups.items()):
+                row = raw[source]
+                try:
+                    require(
+                        all(row.get(k) == v for k, v in options[source].items()),
+                        "选择期间节点库已改变，请重新打开添加页面",
+                    )
+                    if not checked:
+                        checked = nodes.check_adapter(draft["location"], [row])
+                    item = nodes.candidate(
+                        nodes.from_profile(row, settings, evidence=evidence), tag, names[source], source
+                    )
+                    added.append(nodes.put(draft, item, confirmed=True))
+                except Exception as exc:
+                    failed.append(source)
+                    if isinstance(exc, hy2_core.Blocked):
+                        raise hy2_core.Blocked(exc.result, f"第 {j + 1} 个节点未添加。", tip) from None
+                    raise Refused(
+                        f"第 {j + 1} 个节点未添加。{reason(exc)}。请返回节点选择页核对原节点。"
+                        "本次分组未写入。" + tip
+                    ) from None
+            return raw, settings
+
+        try:
+            result = request.run(prepare)
+        except Exception:
+            if failed and self.tree.exists(failed[0]):
+                self.tree.selection_set(failed[0])
+                self.tree.see(failed[0])
+            raise
+        if result is None:
+            return
+        raw, settings = result
+
+        def check():
+            require(
+                sources.profiles_unchanged(data, raw, settings),
+                "确认期间原节点或 v2rayN 设置已变，请重新打开添加页面。原草稿未改动。",
+            )
+
         note = f"已添加 {len(raw)} 个原节点的本地引用。"
         if len(raw) == 1 and evidence:
             note += "HY2 使用 Xray　·　" + evidence[0].basis
-        self.app.commit(draft, note, node_ids=added)
+        if not request.commit(draft, check, note, added):
+            return
         self.app.hy2_checked = evidence
         if self.dialog:
             self.dialog.destroy()
@@ -288,9 +313,15 @@ class NodePicker:
             value = self.app.root.clipboard_get()
         except tk.TclError:
             raise Refused("剪贴板没有文本。请先在 v2rayN 复制一条原节点的分享链接") from None
-        info = nodes.read_text(
-            value, sources.app_settings(self.app.data()), self.app.data(), location=self.app.p["location"]
-        )
+        data, location = self.app.data(), self.app.p["location"]
+
+        def read():
+            return nodes.read_text(value, sources.app_settings(data), data, location=location)
+
+        request = node_jobs.Request(self.app, self.tree)
+        info = request.run(read)
+        if info is None:
+            return
         win = Dialog(
             self.dialog or self.app.root, "确认替换节点" if self.old else "确认添加节点", "paste_preview"
         )
@@ -334,18 +365,20 @@ class NodePicker:
 
         def accept():
             require(tag.get() in by_name, "请选择原节点的真实出口")
-            if info["kind"].startswith("HY2"):
-                latest = nodes.read_text(
-                    value,
-                    sources.app_settings(self.app.data()),
-                    self.app.data(),
-                    location=self.app.p["location"],
-                )
-                require(latest == info, "核对期间来源改变，请重新复制并导入")
+            chosen, name = tag.get(), alias.get()
+            confirm = node_jobs.Request(self.app, win, lambda: tag.get() == chosen and alias.get() == name)
+            if not request.current() or self.app.busy:
+                return
+
+            def check():
+                if info["kind"].startswith("HY2"):
+                    require(read() == info, "核对期间来源改变，请重新复制并导入")
+
             draft = deepcopy(self.app.p)
-            item = nodes.candidate(info["outbound"], by_name[tag.get()], alias.get())
+            item = nodes.candidate(info["outbound"], by_name[chosen], name)
             nid = nodes.put(draft, item, self.nid, True)
-            self.app.commit(draft, "已按剪贴板内容保存本地节点。", node_ids=[nid])
+            if not confirm.commit(draft, check, "已按剪贴板内容保存本地节点。", [nid]):
+                return
             win.destroy()
             if self.dialog:
                 self.dialog.destroy()

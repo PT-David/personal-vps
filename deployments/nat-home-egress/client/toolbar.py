@@ -79,9 +79,9 @@ def install(root):
 
     # A flat tab strip rather than the platform theme's staggered tab borders.
     def swatch(bg, top):
-        image = tk.PhotoImage(master=root, width=6, height=7)
-        image.put(bg, to=(0, 0, 6, 7))
-        image.put(top, to=(0, 0, 6, 3))
+        image = tk.PhotoImage(master=root, width=196, height=48)
+        image.put(bg, to=(0, 0, 196, 48))
+        image.put(top, to=(0, 0, 196, 3))
         return image
 
     root._tab_images = [swatch(BG, BG), swatch(PAPER, ACCENT), swatch("#e5edf3", "#e5edf3")]
@@ -93,7 +93,11 @@ def install(root):
             normal,
             ("selected", selected),
             ("active", hover),
+            # Preserve the requested size and the three-pixel selection line. The
+            # original 2x2 centre tile caused thousands of draws per expose.
             border=(2, 3, 2, 2),
+            width=6,
+            height=7,
             sticky="nswe",
         )
     style.layout(
@@ -152,6 +156,11 @@ def divider(parent):
     ttk.Separator(parent, orient="vertical").pack(side="left", pady=7, fill="y", padx=(6, 9))
 
 
+def _font_key(widget, font):
+    call = widget.tk.call
+    return (call("tk", "scaling"), call("font", "actual", font, "-displayof", widget._w))
+
+
 class Value(ttk.Label):
     """Fit one line without changing the underlying value. Full text is also in details."""
 
@@ -175,6 +184,10 @@ class Value(ttk.Label):
         limit = self.winfo_width() - 6
         if limit < 3:
             return
+        key = (value, limit, _font_key(self, self.face))
+        if key == getattr(self, "_fit_key", None):
+            return
+        self._fit_key = key
         self._hint_text = ""
         if self.measure(value) > limit:
             self._hint_text = value
@@ -212,30 +225,65 @@ def panel(tree, columns=()):
     if not columns:
         return
     tree.full_cells = {}
+    cells, layout = {}, None
+    pending = None
 
-    def fit(_=None):
+    def shorten_to(value, width):
+        def measure(label):
+            return int(tree.tk.call("font", "measure", "TkDefaultFont", label))
+
+        if measure(value) <= width:
+            return value
+        lo, hi = 0, len(value)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if measure(value[:mid] + "…") <= width:
+                lo = mid
+            else:
+                hi = mid - 1
+        return value[:lo] + "…"
+
+    def fit(_=None, *, data=False):
+        nonlocal cells, layout
         if not tree.winfo_ismapped():
             return
-        for (row, column), value in tree.full_cells.items():
-            width = tree.column(column, "width") - 16
+        widths = {"#" + str(i + 1): tree.column("#" + str(i + 1), "width") - 16 for i in columns}
+        metrics = _font_key(tree, "TkDefaultFont")
+        if not data and layout == (widths, metrics):
+            return
+        next_cells = {}
+        for key, value in tree.full_cells.items():
+            row, col = key
+            stamp = value, widths[col], metrics
+            cached = cells.get(key)
+            visible = cached[1] if cached and cached[0] == stamp else shorten_to(value, widths[col])
+            if tree.set(row, col) != visible:
+                tree.set(row, col, visible)
+            next_cells[key] = stamp, visible
+        # Bound the cache to the current table, never to the number of names or resizes.
+        cells, layout = next_cells, (widths, metrics)
 
-            def measure(label):
-                return int(tree.tk.call("font", "measure", "TkDefaultFont", label))
+    def resized(_):
+        nonlocal pending
+        if pending is None:
+            pending = tree.after_idle(finish)
 
-            if measure(value) > width:
-                n = 0
-                while n < len(value) and measure(value[: n + 1] + "…") <= width:
-                    n += 1
-                value = value[:n] + "…"
-            if tree.set(row, column) != value:
-                tree.set(row, column, value)
+    def finish():
+        nonlocal pending
+        pending = None
+        fit()
 
     def shorten(records):
+        nonlocal layout
         tree.full_cells = {
             (row, "#" + str(i + 1)): str(values[i]) for row, values, _ in records for i in columns
         }
-        fit()
+        layout = None
+        fit(data=True)
 
     tree.shorten = shorten
-    for event in ("<Map>", "<Configure>", "<ButtonRelease-1>"):
-        tree.bind(event, fit, add="+")
+    tree.fit_columns = fit
+    for event in ("<Map>", "<Configure>", "<<ThemeChanged>>"):
+        tree.bind(event, resized, add="+")
+    tree.bind("<ButtonRelease-1>", resized, add="+")
+    tree.bind("<Destroy>", lambda _: tree.after_cancel(pending) if pending else None, add="+")

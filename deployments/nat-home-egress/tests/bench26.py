@@ -295,7 +295,8 @@ def io_run():
         with patch.object(
             sources, "check_version", delay(sources.check_version) if slow else sources.check_version
         ):
-            app.node_picker()
+            with patch.object(sources, "profiles", delay(sources.profiles) if slow else sources.profiles):
+                measure(label("picker"), app.node_picker)
             picker = app.extra_picker
             picker.tree.selection_set("7")
             picker.assign_group("HOME")
@@ -313,7 +314,10 @@ def io_run():
         app.refresh()
         settle()
         # Includes the real write, reload, post-publication archive and scan.
-        plan = app.draft.plan()
+        plans = []
+        with patch.object(app, "review", plans.append):
+            measure(label("preview"), lambda: app.preview_scope({app.draft.sid}, False))
+        plan, = plans
         with patch.object(publish, "scan", delay(publish.scan) if slow else publish.scan):
             measure(label("save"), lambda: app.write_plan(plan, []))
             assert not app.draft.dirty and app.draft.base == publish.state(app.folder)["active"]

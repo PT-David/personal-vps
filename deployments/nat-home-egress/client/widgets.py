@@ -394,6 +394,7 @@ def sync(t, records, select=None, reveal=False):
     """Update by ID, leaving selection and both scroll positions intact whenever possible."""
     _tips(t).hide(t)
     records = list(records)
+    unchanged = getattr(t, "_rows", None) == records
     keys = [key for key, _, _ in records]
     new = set(keys)
     old = t.get_children()
@@ -401,6 +402,17 @@ def sync(t, records, select=None, reveal=False):
     x = t.xview()[0] if old else 0
     selected = t.selection() if select is None else select
     focus = t.focus()
+    if unchanged and tuple(keys) == old:
+        keep = [k for k in selected if k in new]
+        if tuple(keep) != t.selection():
+            t.selection_set(keep)
+            if keep:
+                t.focus(focus if focus in keep else keep[0])
+        if reveal and keep:
+            t.see(keep[0])
+        if hasattr(t, "shorten"):
+            t.fit_columns()
+        return
     obsolete = [k for k in old if k not in new]
     if obsolete:
         t.delete(*obsolete)
@@ -425,6 +437,7 @@ def sync(t, records, select=None, reveal=False):
         t.see(selected[0])
     if hasattr(t, "shorten"):
         t.shorten(records)
+    t._rows = records
 
 
 class Dialog(tk.Toplevel):
