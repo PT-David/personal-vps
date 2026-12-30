@@ -55,16 +55,26 @@ def inherit(previous, manifest, version, before, after):
 
 
 def _dns(configuration):
+    # Distinguish an actual change of priority (before/after business rules)
+    # from the row-number shift caused by adding a routing-only condition.
+    rules = configuration.get("routing", {}).get("rules", [])
+    devices = [i for i in configuration.get("inbounds", []) if i["tag"] == "tun"]
+    prefix = 5 if devices else 0
+    controls = []
+    business_seen = False
+    for pos, rule in enumerate(rules):
+        if pos < prefix:
+            if rule.get("outboundTag") == "dns":
+                controls.append(("guard", rule))
+        elif any(t.startswith("direct-dns") or t == "dns-module" for t in rule.get("inboundTag", [])):
+            controls.append(("after" if business_seen else "before", rule))
+        else:
+            business_seen = True
     return (
         configuration.get("dns"),
         configuration.get("fakedns"),
-        [i.get("settings", {}).get("dns") for i in configuration.get("inbounds", []) if i["tag"] == "tun"],
-        [
-            (pos, r)
-            for pos, r in enumerate(configuration.get("routing", {}).get("rules", []))
-            if r.get("outboundTag") == "dns"
-            or any(t.startswith("direct-dns") or t == "dns-module" for t in r.get("inboundTag", []))
-        ],
+        [i.get("settings", {}).get("dns") for i in devices],
+        controls,
     )
 
 

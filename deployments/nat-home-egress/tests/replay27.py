@@ -110,7 +110,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 3:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(sys.argv[1])
-            folder = Path(tmp) / path.stem
+            folder = Path(tmp).resolve(strict=True) / path.stem
             with zipfile.ZipFile(path) as z:
                 assert not z.testzip() and all(
                     (folder / n).resolve().is_relative_to(folder) for n in z.namelist()

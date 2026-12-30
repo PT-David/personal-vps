@@ -850,6 +850,9 @@ class App:
             message = verification_ui.REASONS[code] + "。" + message
         if not missing and status and d.mode_dirty(mid):
             message = "本组合有草稿，以下说明针对已生成版。" + message
+        if mode.get("tun_of") and status == "bound":
+            message = ("仅在可恢复的隔离 Windows 试用。只关 TUN 开关可能仍有原生入口，返回时先选普通版重启服务。"
+                       + ("" if code in ("other", "ordinary", None) else message))
         self.instructions.set(message)
         if status == "bound" and code == "ready":
             brief = "正在使用，配置一致"
@@ -866,6 +869,8 @@ class App:
             }.get(status, "请先保存并生成")
         if code == "ready" and self.report.get("sourceChanges"):
             brief = "正在使用，其他节点有变化"
+        if mode.get("tun_of") and status == "bound" and code in ("other","ordinary",None,"ready"):
+            brief = ("已匹配文件，接管未验证" if code == "ready" else "实验版已绑定，仅限隔离试用")
         if missing:
             brief = "编辑组合，补齐" + "、".join(exits[t] for t in missing) + "线路"
         self.instruction.configure(

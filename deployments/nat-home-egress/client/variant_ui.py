@@ -70,7 +70,7 @@ def attach(win, app, mid):
             lambda value: preview(app, *value),
         )
 
-    action = button(win.actions, "增加 TUN 版", start, "Action", "add_tun")
+    action = button(win.actions, "增加 TUN 版", start, None, "add_tun")
     hint(action, "实验功能。先核对版本和普通版加载状态。确认后只生成一个本地文件，不切换节点。")
     win.fit()
 
@@ -139,6 +139,6 @@ def receipt(app, mid):
         app.show_file()
         status.configure(text="已复制路径。请在 v2rayN 的浏览窗口中粘贴。", style="Accent.TLabel")
 
-    button(win.actions, "复制导入路径", copy, "Action", "copy_path")
+    button(win.actions, "复制导入路径", copy, None, "copy_path")
     win.actions.children["cancel"].pack_forget()
     win.present("知道了", win.destroy)

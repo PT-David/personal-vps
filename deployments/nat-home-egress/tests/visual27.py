@@ -105,7 +105,7 @@ def main(out):
         run("old", "seed", 100)
         for scale in (100, 150):
             for key in ("old", "new"):
-                run(key, "shots", scale)
+                run(key, "warm", scale)  # includes the long-name capture after an actual edit
         save(out, "comparison", audit(out))
 
 

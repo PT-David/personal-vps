@@ -201,6 +201,9 @@ def conclusion(data, verified):
             "TUN 开关与文件不一致",
             "GUI 已关 TUN，文件仍有原生入口。请先选普通版并重启服务，再核对网卡、路由和 DNS。",
         )
+    if native_files["runtime"] == "有" and native_tun.PARTIAL in data["families"]["runtime"]:
+        note = "副本和运行文件不一致。" if data["runtimeMatch"] == MISMATCH else ""
+        return ("TUN 路由只覆盖部分地址", note + "请先回普通版重载，核对完整前缀及在用地址族。不要关闭防护。")
     if MISMATCH in (data["generatedMatch"], data["runtimeMatch"]):
         return (
             "生成版、副本或运行文件不一致",
@@ -208,8 +211,6 @@ def conclusion(data, verified):
         )
     device = data["families"]["device"]
     if native_files["runtime"] == "有":
-        if native_tun.PARTIAL in data["families"]["runtime"]:
-            return ("TUN 路由只覆盖部分地址", "请先回普通版重载，核对完整前缀及在用地址族。不要关闭防护。")
         if device == "未见在用":
             return ("有 TUN 入口，未见在用网卡", "请回普通版重载，核对权限、服务日志和网络恢复状态。")
     elif native_files["runtime"] == ABSENT and device == "见在用":

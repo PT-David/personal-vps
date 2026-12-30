@@ -216,7 +216,7 @@ class Panel(Dialog):
             wraplength=805,
         )
         table.bind("<<TreeviewSelect>>", self.select)
-        initial = "tun" if "tun" in tags and "TUN 开关" in data["summary"] else "socks"
+        initial = "tun" if "tun" in tags and "TUN" in data["summary"] else "socks"
         table.selection_set(initial)
         table.focus(initial)
         self.select()

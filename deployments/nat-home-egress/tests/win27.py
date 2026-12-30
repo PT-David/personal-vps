@@ -185,7 +185,6 @@ def selective(root, folder, record, evidence, *, restore=False):
     import editor
     import publish
     import verify_windows as verify
-    from test_workbench import site
 
     hy, child = record["parent"], record["child"]
     observed = verify.running(folder, hy)
@@ -217,7 +216,8 @@ def selective(root, folder, record, evidence, *, restore=False):
     record["grants"] = inventory(folder)[1]
     d = editor.Draft(folder)
     p = deepcopy(d.p)
-    editor.edit_rule(p, site("one-more.example", "HOME"), index=2)
+    # Include a real DNS policy change in this preview as well as routing.
+    editor.edit_rule(p, dict(enabled=True, domain=["full:one-more.example"], outboundTag="HOME"), index=2)
     d.change(p)
     ui = desktop.Driver(folder, evidence)
     try:
@@ -254,6 +254,64 @@ def selective(root, folder, record, evidence, *, restore=False):
         ui.app.close()
     del ui
     gc.collect()
+
+
+def stopped_fixture(evidence):
+    """Isolated synthetic files only. No WPF or running TUN exists in this phase."""
+    from unittest.mock import patch
+    import sources
+    import verify_windows as verify
+    from common import atomic, file_json
+    from test_variants27 import Options
+    from test_workbench import snapshot
+
+    fx = Options()
+    try:
+        fx.setUp()
+        child = fx.add()
+        fx.app["TunModeItem"]["EnableTun"] = True
+        fx.activate(child)
+        live = sources.live_path(fx.root)
+        for label in ("absent", "partial", "mismatch"):
+            if label == "partial":
+                cfg = file_json(live)
+                cfg["inbounds"][-1]["settings"]["autoSystemRoutingTable"].append("2001:db8::/64")
+                atomic(live, cfg)
+            elif label == "mismatch":
+                fx.app["TunModeItem"]["EnableTun"] = False
+                fx.activate(child)
+            before = snapshot(fx.root.parent)
+            with patch.object(verify, "owner", return_value=fx.seen.return_value):
+                ui = desktop.Driver(fx.folder, evidence)
+                try:
+                    ui.app.paint_home(child)
+                    ui.app.check.invoke()
+                    ui.wait()
+                    data = ui.app.report["inboundCheck"]
+                    assert data["traffic"] == "未核实" and data["families"]["device"] == "未见在用"
+                    assert {"absent": "未见在用", "partial": "部分", "mismatch": "开关与文件"}[label] in data[
+                        "summary"
+                    ]
+                    if label == "partial":
+                        assert data["families"]["runtime"][1] == "局部覆盖"
+                        assert "不一致" in data["action"]
+                    ui.app.entry_link.invoke()
+                    ui.wait()
+                    ui.scope().entries.selection_set("tun")
+                    ui.wait()
+                    ui.snap("win-entry-" + label)
+                    ui.click("ok")
+                finally:
+                    ui.app.close()
+            assert snapshot(fx.root.parent) == before
+            del ui
+            gc.collect()
+        print(
+            "win27 stopped synthetic TUN files, simulated ownership only, no interface, partial IPv6, switch conflict",
+            flush=True,
+        )
+    finally:
+        fx.doCleanups()
 
 
 def main():
@@ -319,6 +377,7 @@ def main():
 
         official.run(root, port, ready)
     assert record["child"]
+    stopped_fixture(evidence)
     print(
         "win27 complete; no device, administrative request, system proxy change or TUN traffic test",
         flush=True,

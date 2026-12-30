@@ -380,6 +380,91 @@ class Options(Synthetic, unittest.TestCase):
         self.assertEqual(originals, {k: p.read_bytes() for k, p in self.copies.items()})
         self.assertTrue(editor.Draft(self.folder).dirty)
 
+    def test_protected_companion_must_be_present_and_checked_in_both_rows(self):
+        import native_tun
+
+        companion = self.root / "bin/sing_box/sing-box.exe"
+        companion.parent.mkdir(parents=True, exist_ok=True)
+        companion.write_bytes(b"fixture")
+        with self.assertRaisesRegex(Refused, "保护|防护"):
+            native_tun.validate_guards(native_tun.guard_rules(), self.root)
+        rules = native_tun.guard_rules(str(companion))
+        self.assertRaises(Refused, native_tun.validate_guards, rules, self.root)
+        with patch.object(native_tun, "checked_file") as verify:
+            native_tun.validate_guards(rules, self.root)
+            verify.assert_called_once_with(companion, native_tun.SING, "sing-box")
+            rules[3]["process"].remove(str(companion))
+            self.assertRaises(Refused, native_tun.validate_guards, rules, self.root)
+
+    def test_closed_or_retained_import_file_cannot_move_between_grants(self):
+        import variants
+
+        d, plan = variants.prepare(self.d, self.hy)
+        hy_record = publish.managed(self.folder)[self.hy]
+        child = plan["addition"]
+        d.publish(plan, [], True)
+        before = snapshot(self.folder.parent)
+        with self.assertRaises(Refused):
+            publish.enroll(self.folder, child, hy_record["id"], True)
+        self.assertEqual(before, snapshot(self.folder.parent))
+        self.bind([child])
+        rec = publish.managed(self.folder)[child]
+        old = self.copies[child].read_bytes()
+        self.copies[child].write_bytes(self.copies[self.hy].read_bytes())
+        outside = snapshot(self.folder.parent)
+        self.assertRaises(Refused, publish.apply, self.folder, child, True)
+        self.assertRaises(Refused, d.plan)
+        self.assertEqual(outside, snapshot(self.folder.parent))
+        row = publish.scan(self.folder)[child]
+        self.assertEqual(row["status"], "drift")
+        self.assertIsNone(row["copy_stamp"])
+        self.assertEqual(publish.managed(self.folder)[child], rec)
+        self.copies[child].write_bytes(old)
+        self.assertEqual(publish.scan(self.folder)[child]["status"], "bound")
+
+    def test_history_cleanup_keeps_independent_native_backup_and_binding(self):
+        import history
+
+        child = self.add()
+        baseline = self.copies[child].read_bytes()
+        d = self.d
+        for i in range(6):
+            p = deepcopy(d.p)
+            editor.edit_rule(p, test_workbench.site(f"example-{i}.test", "HOME"), index=0)
+            d.change(p)
+            d.publish(d.plan(), [self.hy, child] if i == 0 else [self.hy], True)
+        outside = snapshot(self.root)
+        grant = publish.managed(self.folder)[child]
+        plan = history.preview(self.folder, 1)
+        self.assertGreater(plan["drop_versions"], 0)
+        self.assertEqual(history.cleanup(self.folder, plan, True)["freed"], plan["free"])
+        self.assertEqual(snapshot(self.root), outside)
+        self.assertEqual(grant, publish.managed(self.folder)[child])
+        for field in ("version", "old_version"):
+            directory, _, info = publish.revision(self.folder, grant[field])
+            self.assertTrue(info["artifacts"][child]["native"])
+        self.assertTrue(publish.apply(self.folder, child, True, restore=True))
+        self.assertEqual(self.copies[child].read_bytes(), baseline)
+        self.assertEqual(len(editor.Draft(self.folder).saved["modes"]), 4)
+
+    def test_routing_only_position_is_not_reported_as_dns_change(self):
+        import artifacts
+
+        child = self.add()
+        p = deepcopy(self.d.p)
+        editor.edit_rule(p, test_workbench.site("routing-only.test", "HOME"), index=0)
+        self.d.change(p)
+        self.assertFalse(any(row["dns"] for row in self.d.plan()["entries"].values()))
+        p = deepcopy(self.d.p)
+        editor.edit_rule(p, dict(enabled=True, domain=["full:resolver.test"], outboundTag="direct"), index=0)
+        self.d.change(p)
+        self.assertTrue(all(row["dns"] for row in self.d.plan()["entries"].values()))
+        cfg = file_json(self.copies[child])
+        changed = deepcopy(cfg)
+        rules = changed["routing"]["rules"]
+        rules.append(rules.pop(5))
+        self.assertTrue(artifacts.changes({child: cfg}, {child: changed})[child]["dns"])
+
     def test_shared_preview_defers_a_native_copy_and_describes_every_file(self):
         import workbench_ui
 

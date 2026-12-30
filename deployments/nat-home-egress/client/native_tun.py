@@ -167,6 +167,12 @@ def guard_rules(companion=""):
 def validate_guards(guards, data):
     require(len(guards) == 5, GUARD_ERROR)
     expected = guard_rules()
+    installed = [
+        data / "bin/sing_box" / name
+        for name in ("sing-box.exe", "sing-box-client.exe")
+        if os.path.lexists(data / "bin/sing_box" / name)
+    ]
+    require(len(installed) <= 1, GUARD_ERROR)
     for n, actual in enumerate(guards):
         require(isinstance(actual, dict) and actual.get("type", "field") == "field", GUARD_ERROR)
         clean = {k: v for k, v in actual.items() if k != "type"}
@@ -180,15 +186,9 @@ def validate_guards(guards, data):
             )
             extras = [s for s in proc if s not in ("self/", "xray/")]
             require(len(proc) == len(extras) + 2 and len(extras) <= 1, GUARD_ERROR)
-            if extras:
-                path = Path(extras[0])
-                require(
-                    path in {data / "bin/sing_box" / name for name in ("sing-box.exe", "sing-box-client.exe")}
-                    and path.is_file()
-                    and path.resolve() == path,
-                    GUARD_ERROR,
-                )
-                checked_file(path, SING, "sing-box")
+            require([Path(path) for path in extras] == installed, GUARD_ERROR)
+            if extras and n == 2:
+                checked_file(installed[0], SING, "sing-box")
             require(sorted(proc) == sorted([*expected[n]["process"], *extras]), GUARD_ERROR)
             clean["process"] = expected[n]["process"]
         require(clean == expected[n], GUARD_ERROR)
