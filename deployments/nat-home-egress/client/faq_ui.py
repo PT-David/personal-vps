@@ -230,6 +230,7 @@ class Panel(Dialog):
         if self.previous and self.previous.winfo_exists() and _focused_child(self):
             self.previous.focus_set()
         super().destroy()
+        self.query = self.total = None  # Release Tcl variables on the owning thread.
 
 
 def show(app, query="", parent=None):

@@ -310,6 +310,43 @@ class Workers(unittest.TestCase):
         picker.done()
         self.assertEqual(len(app.p["nodes"]), 7)
 
+    def test_home_reopens_unchanged_rules_with_a_valid_row_index(self):
+        root, app, idle = self.open_gui()
+        app.tabs.select(0)
+        app.paint_home(app.book.mid)
+        idle()
+        for _ in range(2):
+            app.open_rules()
+            idle()
+            book = app.book
+            rid = app.p["rule_ids"][0]
+            self.assertEqual(book.tree.get_children()[0], rid)
+            self.assertEqual(book.position, {k: i for i, k in enumerate(app.p["rule_ids"])})
+            book.tree.selection_set(rid)
+            idle()
+            book.edit_btn.invoke()
+            idle()
+            self.assertEqual(root.grab_current().winfo_name(), "rule_edit")
+            root.grab_current().destroy()
+            app.tabs.select(0)
+            idle()
+
+    def test_help_and_inbound_dialog_release_variables_before_workers(self):
+        import faq_ui
+        import inbound_ui
+        import verify_windows
+
+        root, app, idle = self.open_gui()
+        app.report, _, _ = verify_windows.inspect_desktop(app.folder, app.p["location"])
+        panel = inbound_ui.Panel(app, root, app.report["inboundCheck"])
+        idle()
+        faq = faq_ui.show(app, "嗅探", panel)
+        idle()
+        variables = [weakref.ref(v) for v in (faq.query, faq.total, panel.caption, panel.note)]
+        faq.destroy()
+        panel.destroy()
+        self.assertEqual([r() is None for r in variables], [True] * 4)
+
     def test_continuous_entry_and_dropdown_do_not_drop_final_selection(self):
         root, app, idle = self.open_gui()
         app.tabs.select(2)

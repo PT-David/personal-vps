@@ -335,7 +335,7 @@ class App:
         visible = self.tabs.index("current")
         if changed or node_ids is not None or visible == 1:
             self.draw_nodes(node_ids)
-        if changed or rule_ids is not None or visible == 2:
+        if changed or self.book.search_rows is None or rule_ids is not None or visible == 2:
             self.book.refresh(rule_ids)
         self._rendered = d.project, (d.base, d.token, d.sid, d.warning, self.book.mid)
         self.settings_state(controls)

@@ -255,6 +255,7 @@ class RuleBook:
         self.last = []
         self.reveal = None
         self.position = {}
+        self.search_rows = None
 
     def choose(self, sid, mid=None):
         self.app.draft.select(sid)
