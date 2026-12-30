@@ -1,0 +1,75 @@
+name: Workbench controlled verification
+on:
+  push:
+    branches: [codex/workbench-controlled-acceptance]
+    paths:
+      - deployments/nat-home-egress/tests/lab28/**
+      - .github/workflows/workbench-lab.yml
+permissions:
+  contents: read
+
+jobs:
+  no-device:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: deployments/nat-home-egress
+      - name: Check the official Windows bundle and locate its Xray
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'upstream.zip'
+          $dir = Join-Path $env:RUNNER_TEMP '官方 程序'
+          Invoke-WebRequest -Uri 'https://github.com/2dust/v2rayN/releases/download/7.25.6/v2rayN-windows-64.zip' -OutFile $zip
+          $expected = '9b94718c2a214a246b04dec84b9a27f1' + 'f0ced8489c2dd25eb80a0fbb806bd13f'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Unexpected release digest' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $app = @(Get-ChildItem -Recurse -LiteralPath $dir -Filter v2rayN.exe)
+          if ($app.Count -ne 1) { throw 'Unexpected release layout' }
+          $core = Join-Path $app[0].DirectoryName 'bin/xray/xray.exe'
+          if (!(Test-Path -LiteralPath $core)) { throw 'Missing Xray executable' }
+          "P3_CORE=$core" >> $env:GITHUB_ENV
+          "P3_BUNDLE=1" >> $env:GITHUB_ENV
+      - name: Check and extract the exact review archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = 'deployments/nat-home-egress/tests/lab28'
+          $package = Join-Path $env:RUNNER_TEMP '验证 28'
+          python -I -B -X utf8 "$repo/bundle28.py" "$repo/Workbench-validation-28.zip" --extract $package
+          if ($LASTEXITCODE -ne 0) { throw 'Validation package differs from the reviewed tree' }
+      - name: Observe WPF, ordinary SOCKS, local protocol receivers and stop conditions
+        shell: pwsh
+        timeout-minutes: 17
+        env:
+          LAB28_CONTEXT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          $env:TMPDIR = $env:RUNNER_TEMP
+          $lab = Join-Path $env:RUNNER_TEMP '验证 28/tests/lab28'
+          $out = Join-Path $env:RUNNER_TEMP 'evidence28'
+          python -I -B -X utf8 "$lab/run28.py" $out
+          if ($LASTEXITCODE -ne 0) { throw 'The isolated lab stopped. Do not claim acceptance.' }
+          python -I -B -X utf8 "$lab/checks28.py" $out
+          if ($LASTEXITCODE -ne 0) { throw 'Receipt mutation checks failed' }
+      - name: Retain only published synthetic controls and captured client areas
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence28
+          path: |
+            ${{ runner.temp }}/evidence28/controls.json
+            ${{ runner.temp }}/evidence28/receipts.json
+            ${{ runner.temp }}/evidence28/ordinary.json
+            ${{ runner.temp }}/evidence28/win-ordinary.png
+            ${{ runner.temp }}/evidence28/win-four.png
+            ${{ runner.temp }}/evidence28/win-bound.png
+            ${{ runner.temp }}/evidence28/ordinary-returned.png
+            ${{ runner.temp }}/evidence28/windows-paths.png
+            ${{ runner.temp }}/evidence28/windows-recovery.png
+          retention-days: 10
+          if-no-files-found: error
