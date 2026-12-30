@@ -82,7 +82,9 @@ class Request:
         finally:
             if approval:
                 approval.answer.set()
-            poll = None  # Break the timer closure on the interpreter thread.
+            # Future.result() can keep this frame in the exception traceback. Drop the
+            # Tk variable here so a later worker GC cannot run its Tcl finalizer.
+            poll = complete = job = None
             app.busy, app.node_task = False, None
             if self.closed:
                 root.after_idle(app.close)

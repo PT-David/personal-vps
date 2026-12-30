@@ -8,6 +8,7 @@ import time
 import tkinter as tk
 import tkinter.font as fonts
 import unittest
+import weakref
 from unittest.mock import patch
 
 import common
@@ -219,6 +220,27 @@ class Workers(unittest.TestCase):
         self.assertEqual(check.call_count, 1)
         self.assertFalse(app.error)
         self.assertEqual(len(app.p["nodes"]), 7)
+
+    def test_exception_traceback_does_not_retain_a_tk_variable_for_the_worker_gc(self):
+        root, app, picker = self.picker()
+        refs = []
+        wait = root.wait_variable
+
+        def note(token):
+            refs.append(weakref.ref(token))
+            wait(token)
+
+        with patch.object(root, "wait_variable", new=note):
+            with patch.object(sources, "profiles_unchanged", return_value=False):
+                try:
+                    picker.done()
+                except Refused as exc:
+                    # The error can still be in the confirmation callback's traceback.
+                    self.assertIn("期间", str(exc))
+                    self.assertTrue(refs)
+                    self.assertTrue(all(ref() is None for ref in refs))
+                else:
+                    self.fail("stale source accepted")
 
     def test_external_draft_during_check_is_not_overwritten(self):
         root, app, picker = self.picker()
