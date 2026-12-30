@@ -22,6 +22,9 @@ LABELS = {
     "v6-numeric": "B",
     "direct-control": "direct",
     "udp443-denied": "block",
+    "h3-no-proxy": "bypass",
+    "h3-sniff-off": "A",
+    "h3-visible-name": "B",
     "quic-initial-denied": "block",
     "quic-initial-lab-port": "B",
     "ordinary-still-active": "B",
@@ -74,7 +77,7 @@ def expected(stock, ipv6):
         target.update((combo, via, case) for case in items)
 
     if not stock:
-        add("control", NONE, "no-proxy-before", "no-proxy-after")
+        add("control", NONE, "no-proxy-before", "no-proxy-after", "h3-no-proxy")
         if ipv6:
             add("control", NONE, "no-proxy-v6-before", "no-proxy-v6-after")
     for combo in ("VLESS", "HY2") if stock else ("VLESS", "HY2", "HY2-hop", "MULTI"):
@@ -100,6 +103,7 @@ def expected(stock, ipv6):
                     "v6-numeric",
                     "direct-control",
                     "udp443-denied",
+                    "h3-visible-name",
                 )
             if combo == "HY2":
                 add(
@@ -116,7 +120,7 @@ def expected(stock, ipv6):
             add(combo + "-upstream-down", TAG, "upstream-down", "other-exit-remains")
     if not stock:
         add("VLESS-swapped", TAG, "new-stream-after-swap")
-        add("VLESS-sniff-off", TAG, "visible-not-read")
+        add("VLESS-sniff-off", TAG, "visible-not-read", "h3-sniff-off")
         for _ in range(2):
             add("HY2-hop", TAG, "existing-stream-after-hop", "new-stream-across-hop")
     return target
@@ -169,12 +173,22 @@ def audit_rows(rows, stock, ipv6):
                 assert signal.endswith("+no-receipt") or signal == "no-datagram"
         else:
             assert row["received"] == want
-            if not is_dns and "stream" not in row:
+            if case.startswith("h3-"):
+                assert row["traffic"] == "http3" and row["status"] == 200 and row["hostname_verified"] is True
+                assert row["alpn"] == "h3" and row["quic_version"] == 1 and len(row["datagrams"]) == 2
+                assert min(row["datagrams"]) > 0 and signal == "h3-both-handshakes-and-id"
+            elif not is_dns and "stream" not in row:
                 assert signal == (
                     "exact-payload" if case == "quic-initial-lab-port" else "receiver-id-and-response"
                 )
         if via in (ORD, TAG) and not is_dns and "stream" not in row:
-            fallback = case in ("visible-not-read", "other-sni", "no-visible-domain", "resolved-ip-no-name")
+            fallback = case in (
+                "h3-sniff-off",
+                "visible-not-read",
+                "other-sni",
+                "no-visible-domain",
+                "resolved-ip-no-name",
+            )
             assert row["core_out"] == ("B" if want == "unavailable" else want)
             assert row["core_match"] == (">>" if fallback else "->")
             assert row["decision"] == ("default" if fallback else "rule")
@@ -206,7 +220,7 @@ def audit(folder):
         and not controls["wpf_tun_selected"]
     )
     assert controls["timeout_probe"] == "own-child-listener-released" and controls["ppm"] == "deferred"
-    assert controls["protocol"] == "26.10.10" and controls["quic"] == "Initial only"
+    assert controls["protocol"] == "26.10.10" and controls["quic"] == "Initial + H3 GET with qh3 2.1.2"
     core = controls["core"]
     assert core["invalid_start_exit"] and core["conflicting_start_exit"] and core["prior_socks_replied"]
     assert core["isolated_process_stop"] == "listener-closed"

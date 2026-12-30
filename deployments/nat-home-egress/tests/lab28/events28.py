@@ -104,7 +104,7 @@ def exercise(dest):
         ipv6="direct-loopback-plus-SOCKS-metadata"
         if any(r["received"] == "bypass-v6" for r in rows)
         else "SOCKS-metadata-only",
-        quic="Initial only",
+        quic="Initial + H3 GET with qh3 2.1.2",
         protocol="26.10.10",
         wpf="7.25.6" if WINDOWS else None,
     )

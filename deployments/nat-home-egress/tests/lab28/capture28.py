@@ -44,7 +44,7 @@ def paths(rows, ordinary, controls):
     add(ordinary, "VLESS", STOCK, "specified-a", "域名 A")
     add(ordinary, "HY2", STOCK, "specified-b", "域名 B")
     add(rows, "HY2", NONE, "no-proxy-during-listener", "域名 B")
-    add(rows, "VLESS", ORD, "other-sni", "其他域名")
+    add(rows, "VLESS", ORD, "h3-visible-name", "HTTP/3 GET")
     add(rows, "VLESS", TAG, "sni-denied", "限制域名")
     add(rows, "HY2", TAG, "only-http-host", "HTTP Host")
     add(rows, "HY2", TAG, "resolved-ip-no-name", "解析后无域名")

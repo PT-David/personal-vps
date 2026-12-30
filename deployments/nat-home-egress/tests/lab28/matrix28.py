@@ -317,6 +317,24 @@ class Ledger:
             self.tcp("application-resolved-ip", "b", "B", "rule", dns=path)
             self.tcp("resolved-ip-no-name", None, "A", "default", tls=False, dns=path)
 
+    def http3(self, *, fallback=False):
+        from http328 import request
+
+        marker = self.marker()
+        actual, counts = request(self.lab, self.port, marker)
+        if self.port:
+            case = "h3-sniff-off" if fallback else "h3-visible-name"
+            expected = "A" if fallback else "B"
+            decision = "default" if fallback else "rule"
+        else:
+            case = "h3-no-proxy"
+            expected = "bypass"
+            decision = "no-proxy"
+        self.record(
+            case, expected, actual, decision, traffic="http3", marker=marker, signal="h3-both-handshakes-and-id"
+        )
+        self.rows[-1].update(status=200, alpn="h3", quic_version=1, datagrams=counts, hostname_verified=True)
+
     def finish(self):
         assert not self.lab.failures and not ready(self.lab.udp, 0.15)
         assert len(self.lab.starts) + self.reused == len(self.lab.records)
@@ -382,6 +400,7 @@ def exercise(dest, check=lambda _: None):
         lab = Lab(all_tests)
         log = Ledger(lab, dest)
         log.tcp("no-proxy-before", "b", "bypass", "no-proxy")
+        log.http3()
         if lab.v6_port:
             log.tcp("no-proxy-v6-before", "b", "bypass-v6", "no-proxy", ipv6=True)
         for kind in ("VLESS", "HY2", "HY2-hop", "MULTI"):
@@ -414,6 +433,7 @@ def exercise(dest, check=lambda _: None):
                                 log.tcp("v6-numeric", "b", "B", "rule", ipv6=True)
                                 log.tcp("direct-control", "local", "direct", "rule")
                                 log.datagram("udp443-denied", log.marker().encode(), "block")
+                                log.http3()
                             if kind == "HY2":
                                 log.resolve()
                                 log.resolve(nx=True)
@@ -428,6 +448,7 @@ def exercise(dest, check=lambda _: None):
                         check("VLESS-new-after-swap")
                     with stage(log, loc, clients, kind + "-sniff-off", True, sniff=False):
                         log.tcp("visible-not-read", "b", "A", "default")
+                        log.http3(fallback=True)
                     with stage(log, loc, clients, kind + "-upstream-down", True, down=True):
                         log.tcp("upstream-down", "b", "unavailable", "rule", tag="HOME")
                         log.tcp("other-exit-remains", "a", "A", "rule")

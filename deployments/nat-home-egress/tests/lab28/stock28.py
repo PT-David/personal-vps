@@ -4,6 +4,7 @@ from contextlib import ExitStack, closing
 import gc
 import os
 from pathlib import Path
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -45,11 +46,24 @@ class Fixture:
         assert not files
         self.folder = self.root.parent / "组合快照"
         with ExitStack() as hold:
-            self.port = port_pair(hold)
+            self.initial_port = port_pair(hold)
         self.current = None
         self.before = None
         self.modes = {}
         self.count = 0
+
+    @staticmethod
+    def free_group(port):
+        with ExitStack() as hold:
+            try:
+                for offset in (0, 1, 2, 3, 4, 5, 6, 7):
+                    for transport in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                        f = hold.enter_context(socket.socket(type=transport))
+                        f.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                        f.bind((LOCAL, port + offset))
+            except OSError:
+                return False
+            return True
 
     def populate(self, lab):
         # Prior to the first launch only. The six-row template was created in this private copy.
@@ -187,6 +201,11 @@ class Fixture:
         for protocol in ("VLESS", "HY2"):
             lab.endpoints(servers, ("A", "B"), protocol)
         log = Ledger(lab, self.dest / "ordinary.json")
+        # Windows may allocate sequential ephemeral ports to the UDP/TCP monitors.
+        # Request ordinary sockets only after all protocol receivers have bound theirs.
+        print("stock28 early reservation still free", self.free_group(self.initial_port), flush=True)
+        self.port = next((v for _ in range(48) if self.free_group(v := 18000 + secrets.randbelow(12000))), None)
+        assert self.port and self.free_group(self.port)
         self.populate(lab)
         self.select(None)
         try:

@@ -11,7 +11,7 @@ PIN = "4f0a46930eae55e7961be8f87b0bb36f0c39f257ec5ff192038b320524438986"
 REUSED = """stage2.py sniff23.py dns27.py initial23.b64 official.py desktop.py interaction.py
 custom.ps1 independent.py win27.py""".split()
 LAB = """README.md run28.py matrix28.py audit28.py events28.py scope28.py observe28.ps1
-receivers28.py fixture28.py stock28.py capture28.py bundle28.py checks28.py""".split()
+receivers28.py fixture28.py stock28.py capture28.py bundle28.py checks28.py http328.py qh3-pins.txt""".split()
 FILES = sorted([VERSION] + ["tests/" + n for n in REUSED] + ["tests/lab28/" + n for n in LAB])
 
 

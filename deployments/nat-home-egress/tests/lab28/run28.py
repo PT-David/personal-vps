@@ -138,6 +138,22 @@ def launch_worker(mode, dest):
         if mode == "--canary":
             sleep_forever(dest)
         else:
+            # Extract one pinned binary wheel privately. No installation or OS trust-store changes.
+            directory = Path(os.environ["LAB28_WHEELS"]).resolve(strict=True)
+            if WINDOWS:
+                assert directory.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))
+            (wheel,) = directory.glob("qh3-2.1.2-*.whl")
+            expected = (
+                "50124ebfbd0b2d40dd1b0c31290dcc5a66be0e7d8a2cb515f2c8d00f17f40160"
+                if WINDOWS
+                else "0ff5c5185e9ac871e84251afea3bd8e5474929286348d0ae5ecfc155443e31b2"
+            )
+            assert hashlib.sha256(wheel.read_bytes()).hexdigest() == expected
+            with zipfile.ZipFile(wheel) as z:
+                z.extractall(root, [n for n in z.namelist() if n.startswith("qh3/")])
+            import qh3
+
+            assert Path(qh3.__file__).resolve().is_relative_to(Path(root).resolve())
             from events28 import exercise
 
             results = exercise(dest)

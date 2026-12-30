@@ -21,17 +21,19 @@ python -I -B -X utf8 tests/lab28/capture28.py <Windows证据目录>
 
 - `ordinary.json` 来自隔离 WPF 的普通 Custom。启用的是普通 VLESS 和普通固定 HY2。没有在 WPF 中选择 TUN 版。只用接收端取证的行不推断命中了哪条具体规则。
 - `receipts.json` 记录独立 Xray 实验。`SOCKS-ordinary` 是普通 mixed，`SOCKS-mixed-tag-tun` 将设备换为同标签的本机 mixed，**仍显式指定 SOCKS**。`no-proxy` 直接使用数值地址套接字，独立接收端可区分直连。`>>` 为默认，`->` 为规则命中。`none` 表示观察窗口内无回执，需结合核心决策、客户端结果和正对照判断。
-- 成功应用请求由接收端核对编号并原样返回。拒绝的 TLS 握手尚未发送应用编号，该编号只用来关联串行实验、核心记录和零收包检查。DNS 使用事务号，UDP 比对负载。QUIC 只回放受控 Initial，未验证浏览器完整握手。跳跃按同次运行中两端端口变化和原 TLS 流上的后续响应判定。
+- 成功应用请求由接收端核对编号并原样返回。拒绝的 TLS 握手尚未发送应用编号，该编号只用来关联串行实验、核心记录和零收包检查。DNS 使用事务号，UDP 比对负载。QUIC 同时回放受控 Initial，并通过 qh3 完成独立的 HTTP/3 GET。临时 CA 仅加入测试客户端，校验证书主机名、双侧 h3 协商、HTTP 200 和原编号回显。未运行真实浏览器。跳跃按同次运行中两端端口变化和原 TLS 流上的后续响应判定。
 - `controls.json` 只留系统版本、权限标志、状态计数、阶段和同一性结果。对比项包括适配器、接口、地址、活动路由、DNS、代理、系统防火墙配置与服务。未枚举所有 WFP 过滤器，不能排除采样间隙的瞬时变化。
 - 所有登录材料、TLS 证书、链路配置、数据库、原始日志和系统状态指纹均不作为证据发布。实验身份仅在运行时生成。测试使用专用合成数据和数值回环地址，不访问 IP 查询站。
 
 ## 复跑安全子集
 
-**Windows**　复用仓库 `.github/workflows/workbench-lab.yml` 的 Windows Server 2022 托管任务及其校验命令。以提交中的白名单核对 ZIP 后解到全新 `RUNNER_TEMP` 子目录。工作流核验 v2rayN 7.25.6 官方 x64 包、GUI、配套 Xray 26.10.10 和伴随核心。脚本仅管理自己创建的测试进程，不请求提升权限，不操作网络设置。不要在自托管机或日用 Windows 伪造这些环境变量。遇到基线不明、出现目标网卡、核心残留或系统字段漂移时立即停测，不继续请求。
+**Windows**　复用仓库 `.github/workflows/workbench-lab.yml` 的 Windows Server 2022 托管任务及其校验命令。另由 pip 下载按 SHA-256 固定的 qh3 2.1.2 测试轮包。仅解包至用完即清理的临时目录。沿用 Git for Windows 的 OpenSSL，不向系统安装证书。以提交中的白名单核对 ZIP 后解到全新 `RUNNER_TEMP` 子目录。工作流核验 v2rayN 7.25.6 官方 x64 包、GUI、配套 Xray 26.10.10 和伴随核心。脚本仅管理自己创建的测试进程，不请求提升权限，不操作网络设置。不要在自托管机或日用 Windows 伪造这些环境变量。遇到基线不明、出现目标网卡、核心残留或系统字段漂移时立即停测，不继续请求。
 
-**Linux 补充**　仅在专用临时目录、Python 3.12（含 Tk）、已核验的官方 Linux x64 Xray 26.10.10 上使用。核心 SHA-256 必须是 `4cca4de3ab8c16b3803a70e9ebe0570d2a72480c716d89aa91603ec568bf0f44`。将 `P3_CORE` 指到该二进制后执行下列命令。此路径没有 WPF、网卡与 Windows 系统状态证据。
+**Linux 补充**　仅在专用临时目录、Python 3.12（含 Tk）、OpenSSL 3、已核验的官方 Linux x64 Xray 26.10.10 上使用。核心 SHA-256 必须是 `4cca4de3ab8c16b3803a70e9ebe0570d2a72480c716d89aa91603ec568bf0f44`。将 `P3_CORE` 指到该二进制后执行下列命令。此路径没有 WPF、网卡与 Windows 系统状态证据。
 
 ```sh
+export LAB28_WHEELS="$(pwd)/lab-wheels"
+python3 -I -B -m pip --disable-pip-version-check download --no-cache-dir --no-deps --only-binary :all: --require-hashes -r tests/lab28/qh3-pins.txt -d "$LAB28_WHEELS"
 python3 -I -B -X utf8 tests/lab28/run28.py new-linux-receipts
 python3 -I -B -X utf8 tests/lab28/checks28.py new-linux-receipts
 ```
