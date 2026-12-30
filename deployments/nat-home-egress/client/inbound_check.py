@@ -181,8 +181,8 @@ def families(cfg, custom):
     return dict(
         system=system.summary(),
         device={None:native_tun.UNKNOWN, False:"未见在用", True:"见在用"}[system.device],
-        runtime=attempt(lambda: routes(cfg), unknown),
-        custom=attempt(lambda: routes(custom), unknown),
+        runtime=list(attempt(lambda: routes(cfg), unknown)),
+        custom=list(attempt(lambda: routes(custom), unknown)),
     )
 
 

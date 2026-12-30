@@ -499,16 +499,19 @@ class Options(Synthetic, unittest.TestCase):
         self.activate(child)
         with patch.object(self.verify, "owner", return_value=self.listener()):
             data = self.verify.inspect_all(self.folder, self.d.saved["location"])[0]["inboundCheck"]
+        import json
+
+        self.assertEqual(json.loads(json.dumps(data)), data)
         self.assertEqual(data["families"]["device"], "未见在用")
-        self.assertEqual(data["families"]["runtime"], (native_tun.FULL, native_tun.NONE))
+        self.assertEqual(data["families"]["runtime"], [native_tun.FULL, native_tun.NONE])
         self.assertIn("重载", data["action"])
         self.assertEqual(data["traffic"], "未核实")
         cfg = file_json(self.copies[child])
         cfg["inbounds"][-1]["settings"]["autoSystemRoutingTable"].append("2001:db8::/64")
         self.family.return_value = native_tun.Families(True, True, True, True)
         proof = inbound_check.families(cfg, None)
-        self.assertEqual(proof["runtime"], (native_tun.FULL, native_tun.PARTIAL))
-        self.assertEqual(proof["custom"], (native_tun.UNKNOWN, native_tun.UNKNOWN))
+        self.assertEqual(proof["runtime"], [native_tun.FULL, native_tun.PARTIAL])
+        self.assertEqual(proof["custom"], [native_tun.UNKNOWN, native_tun.UNKNOWN])
         self.assertEqual(proof["device"], "见在用")
         self.assertNotIn("2001:", str(proof))
         self.family.return_value = native_tun.Families()
