@@ -1,0 +1,3 @@
+# Preserve evidence exactly as emitted by the verification bundle.
+windows/*.json -text whitespace=cr-at-eol
+linux/*.json -text whitespace=cr-at-eol
