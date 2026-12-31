@@ -641,7 +641,15 @@ class Multi(Scenarios, unittest.TestCase):
                     info = verify.inspect_mode(self.folder, child)
                     self.assertEqual(info["code"], "ready", info["detail"])
                     self.assertEqual(len(info["protected"]), total)
-                    ref = verify.establish(self.folder, child)
+                    # A paired project samples only after a confirmed ordinary return and client exit.
+                    self.app["TunModeItem"]["EnableTun"] = False
+                    self.activate(parent)
+                    with patch("single_core.stopped", return_value=True), patch.object(
+                        verify, "listener", side_effect=Refused("synthetic client stopped")
+                    ):
+                        ref = verify.establish(self.folder, child)
+                    self.app["TunModeItem"]["EnableTun"] = True
+                    self.activate(child)
                     self.assertEqual(len(ref.values), total)
                     with self.assertRaisesRegex(Refused, "此模式无法确认去向"):
                         verify.compare(self.folder, child, ref)

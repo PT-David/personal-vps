@@ -27,6 +27,7 @@ class Families:
     ipv6: bool | None = None
     global6: bool | None = None
     device: bool | None = None
+    competing: bool = False
 
     def summary(self):
         def yes(value):
@@ -45,6 +46,21 @@ def families():
         return _windows_families()
     except (OSError, ValueError, AttributeError, OverflowError, ct.ArgumentError):
         return Families()
+
+
+def devices(active):
+    """Positive conflict hints only. The adapter table cannot prove ownership or absence of a VPN."""
+    native = 0
+    competing = False
+    for name, description in active:
+        name = name.casefold()
+        if name == "xray_tun":
+            native += 1
+        elif name.startswith(("xray_tun", "singbox_tun", "sing-box", "sing_tun", "wintun")) or any(
+            token in description.casefold() for token in ("wintun", "wireguard tunnel", "tap-windows")
+        ):
+            competing = True
+    return native > 0, competing or native > 1
 
 
 def _windows_families():
@@ -75,7 +91,7 @@ def _windows_families():
         ("multicast", ptr),
         ("dns", ptr),
         ("suffix", ptr),
-        ("description", ptr),
+        ("description", ct.c_wchar_p),
         ("friendly", ct.c_wchar_p),
         ("physical", ct.c_ubyte * 8),
         ("mac_length", u32),
@@ -98,7 +114,8 @@ def _windows_families():
     if status:
         return Families()
     cursor = ct.cast(buffer, ct.POINTER(Adapter))
-    v4 = v6 = global6 = device = False
+    v4 = v6 = global6 = False
+    active = []
     while cursor:
         item = cursor.contents
         if item.length < ct.sizeof(Adapter):
@@ -108,7 +125,7 @@ def _windows_families():
             continue
         v4 |= bool(item.flags & 0x80)
         v6 |= bool(item.flags & 0x100)
-        device |= (item.friendly or "").casefold() == "xray_tun"
+        active.append((item.friendly or "", item.description or ""))
         addr = item.unicast
         while addr:
             entry = addr.contents
@@ -119,7 +136,7 @@ def _windows_families():
                     return Families()
                 global6 |= ct.c_ubyte.from_address(entry.sockaddr + 8).value & 0xE0 == 0x20
             addr = entry.next
-    return Families(v4, v6, global6, device)
+    return Families(v4, v6, global6, *devices(active))
 
 
 def coverage(routes):

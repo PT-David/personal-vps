@@ -1,0 +1,368 @@
+{
+  "VLESS": [
+    {
+      "shape": "ordinary",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": null,
+      "enabled": true,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": 0,
+      "enabled": true,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": null,
+      "enabled": true,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": 0,
+      "enabled": true,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    }
+  ],
+  "HY2": [
+    {
+      "shape": "ordinary",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": null,
+      "enabled": true,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": 0,
+      "enabled": true,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": null,
+      "enabled": true,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": 0,
+      "enabled": true,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    }
+  ],
+  "HY2-hop": [
+    {
+      "shape": "ordinary",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": null,
+      "enabled": true,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": 0,
+      "enabled": true,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "ordinary",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 0,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": null,
+      "enabled": true,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": null,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": 0,
+      "enabled": true,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    },
+    {
+      "shape": "native",
+      "port": 0,
+      "enabled": false,
+      "mixed": 2,
+      "native": 1,
+      "sameId": true,
+      "bytesEqual": true,
+      "front": false
+    }
+  ]
+}

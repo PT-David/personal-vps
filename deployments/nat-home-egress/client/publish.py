@@ -376,13 +376,18 @@ def managed(folder):
     return file_json(f) if f.is_file() else {}
 
 
+def no_front(port):
+    """The 7.25.6 SQLite column is nullable integer. Other types are not a proven zero."""
+    return port is None or (type(port) is int and port == 0)
+
+
 def target(root, item):
     """Only v2rayN's GUID copy, never a supplied path, a link or a shared file."""
     name = item["Address"]
     require(
         item.get("ConfigType", 2) == 2
         and item["CoreType"] == 2
-        and not item.get("PreSocksPort")
+        and "PreSocksPort" in item and no_front(item["PreSocksPort"])
         and isinstance(name, str)
         and name.lower().endswith(".json")
         and str(uuid.UUID(name[:-5])) == name[:-5].lower(),

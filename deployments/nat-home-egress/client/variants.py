@@ -15,7 +15,7 @@ def related(project, parent):
 
 def check_source(folder, parent):
     """No write, syntax subprocess, public request or attempt to start a client."""
-    import inbound_check
+    import single_core
     import publish
     import sources
     import verify_windows
@@ -29,15 +29,14 @@ def check_source(folder, parent):
     require(app["TunModeItem"]["EnableTun"] is False, "请先在 v2rayN 返回普通版、关闭 TUN 并重载")
     system = native_tun.families()
     native_tun.compatible(native_tun.for_kind(app, True), system)
+    require(not system.competing, "发现其他隧道或重复网卡，请先核对来源")
     require(system.device is False, "仍见原生 TUN 网卡或状态不明，请先返回普通版并检查恢复")
     cfg = publish.anchors(directory, manifest)[parent]
     require(not native_tun.kind(cfg), "这条组合已含原生 TUN。请从独立的普通版增加")
     native_tun.compatible_mixed(app, cfg["inbounds"])
     seen = verify_windows.running(folder, parent)
-    require(
-        inbound_check.frontend(loc, seen) == "未见同源前置进程",
-        "存在前置核心或无法确认进程归属，已停在来源核对。请保留普通版",
-    )
+    if not related(project, parent):  # An existing pair is already guarded in running().
+        single_core.require_instance(loc, cfg, seen)
     return digest([directory.name, manifest, app, seen, companion, vars(system)])
 
 

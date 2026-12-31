@@ -69,7 +69,7 @@ def legacy(root, folder, action):
 
 def activate(pid, label):
     """Fixture user action. Never edit an active setting or the runtime file."""
-    assert os.name == "nt" and os.environ["GITHUB_ACTIONS"] == "true" and label in (AV, BV)
+    assert os.name == "nt" and os.environ["GITHUB_ACTIONS"] == "true" and label in (AV, BV, "智能｜固定 HY2", "智能｜跳跃 HY2")
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     result = subprocess.run(
         [

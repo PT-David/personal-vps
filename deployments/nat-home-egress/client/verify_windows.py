@@ -21,6 +21,7 @@ import policy
 import probes
 import publish
 import variants
+import single_core
 import sources
 from common import (
     DEFAULT,
@@ -244,7 +245,19 @@ def inspect_all(folder, loc, *, local=None):
         folder, loc, app, profile, snapshot, records, seen, recheck,
         all(report["steps"].get(k) == "通过" for k in ("程序与核心版本", "全局入站与防护")),
     )
-    if report["inboundCheck"]["changed"]:
+    data = report["inboundCheck"]
+    if snapshot and loc == snapshot[1]["location"]:
+        for mid, row in zip(manifest["files"], report["modes"], strict=True):
+            if not row["loaded"] or not (p["modes"][mid].get("tun_of") or variants.related(p, mid)):
+                continue
+            if data["front"] != inbound_check.CLEAN or data["families"]["competing"] or any(
+                data["owners"][tag] != "匹配" for tag in inbounds.NAMES
+                if tag != "tun" and data["runtime"][tag] != inbounds.ABSENT
+            ):
+                row.update(loaded=False, code="process")
+                report["steps"]["单核心与主次监听"] = "请在组合详情打开切换检查"
+                runtime = None
+    if data["changed"]:
         report["steps"]["读取时的一致性"] = report["inboundCheck"]["action"]
         report["tun"] = inbounds.UNKNOWN
         report.pop("strictRequested", None)
@@ -444,7 +457,7 @@ def _selection(folder, p, info, mid, index, kind):
     return target, "selected", ""
 
 
-def _checked_observation(folder, p, info, mid, index):
+def _checked_observation(folder, p, info, mid, index, *, passive=False):
     try:
         obs = observe(p["location"])
     except Gate:
@@ -455,6 +468,12 @@ def _checked_observation(folder, p, info, mid, index):
         raise Gate(
             "reload", "活动项已选中，但运行文件未匹配。请在 v2rayN 点一次「重启服务」，等启动完成后重新核对"
         )
+    if not passive and (p["modes"][mid].get("tun_of") or variants.related(p, mid)):
+        try:
+            loc = p["location"]
+            single_core.require_instance(loc, file_json(sources.live_path(Path(loc["data"]))), obs)
+        except inbound_check.ERRORS as exc:
+            raise Gate("process",reason(exc)) from None
     return obs
 
 
@@ -536,7 +555,7 @@ def unchanged(folder, mid, version, runtime):
         _, code, _ = _selection(folder, project, manifest, mid, index, kind)
         if code != "selected":
             return False
-        obs = _checked_observation(folder, project, manifest, mid, index)
+        obs = _checked_observation(folder, project, manifest, mid, index, passive=True)
         return digest((version, obs)) == runtime
     except Exception:
         return False
@@ -586,6 +605,12 @@ def query(host, port, domain, auth=""):
 
 
 def reference(loc, cfg, tag, domain=None):
+    # Even a legacy, unpaired native file must never coexist with the optional sampling core.
+    root = Path(loc["data"])
+    if inbounds.tun_mode(sources.app_settings(root)) != "未启用" or any(
+        i.get("protocol") == "tun" for i in file_json(sources.live_path(root))["inbounds"]
+    ):
+        raise Gate("process", single_core.SAMPLING)
     # One outbound only. No TUN/system settings or GUI listener changes.
     domain = domain or policy.TARGETS.get(tag)
     require(domain in probes.HOSTS, "此出口尚未分配可用检测站")
@@ -716,6 +741,9 @@ def establish(folder, mid, progress=None):
     sources.check_version(loc)
     identical(p, info, mid, directory=root)
     config = file_json(root / "import" / (mid + ".json"))
+    paired = any(m.get("tun_of") for m in p["modes"].values())
+    if paired:
+        single_core.sampling_guard(loc)
     targets = probes.targets(books.for_mode(p, mid))
     require(targets, "此组合没有需要独立取样的代理出口")
     initial = _source_stamp(loc)
@@ -723,6 +751,9 @@ def establish(folder, mid, progress=None):
 
     def check():
         _stable(folder, root, info, mid, initial)
+        if paired:
+            single_core.sampling_guard(loc)
+            require(watched is None, single_core.SAMPLING)
         if _sample_listener(loc) != watched:
             raise Gate("reload", "独立取样期间主监听进程变化，对照作废。请重新核对加载。")
 
@@ -741,6 +772,8 @@ def establish(folder, mid, progress=None):
                 values[tag] = unicast(reference(loc, config, tag))
             else:
                 values[tag] = unicast(reference(loc, config, tag, domain))
+        except Gate:
+            raise
         except (Refused, OSError, ValueError, subprocess.SubprocessError):
             # An unreachable station affects this row only. Never retry with
             # an alternate exit or fall back to a machine-wide proxy.

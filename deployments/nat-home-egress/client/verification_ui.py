@@ -494,6 +494,8 @@ class Panel(Dialog):
             return ""
         if info["code"] in ("source", "config"):
             return "先核实当前组合的来源和设置，再重新建立对照。"
+        if not self.app.reference and any(m.get("tun_of") for m in self.app.draft.saved["modes"].values()):
+            return "单核心项目请先回普通版、关闭 TUN、退出 v2rayN，再独立取样。结束后重开并核对。"
         if info["protected"] and not info["rule_positions"]:
             return verify.NO_PROOF + "。独立取样不经过当前组合。"
         if not self.app.reference:

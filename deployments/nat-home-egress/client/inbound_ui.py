@@ -127,7 +127,7 @@ class Panel(Dialog):
                 ("GUI 仅路由", data["guiRouteOnly"]),
                 ("活动副本的原生 TUN", data["native"]["custom"]),
                 ("运行文件的原生 TUN", data["native"]["runtime"]),
-                ("前置核心", data["front"]),
+                ("同源核心", data["front"]),
             )
         ):
             evidence.columnconfigure(i, weight=1, uniform="source")

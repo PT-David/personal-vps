@@ -1,0 +1,83 @@
+name: Workbench single-core review
+on:
+  push:
+    branches: [codex/workbench-single-core]
+    paths:
+      - deployments/nat-home-egress/client/**
+      - deployments/nat-home-egress/tests/**
+      - .github/workflows/workbench-single.yml
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: windows-2022
+    timeout-minutes: 34
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: deployments/nat-home-egress
+      - name: Check the official Windows bundle and locate its Xray
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'upstream.zip'
+          $dir = Join-Path $env:RUNNER_TEMP '官方 程序'
+          Invoke-WebRequest -Uri 'https://github.com/2dust/v2rayN/releases/download/7.25.6/v2rayN-windows-64.zip' -OutFile $zip
+          $expected = '9b94718c2a214a246b04dec84b9a27f1' + 'f0ced8489c2dd25eb80a0fbb806bd13f'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Unexpected release digest' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $app = @(Get-ChildItem -Recurse -LiteralPath $dir -Filter v2rayN.exe)
+          if ($app.Count -ne 1) { throw 'Unexpected release layout' }
+          $core = Join-Path $app[0].DirectoryName 'bin/xray/xray.exe'
+          if (!(Test-Path -LiteralPath $core)) { throw 'Missing Xray executable' }
+          "P3_CORE=$core" >> $env:GITHUB_ENV
+          "P3_BUNDLE=1" >> $env:GITHUB_ENV
+      - name: Test the trial ZIP in a disposable Unicode path
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = Join-Path $env:RUNNER_TEMP '中文 双出口 P3D'
+          python -B -X utf8 deployments/nat-home-egress/tests/bundle.py --extract-test $target
+          if ($LASTEXITCODE -ne 0) { throw 'Test fixture mismatch' }
+          Set-Location -LiteralPath $target
+          & '.\start.cmd' --smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
+      - name: Exercise real stock WPF ordinary-only transitions, process times and controlled receivers
+        shell: pwsh
+        run: python -I -B -X utf8 deployments/nat-home-egress/tests/switch32.py
+      - name: Compare full Custom dispatch with GUI flag off, on and off (no adapter or running TUN)
+        if: ${{ !cancelled() && env.P3_CORE }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Join-Path $env:RUNNER_TEMP '7.25.6.tgz'
+          Invoke-WebRequest -Uri 'https://codeload.github.com/2dust/v2rayN/tar.gz/refs/tags/7.25.6' -OutFile $source
+          python -I -B -X utf8 deployments/nat-home-egress/tests/custom32.py $source (Join-Path $env:RUNNER_TEMP 'lib32')
+      - name: Verify the old and new controls and the previous release backup
+        if: ${{ !cancelled() && env.P3_CORE }}
+        shell: pwsh
+        run: |
+          $tests = 'deployments/nat-home-egress/tests'
+          python -I -B -X utf8 "$tests/visual27.py" (Join-Path $env:RUNNER_TEMP 'visual27')
+          if ($LASTEXITCODE -ne 0) { throw 'Control regression' }
+          python -B -X utf8 "$tests/upgrade19.py" r8.4.1
+      - name: Collect only synthetic captures and redacted comparisons
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: single32
+          path: |
+            ${{ runner.temp }}/switch32/*.png
+            ${{ runner.temp }}/switch32/ordinary.json
+            ${{ runner.temp }}/lib32/static-custom.json
+            ${{ runner.temp }}/visual27/*.png
+            ${{ runner.temp }}/visual27/*.json
+          retention-days: 10
+          if-no-files-found: error
+      - name: Run all tests from the exact extracted trial
+        if: ${{ !cancelled() && env.P3_CORE }}
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP '中文 双出口 P3D')
+          python -B -X utf8 -m unittest -v
