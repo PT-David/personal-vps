@@ -1,1 +1,3 @@
 **/*.json -text whitespace=cr-at-eol
+direct/upgrade.txt -text
+timings.json -text

@@ -60,12 +60,14 @@
 | 同字节核验 | [重建驱动](../../tests/handoff33.py)在 Linux 与 Windows 各自双次重建。Windows 对 20 个文件、清单及 ZIP 共 22 项逐件核对。已独立回下载程序 ZIP、交接 ZIP 和 01 原件，检查摘要、清单及 CRC |
 | 窗口交付 | [窗口驱动](../../tests/export33.py)使用真实 Tk 控件，操作原生文件选取时由测试提供路径。首次确认、取消不写、重开记住 2 条映射、仅 A 更新与 6 行拒绝均有[记录](export33/ui.json)。保存文件与 01、02 原件逐字节相同 |
 | 兼容和恢复 | [上版升级](../../tests/upgrade19.py)用 8.5 原 ZIP 核对 3 个绑定、两草稿、撤销与整份恢复。[中断测试](../../client/test_ledger33.py)覆盖竞争窗口、硬链接、磁盘写满、替换、交付前后中断、回退与重试等 |
-| 原界面 | [18 对控件比对](visual27/comparison.json)与 [8.2 原 ZIP](visual27/trials.json)一致。16 对仅版本号区域的 64 像素变化，另两对相同。[首页](visual27/new-100-home.png) · [按钮按下](visual27/new-100-pressed.png) · [长名称](visual27/new-150-long.png)。导出入口延迟加载、预览在后台执行。没有重测整套性能指标 |
+| 原界面 | [18 对控件比对](visual27/comparison.json)与 [8.2 原 ZIP](visual27/trials.json)一致。16 对仅版本号区域的 64 像素变化，另两对相同。[首页](visual27/new-100-home.png) · [按钮按下](visual27/new-100-pressed.png) · [长名称](visual27/new-150-long.png)。导出入口延迟加载、预览在后台执行。另附 [8.4 与 8.6 的同机测量及原界面对照](INTERACTION.md) |
 | Linux | 回下载的同包 375 项，373 通过，2 个 Windows 专项跳过，282.170 秒。新增 24 项单独通过 |
 
 [Windows 复跑工作流](../../../../.github/workflows/workbench-exchange.yml)只取隔离临时目录。审阅者在固定提交的 `deployments/nat-home-egress` 下可先运行 `python -I -B -X utf8 reports/r8.6/verify_handoff.py`。另在有固定核心的隔离环境按工作流设置 `P3_CORE`，使用 `python -I -B -X utf8 tests/handoff33.py` 双次重建并输出摘要。显式传入不存在的输出目录可保留新副本。工作流中的打包、UI、升级与全套测试均应保留。[本报告证据摘要](SHA256SUMS)。
 
 ## 升级和回退
+
+[直接跨版补测](INTERACTION.md#跳过中间版本时的恢复检查)在隔离 Linux 桌面用 8.4、8.4.1 和 8.5 三份原 ZIP 的合成项目直接升级至 8.6，三项均能恢复原绑定与草稿。Windows 实测为 8.5 → 8.6。8.6 也通过普通保存和重开的 20 组对照。
 
 退出两程序，备份 `%LOCALAPPDATA%\VPS-P3D2` 和同一时点的 v2rayN 程序、数据及 Custom。完整解压至新目录，用自带 Tk 的 Python 3.10+ 运行 `start.cmd`。不用重新绑定，也不需要增加 TUN 版。取消预览即可退出本次交接。降版时保留已交付原件及最新本地交换记录，关闭程序，恢复同一时点完整备份并核对三绑定和草稿。接收端撤销必须单独完成。
 

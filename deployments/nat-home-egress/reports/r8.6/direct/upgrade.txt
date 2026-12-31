@@ -1,0 +1,35 @@
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.4 ZIP reopened full byte-identical backup with three bindings and two drafts
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.4.1 ZIP reopened full byte-identical backup with three bindings and two drafts
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.5 ZIP reopened full byte-identical backup with three bindings and two drafts
+UI evidence save-ordinary 945 572
+UI evidence reopened 1120 752
+UI evidence hold-reason 690 490
+UI evidence rebuild 712 431
+UI evidence hold-reason 690 490
+UI evidence rebuild 712 431
+UI evidence only-tun 945 572
+review30 8.4 bound project + draft, cancel, HY2 only, reopen, explicit review, native local-only, deferred copy alone, ordinary restore
+review30 exact 8.4 state, files, grants and draft recovered
+review30 three baseline current ordinary saved and reopened
+review30 three ipv6_up current ordinary saved and reopened
+review30 three ipv6_down current ordinary saved and reopened
+review30 three mtu current ordinary saved and reopened
+review30 cancel baseline current ordinary saved and reopened
+review30 cancel ipv6_up current ordinary saved and reopened
+review30 cancel ipv6_down current ordinary saved and reopened
+review30 cancel mtu current ordinary saved and reopened
+review30 unbound baseline current ordinary saved and reopened
+review30 unbound ipv6_up held ordinary saved and reopened
+review30 unbound ipv6_down held ordinary saved and reopened
+review30 unbound mtu held ordinary saved and reopened
+review30 bound baseline current ordinary saved and reopened
+review30 bound ipv6_up held ordinary saved and reopened
+review30 bound ipv6_down held ordinary saved and reopened
+review30 bound mtu held ordinary saved and reopened
+review30 unbound_after baseline current ordinary saved and reopened
+review30 unbound_after ipv6_up held ordinary saved and reopened
+review30 unbound_after ipv6_down held ordinary saved and reopened
+review30 unbound_after mtu held ordinary saved and reopened
