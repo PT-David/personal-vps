@@ -22,7 +22,7 @@ jobs:
           from hashlib import sha256
           from base64 import b64encode
           import re, json
-          wanted = re.compile(r"review30/(?:(?:save-ordinary|reopened|hold-reason|rebuild|only-tun)\.png|(?:baseline|matrix)\.json)|visual27/(?:(?:new|old)-(?:100|150)-(?:add|focus|home|hover|long|nodes|pressed|rules|settings)\.png|(?:(?:new|old)-(?:100|150)|trials|comparison)\.json)")
+          wanted = re.compile(r"visual27/(?:new|old)-(?:100|150)-(?:long|settings)\.png")
           with ZipFile("evidence.zip") as z:
               assert z.testzip() is None
               assert len(z.namelist()) == len(set(z.namelist()))
@@ -36,6 +36,6 @@ jobs:
                       assert name.endswith(".png") and data.startswith(b"\x89PNG\r\n\x1a\n")
                   dg = sha256(data).hexdigest()
                   print("IMAGE-SHA", name, dg, len(data))
-                  if name.startswith("visual27/") and name.endswith(".png"): continue
+                  
                   for i in range(0, len(data), 2048):
                       print("IMAGE-PART", name, i, b64encode(data[i:i+2048]).decode())
