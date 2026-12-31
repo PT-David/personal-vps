@@ -1,0 +1,172 @@
+{
+  "100-home": {
+    "sameControls": 51,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "100-focus": {
+    "sameControls": 51,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "100-hover": {
+    "sameControls": 52,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "100-pressed": {
+    "sameControls": 51,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "100-nodes": {
+    "sameControls": 34,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "100-rules": {
+    "sameControls": 69,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "100-settings": {
+    "sameControls": 52,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "100-add": {
+    "sameControls": 25,
+    "pixels": 0,
+    "bounds": []
+  },
+  "100-long": {
+    "sameControls": 51,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "150-home": {
+    "sameControls": 51,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "150-focus": {
+    "sameControls": 51,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "150-hover": {
+    "sameControls": 52,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "150-pressed": {
+    "sameControls": 51,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "150-nodes": {
+    "sameControls": 34,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "150-rules": {
+    "sameControls": 69,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "150-settings": {
+    "sameControls": 52,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  },
+  "150-add": {
+    "sameControls": 25,
+    "pixels": 0,
+    "bounds": []
+  },
+  "150-long": {
+    "sameControls": 51,
+    "pixels": 62,
+    "bounds": [
+      226,
+      22,
+      233,
+      31
+    ]
+  }
+}
