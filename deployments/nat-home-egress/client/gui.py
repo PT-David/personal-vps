@@ -132,7 +132,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 8.5 试用")
+        root.title("智能节点工作台　修订 8.6 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -144,7 +144,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 8))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 8.5 试用", "Hint", "left")
+        text(header, "修订 8.6 试用", "Hint", "left")
         self.status = tk.StringVar()
         tool(header, "常见问题", self.open_faq, "Quiet", "faq", True, glyph="help")
         self.meta = [tk.StringVar(header) for _ in range(4)]
@@ -916,6 +916,10 @@ class App:
         ]
         win = show_fields(self.root, "组合详情", "mode_details", lines)
         variant_ui.attach(win, self, mid)
+        if mid in d.saved["modes"] and not m.get("tun_of"):
+            import exchange_ui
+
+            exchange_ui.attach(win, self, mid)
 
     def primary_action(self):
         self.generate(self.mode_id())

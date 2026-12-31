@@ -66,7 +66,7 @@ Python 3.10+ 标准库。调用者在本机持有私有对象。没有 HTTP 服�
 - `Draft.project` 和 `Draft.saved` 是内存中的 schema 4 完整项目，分别代表当前编辑及最近生成状态。`rule_sets[sid]` 持有 name、revision、rules、rule_ids、origins、default、domainStrategy 和可选 last_import。新套发布从 1 起，规则内容、顺序、启停、默认出口或策略改变时递增。只改显示名称不会提高内容版本。回退后请连同生成版本及清单一起判断，不能把显示版本号当作全局唯一标识。已绑定且仅在另一版本出现的组合保留其授权与引用版本。工作台用 `publish.rollback(folder,workspace=d)` 在锁内核对草稿、版本指针和旧输出。
 - `modes[mid]` 持有 name、rule_set 及 selected。selected 用 LC 和 HOME 分别指向共享的 `nodes[nid]`。稳定 ID、规则行 ID、生成目录 ID 和 v2rayN 导入记录 ID 各自独立。清单核实项目、规则集引用及每个组合最终内容。两个 ID 不同的组合允许生成相同内容。前置 Socks 仅接受空值或 0。
 - 旧版项目首次只读投影，按存储根目录稳定派生第一套 ID，保留旧组合和基础节点 ID。首次持久化变换前，`migration.preserve(folder)` 在锁内复制可达的旧版、指针、草稿、绑定、在用备份与保留设置，核验后整目录改名为 `original-v3`。复用前再次核实清单。可用 `migration.verify(path)` 离线检查该原件。只按固定文件名和已校验引用遍历，清单不提供任意读取路径。原件独立于版本清理。不要直接在旧版数据上运行新旧两个写入器。
-- 单套交换仍仅使用 `policy.export_rules(draft.p)` 的四个字段，旧导入器继续严格校验。规则集 ID、组合和节点等项目元数据不进入此导出。本阶段不提供跨工具执行接口。
+- 单套交换仍仅使用 `policy.export_rules(draft.p)` 的四个字段，旧导入器继续严格校验。规则集 ID、组合和节点等项目元数据不进入此导出。[PPM 离线方案](PPM.md)另用独立的封装和确认步骤。不提供跨工具执行接口。
 
 ## 草稿与更新顺序
 
