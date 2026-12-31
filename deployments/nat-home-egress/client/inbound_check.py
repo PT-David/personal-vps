@@ -14,6 +14,8 @@ from inbounds import ABSENT, NAMES, UNKNOWN
 NA = "不适用"
 MISMATCH = "不一致"
 FRONT = "已见前置进程"
+EXTRA = "有其他同源核心"
+CLEAN = "未见同源前置进程"
 ERRORS = (
     ValueError,
     TypeError,
@@ -29,24 +31,29 @@ ERRORS = (
 # or command line. A stale configPre.json or the GUI preference is not evidence.
 SIBLINGS = r"""
 $m=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$env:P3_PID)
-if (!$m -or $m.ExecutablePath -ne $env:P3_CORE) {return}
+if (!$m -or !$m.CommandLine -or $m.ExecutablePath -ne $env:P3_CORE) {return}
+$exe=[regex]::Escape($env:P3_CORE)
+$cfg=[regex]::Escape($env:P3_LIVE)
+if ($m.CommandLine -notmatch ('^\s*(?:"?'+$exe+'"?|"?xray\.exe"?)\s+run\s+-c\s+(?:"?config\.json"?|"?'+$cfg+'"?)\s*$')) {return}
 $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$m.ParentProcessId)
-if (!$p -or $p.ExecutablePath -ne $env:P3_GUI -or $p.CreationDate -gt $m.CreationDate) {return}
+if (!$p -or $p.ExecutablePath -ne $env:P3_GUI -or !$p.CreationDate -or !$m.CreationDate -or
+    $p.CreationDate -gt $m.CreationDate) {return}
 $children=Get-CimInstance Win32_Process -Filter ('ParentProcessId='+[int]$p.ProcessId)
-$uncertain=$false
+$result='none'
+$present=$false
 foreach($c in $children) {
-  if ($c.ProcessId -eq $m.ProcessId -or $c.Name -notin 'sing-box.exe','sing-box-client.exe','xray.exe') {continue}
-  if (!$c.CommandLine -or !$c.ExecutablePath -or $c.CreationDate -lt $p.CreationDate) {
-    $uncertain=$true
-    continue
-  }
+  if ($c.ProcessId -eq $m.ProcessId) {$present=$true; continue}
+  if ($c.Name -notin 'sing-box.exe','sing-box-client.exe','xray.exe','v2ray.exe','mihomo.exe') {continue}
+  if (!$c.CommandLine -or !$c.ExecutablePath -or !$c.CreationDate -or $c.CreationDate -lt $p.CreationDate) {return}
   $path=[regex]::Escape($env:P3_PRE)
   if ($c.CommandLine -match ('\srun\s+-c\s+"?(?:configPre\.json|'+$path+')"?(\s|$)')) {
-    'seen'
-    return
+    $result='seen'
+  } elseif ($result -ne 'seen') {
+    $result='extra'
   }
 }
-if (!$uncertain) {'none'}
+$live=Get-Process -Id $m.ProcessId -ErrorAction Stop
+if ($present -and $live.StartTime.ToFileTimeUtc() -eq [long]$env:P3_STAMP) {$result}
 """
 
 
@@ -62,13 +69,15 @@ def frontend(loc, seen):
         return UNKNOWN
     answer = sources.windows_query(
         SIBLINGS,
-        "核对本机前置核心",
+        "核对同源核心",
+        P3_STAMP=str(seen["stamp"]),
+        P3_LIVE=str(sources.live_path(Path(loc["data"]))),
         P3_PID=str(seen["pid"]),
         P3_GUI=str(Path(loc["root"]) / "v2rayN.exe"),
         P3_CORE=loc["core"],
         P3_PRE=str(Path(loc["data"]) / "binConfigs/configPre.json"),
     )
-    return {"seen": FRONT, "none": "未见同源前置进程"}.get(answer, UNKNOWN)
+    return {"seen": FRONT, "none": CLEAN, "extra": EXTRA}.get(answer, UNKNOWN)
 
 
 def active_copy(root, index):
@@ -180,6 +189,7 @@ def families(cfg, custom):
 
     return dict(
         system=system.summary(),
+        competing=system.competing,
         device={None:native_tun.UNKNOWN, False:"未见在用", True:"见在用"}[system.device],
         runtime=list(attempt(lambda: routes(cfg), unknown)),
         custom=list(attempt(lambda: routes(custom), unknown)),
@@ -189,6 +199,10 @@ def families(cfg, custom):
 def conclusion(data, verified):
     live, native_files = data["runtime"], data["native"]
     expected, mode = data["gui"], data["guiTun"]
+    if data["front"] == EXTRA:
+        return ("同一 v2rayN 还有其他核心", "暂停切换，检查并结束其他测试或重载。勿按进程名称结束程序。")
+    if data["families"]["competing"]:
+        return ("可能有其他隧道在用", "暂停切换，核对网卡和归属。不要删除其他网卡。")
     if mode == "前置核心" or data["front"] == FRONT:
         return ("前置核心需另行核实", "工作台暂不支持继承前置 TUN。请保留原配置，在 v2rayN 查看核心和日志。")
     if mode == "原生" and ABSENT in (native_files["custom"], native_files["runtime"]):

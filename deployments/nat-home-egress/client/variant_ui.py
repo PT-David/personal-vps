@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 
+import single_core
 import variants
 from common import require
 from widgets import Dialog, button, hint, line, text
@@ -62,6 +63,10 @@ def details(app, mid):
 def attach(win, app, mid):
     m = app.draft.project["modes"][mid]
     local = app.scanned.get(mid, {}).get("local_stamp")
+    if mid in app.draft.saved["modes"] and (m.get("tun_of") or variants.related(app.draft.saved, mid)):
+        action = button(win.actions, "切换检查", lambda: _audit(win, app, mid), None, "audit_pair")
+        hint(action, "对照两份绑定、当前运行文件和主次监听，查看进入与退出方法。不会启动核心或切换节点。")
+        win.fit()
     if m.get("tun_of") and mid in app.draft.saved["modes"]:
         def check():
             win.destroy()
@@ -88,6 +93,40 @@ def attach(win, app, mid):
     action = button(win.actions, "增加 TUN 版", start, None, "add_tun")
     hint(action, "实验功能。先核对版本和普通版加载状态。确认后只生成一个本地文件，不切换节点。")
     win.fit()
+
+
+def _audit(win, app, mid):
+    win.destroy()
+    current = deepcopy(app.draft)
+    app.later("核对两版副本和当前监听", lambda: single_core.audit(current, mid),
+              lambda data: _pair(app, mid, data))
+
+
+def _pair(app, mid, data):
+    win = Dialog(app.root, "普通版与 TUN 版 · 切换检查", "pair_check", 720)
+    win.result = data
+    win.actions.children["cancel"].pack_forget()
+    body = win.body
+    text(body, data["headline"], "Warning" if data["state"] == "blocked" else "Pick")
+    text(body, data["next"], "Body", wraplength=659)
+    _band(body, "同一套线路和规则")
+    for label, (name, status) in zip(("普通版", "TUN 版"), data["pair"], strict=True):
+        _field(body, label, f"{status}　·　{name}")
+    _band(body, "本次读取")
+    _field(body, "v2rayN 选中", data["active"] + "　·　TUN 开关 " + data["gui"])
+    _field(body, "运行文件", data["runtime"])
+    front = "同一 v2rayN 仅见主核心" if data["front"] == "未见同源前置进程" else data["front"]
+    ownership = data["ports"] + "　·　" + front
+    if data["ports"] == front == "未核实":
+        ownership = "暂未核实，先处理上方提示"
+    _field(body, "代理监听", ownership)
+    _field(body, "xray_tun", data["adapter"] + "　·　名称和状态不能证明接管")
+    _band(body, "回到普通版")
+    text(body, data["back"], "Body", wraplength=660)
+    again = button(win.actions, "再次检查", lambda: _audit(win, app, mid), None, "repeat_audit")
+    hint(again, "重新读取两份副本、当前选择、监听归属和网卡状态。不会写文件。")
+    win.present("关闭", win.destroy)
+    again.focus_set()
 
 
 def _band(parent, label):
