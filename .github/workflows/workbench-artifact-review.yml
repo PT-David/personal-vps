@@ -13,8 +13,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18335123671/zip" > evidence.zip
-          echo '2d0827826a709d6f7d70fd8f3cc51455c18d7b7eb5d6b4f4721c2d7ebe244861  evidence.zip' | sha256sum -c
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18337730474/zip" > evidence.zip
+          echo '72e40a9b0e8c270f3e362f4f351152e15f418ed67571c7a6d663858bf5b9a20d  evidence.zip' | sha256sum -c
       - name: Print only the selected synthetic records with integrity checks
         shell: python
         run: |
@@ -22,7 +22,7 @@ jobs:
           from hashlib import sha256
           from base64 import b64encode
           import re, json
-          wanted = re.compile(r"switch32/(?:(?:wpf-[0-3]|switch-(?:on-ordinary|off-native)|native-file-fixture|extra-core|stale-copy)\.png|ordinary\.json)|lib32/static-custom\.json|visual27/(?:(?:new|old)-(?:100|150)-(?:add|focus|home|hover|long|nodes|pressed|rules|settings)\.png|(?:(?:new|old)-(?:100|150)|trials|comparison)\.json)")
+          wanted = re.compile(r"export33/(?:(?:entry|mapping|ready|only-A|preview|refused|rules)\.png|ui\.json)|visual27/(?:(?:new|old)-(?:100|150)-(?:add|focus|home|hover|long|nodes|pressed|rules|settings)\.png|(?:(?:new|old)-(?:100|150)|trials|comparison)\.json)")
           with ZipFile("evidence.zip") as z:
               assert z.testzip() is None
               assert len(z.namelist()) == len(set(z.namelist()))
