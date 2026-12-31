@@ -1,0 +1,41 @@
+name: Verify synthetic Workbench screenshots
+on:
+  push:
+    branches: [codex/workbench-artifact-review]
+    paths: ['.github/workflows/workbench-artifact-review.yml']
+permissions:
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Read the pinned ZIP from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18335180340/zip" > evidence.zip
+          echo '2301053eab73b584e12573f7ae0b5468654b6854b1bf3067a9808aa9e64974f2  evidence.zip' | sha256sum -c
+      - name: Print only the selected synthetic records with integrity checks
+        shell: python
+        run: |
+          from zipfile import ZipFile
+          from hashlib import sha256
+          from base64 import b64encode
+          import re, json
+          wanted = re.compile(r"review30/(?:(?:save-ordinary|reopened|hold-reason|rebuild|only-tun)\.png|(?:baseline|matrix)\.json)|visual27/(?:(?:new|old)-(?:100|150)-(?:add|focus|home|hover|long|nodes|pressed|rules|settings)\.png|(?:(?:new|old)-(?:100|150)|trials|comparison)\.json)")
+          with ZipFile("evidence.zip") as z:
+              assert z.testzip() is None
+              assert len(z.namelist()) == len(set(z.namelist()))
+              for name in sorted(z.namelist()):
+                  if not wanted.fullmatch(name):
+                      continue
+                  data = z.read(name)
+                  if name.endswith(".json"):
+                      json.loads(data)
+                  else:
+                      assert name.endswith(".png") and data.startswith(b"\x89PNG\r\n\x1a\n")
+                  dg = sha256(data).hexdigest()
+                  print("IMAGE-SHA", name, dg, len(data))
+                  if name.startswith("visual27/") and name.endswith(".png"): continue
+                  for i in range(0, len(data), 2048):
+                      print("IMAGE-PART", name, i, b64encode(data[i:i+2048]).decode())
