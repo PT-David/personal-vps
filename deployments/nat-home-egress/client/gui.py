@@ -29,6 +29,8 @@ import sources
 import source_ui
 import toolbar
 from toolbar import Value, divider, tool
+import variant_ui
+import variants
 import verification_ui
 import verify_windows as verify
 import workbench_ui
@@ -56,6 +58,7 @@ STATES = {
     "unverified": "无法确认",
     "bound": "已写入",
     "outdated": "已绑定待写入",
+    "deferred": "保留旧版",
     "drift": "异常锁定",
 }
 
@@ -78,6 +81,8 @@ def guidance(record, code):
         )
     if status == "drift":
         return "绑定已锁定。文件缺失、被改动或身份不明确。核对 v2rayN 里的记录后，可单独解除绑定。"
+    if status == "deferred":
+        return variants.hold_notice(record["deferred"])
     if status == "outdated":
         return "已绑定，仍待写入。点「保存并更新」，在预览中主动勾选这份副本。"
     if status != "bound":
@@ -127,7 +132,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 8.2 试用")
+        root.title("智能节点工作台　修订 8.4.1 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -139,7 +144,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 8))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 8.2 试用", "Hint", "left")
+        text(header, "修订 8.4 试用", "Hint", "left")
         self.status = tk.StringVar()
         tool(header, "常见问题", self.open_faq, "Quiet", "faq", True, glyph="help")
         self.meta = [tk.StringVar(header) for _ in range(4)]
@@ -736,6 +741,11 @@ class App:
             rev = "v" + str(self.draft.saved["rule_sets"][prior["rule_set"]]["revision"]) if prior else "—"
             if prior and prior["rule_set"] != m["rule_set"]:
                 rev = "原 " + rev
+            if mid in self.draft.info.get("deferred", {}):
+                rev = "旧 v" + str(self.draft.info["artifacts"][mid]["revision"])
+                loaded = "TUN 待核对"
+                if state != "drift":
+                    status = "保留旧版"
             rows.append(
                 (
                     mid,
@@ -749,7 +759,7 @@ class App:
                         loaded,
                         verification_ui.verdict(self, mid),
                     ),
-                    "warn" if state == "drift" else "good" if self.codes.get(mid) == "ready" else "",
+                    "warn" if state in ("deferred", "drift") else "good" if self.codes.get(mid) == "ready" else "",
                 )
             )
         selected = choose or old or (rows[0][0] if rows else None)
@@ -849,6 +859,9 @@ class App:
             message = verification_ui.REASONS[code] + "。" + message
         if not missing and status and d.mode_dirty(mid):
             message = "本组合有草稿，以下说明针对已生成版。" + message
+        if mode.get("tun_of") and status == "bound":
+            message = ("仅在可恢复的隔离 Windows 试用。只关 TUN 开关可能仍有原生入口，返回时先选普通版重启服务。"
+                       + ("" if code in ("other", "ordinary", None) else message))
         self.instructions.set(message)
         if status == "bound" and code == "ready":
             brief = "正在使用，配置一致"
@@ -860,16 +873,19 @@ class App:
                 "new": "复制路径，导入 v2rayN",
                 "unverified": "请保留旧版，核对副本",
                 "outdated": "副本待写入，请保存并更新",
+                "deferred": "暂缓同步，请到组合详情重新核对",
                 "bound": "已绑定，待检查当前节点",
                 "drift": "绑定异常，请核对副本",
             }.get(status, "请先保存并生成")
         if code == "ready" and self.report.get("sourceChanges"):
             brief = "正在使用，其他节点有变化"
+        if mode.get("tun_of") and status == "bound" and code in ("other","ordinary",None,"ready"):
+            brief = ("已匹配文件，接管未验证" if code == "ready" else "实验版已绑定，仅限隔离试用")
         if missing:
             brief = "编辑组合，补齐" + "、".join(exits[t] for t in missing) + "线路"
         self.instruction.configure(
             style="Warning.TLabel"
-            if missing or status in ("unverified", "outdated", "drift")
+            if missing or status in ("unverified", "outdated", "drift", "deferred")
             else "Pick.TLabel"
         )
         self.instruction.show(("草稿未发布　" if d.mode_dirty(mid) else "") + brief)
@@ -884,6 +900,7 @@ class App:
         lines = [
             "所选组合",
             ("名称", m["name"]),
+            *variant_ui.details(self, mid),
             ("引用规则集", d.labels()[m["rule_set"]]),
             ("规则页在编辑", d.labels()[d.sid]),
             ("默认出口", labels[view["default"]]),
@@ -897,7 +914,8 @@ class App:
             ("操作建议", self.instructions.get()),
             ("", "本机核对不验证公网出口。"),
         ]
-        show_fields(self.root, "组合详情", "mode_details", lines)
+        win = show_fields(self.root, "组合详情", "mode_details", lines)
+        variant_ui.attach(win, self, mid)
 
     def primary_action(self):
         self.generate(self.mode_id())
@@ -909,6 +927,19 @@ class App:
     def mode(self, action):
         mid = self.mode_id() if action != "new" else None
         require(action == "new" or mid, "请在首页选择要编辑的组合")
+        parent = self.p["modes"][mid].get("tun_of") if mid else None
+        if parent:
+            name = self.p["modes"][parent]["name"]
+            copy = action == "copy"
+            return confirm(
+                self.root, "共用规则集和线路",
+                f"「{name}」是对应的普通版。" + (
+                    "复制会创建普通组合，之后可为新组合单独增加 TUN 版。"
+                    if copy else "请从普通版编辑。规则集和线路选择对两版一起生效，绑定副本可分别更新。"
+                ),
+                "复制普通版" if copy else "编辑普通版",
+                lambda: egress_ui.ModeEditor(self, action, parent),
+            )
         return egress_ui.ModeEditor(self, action, mid)
 
     def remove_mode(self):
@@ -1268,6 +1299,10 @@ class App:
         self.rescan()
         ids = self.bindable()
         require(ids, "未找到匹配的自定义配置，请先保存目标组合并完成首次手动导入")
+        selected_tun = self.mode_id() if self.p["modes"].get(self.mode_id(), {}).get("tun_of") else None
+        if selected_tun:
+            require(selected_tun in ids, "未找到此 TUN 版的独立副本，请先完成导入并重新识别")
+            ids = [selected_tun]
         win = Dialog(self.root, "绑定已导入的智能节点", "bind", 815, 490)
         text(
             win.body,
@@ -1277,7 +1312,9 @@ class App:
         )
         text(
             win.body,
-            "仅预选无歧义的独立副本。内容相同或候选不唯一时，请核对组合与文件尾号，用 Ctrl 逐个选择。",
+            ("只核对当前 TUN 版。请核对备注和文件尾号，绑定后保持普通版活动。"
+             if selected_tun else
+             "仅预选无歧义的独立副本。内容相同或候选不唯一时，请核对组合与文件尾号，用 Ctrl 逐个选择。"),
             "Muted",
         )
         choices = grid(
@@ -1311,10 +1348,10 @@ class App:
                         "good" if single else "warn",
                     )
                 )
-                if single:
+                if single and (selected_tun or not self.p["modes"][k].get("tun_of")):
                     pick.append(i)
         sync(choices, items, pick)
-        suffix = tk.BooleanVar(value=len(pick) != len(items))
+        suffix = tk.BooleanVar(value=bool(selected_tun) or len(pick) != len(items))
 
         def toggle_suffix():
             choices.configure(displaycolumns="#all" if suffix.get() else ("0", "1", "3"))
@@ -1338,6 +1375,8 @@ class App:
             win.destroy()
             self.rescan()
             self.tracked = "绑定完成。在 v2rayN 右键对应智能节点 → 设为活动，然后回这里点「检查 v2rayN 当前节点」。改规则后点「保存并更新」。"
+            if any(self.p["modes"][mid].get("tun_of") for mid in mapping):
+                self.tracked = "TUN 版已绑定，未加载。请保持普通版活动。仅在可恢复的隔离机试用，重载后核对入口和网卡。"
             self.paint_home()
             self.notice(f"已绑定 {len(mapping)} 个智能节点。尚未确认加载或出口。")
 
@@ -1368,13 +1407,17 @@ class App:
             return
         workbench_ui.Review(self, plan)
 
-    def write_plan(self, plan, mids):
-        draft, folder, focus = deepcopy(self.draft), self.folder, self.mode_id()
+    def write_plan(self, plan, mids, *, candidate=None):
+        draft = deepcopy(candidate if candidate is not None else self.draft)
+        folder, focus = self.folder, plan.get("addition") or self.mode_id()
 
         def write():
             result = draft.publish(plan, mids, True, refresh=False)
             draft.after_publish()
-            local = (publish.scan(folder), _controls(folder)) if result.get("local_deletion") else None
+            local_only = result.get("local_deletion") or result.get("addition") or not (
+                result.get("published") or result.get("updated")
+            )
+            local = (publish.scan(folder), _controls(folder)) if local_only else None
             return result, local
 
         def published(value):
@@ -1424,6 +1467,10 @@ class App:
             msg = "已保存本地版本。未绑定或未勾选的副本仍是原内容，请在首页核对新版导入步骤。"
         else:
             msg = "本次范围内生成内容无变化，未新增版本或写入副本。"
+        if result.get("rebuild"):
+            msg = "TUN 本地版本已核对。副本未改动，需补写时请在「保存并更新」中单独勾选。"
+        if result.get("deferred"):
+            msg += f" 另有 {len(result['deferred'])} 份 TUN 保留旧版，请到组合详情重新核对。"
         if self.draft.dirty:
             msg += " 其他未发布的草稿仍保留。"
         if cleanup and (cleanup.get("freed") or cleanup.get("warning")):
@@ -1433,6 +1480,10 @@ class App:
             if cleanup.get("warning"):
                 self.tracked = msg
                 self.paint_home(focus)
+        if result.get("addition"):
+            self.notice("已新增 1 份本地 TUN 版。原有组合和副本均未改动。")
+            variant_ui.receipt(self, result["addition"])
+            return
         self.notice(msg)
         if checked:
             self.diagnose(False, deletion_receipt=msg if result.get("local_deletion") else "")
@@ -1727,6 +1778,7 @@ class App:
         self.confirm_restore(
             "回退本地生成版",
             "验证完整性、节点和防护后切换到前一本地版本。已导入的智能节点保持原样，已解除的授权不会自动恢复。\n\n"
+            + ("待核对的 TUN 仍会保留旧文件和状态。\n" if self.draft.info.get("deferred") else "")
             + removal.restoring(self.draft, prior)
             + "\n"
             + grants.rollback_summary(self.draft, prior, records),
@@ -1917,6 +1969,7 @@ class App:
                 )
             elif outcome in (
                 "drift",
+                "deferred",
                 "outdated",
                 "missing",
                 "reload",

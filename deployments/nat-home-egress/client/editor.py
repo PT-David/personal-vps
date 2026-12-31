@@ -121,6 +121,7 @@ class Draft:
     def generated(self, mid):
         return bool(
             self.base and not self.warning and mid in self.saved["modes"] and not self.mode_dirty(mid)
+            and mid not in self.info.get("deferred", {})
         )
 
     def _check(self):
@@ -209,14 +210,14 @@ class Draft:
         saved = self.saved if self.base else dict(self.saved, rule_sets={})
         return books.candidate(saved, self.project, selection, shared)
 
-    def plan(self, selection=None, shared=None):
+    def plan(self, selection=None, shared=None, *, rebuild=None):
         self._check()
         require(not self.warning, "请先处理不同步的草稿")
         selected = {self.sid} if selection is None else set(selection)
         if shared is None:
             shared = not self.base or self.pending()[1] and len(self.project["rule_sets"]) == 1
         p = self.candidate(selected, shared)
-        result = publish.plan(p, self.folder)
+        result = publish.plan(p, self.folder, rebuild=rebuild) if rebuild else publish.plan(p, self.folder)
         require(result["base"] == self.base and result["draft"] == self.token, "草稿或版本变化，请重新预览")
         return dict(result, selection=sorted(selected), shared=shared)
 

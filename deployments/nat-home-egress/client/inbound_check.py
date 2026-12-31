@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import inbounds as spec
+import native_tun
 import publish
 import sources
 from common import Refused, digest, file_json, one, require
@@ -164,6 +165,27 @@ def owners(cfg, seen, loc, owner):
     return results
 
 
+def families(cfg, custom):
+    """A name and link status do not prove a route, a policy, or traffic ownership."""
+    system = native_tun.families()
+    unknown = (native_tun.UNKNOWN, native_tun.UNKNOWN)
+
+    def routes(source):
+        if not source:
+            return unknown
+        if not native_tun.kind(source):
+            return native_tun.NONE, native_tun.NONE
+        tun = next(i for i in source["inbounds"] if i.get("tag") == "tun")
+        return native_tun.coverage(tun["settings"].get("autoSystemRoutingTable"))
+
+    return dict(
+        system=system.summary(),
+        device={None:native_tun.UNKNOWN, False:"未见在用", True:"见在用"}[system.device],
+        runtime=list(attempt(lambda: routes(cfg), unknown)),
+        custom=list(attempt(lambda: routes(custom), unknown)),
+    )
+
+
 def conclusion(data, verified):
     live, native_files = data["runtime"], data["native"]
     expected, mode = data["gui"], data["guiTun"]
@@ -172,18 +194,27 @@ def conclusion(data, verified):
     if mode == "原生" and ABSENT in (native_files["custom"], native_files["runtime"]):
         return (
             "TUN 开关与文件不一致",
-            "GUI 已开原生 TUN。已有 Custom 不会随开关自动增加入口，请核对副本和运行文件。",
+            "GUI 已开原生 TUN。普通 Custom 不会自动增加入口。请回普通版并关闭 TUN，或在隔离机选 TUN 版后重载。",
         )
     if mode == "未启用" and "有" in (native_files["custom"], native_files["runtime"]):
         return (
             "TUN 开关与文件不一致",
-            "GUI 已关 TUN，文件仍有原生入口。请核对活动副本和运行文件，保留保护规则。",
+            "GUI 已关 TUN，文件仍有原生入口。请先选普通版并重启服务，再核对网卡、路由和 DNS。",
         )
+    if native_files["runtime"] == "有" and native_tun.PARTIAL in data["families"]["runtime"]:
+        note = "副本和运行文件不一致。" if data["runtimeMatch"] == MISMATCH else ""
+        return ("TUN 路由只覆盖部分地址", note + "请先回普通版重载，核对完整前缀及在用地址族。不要关闭防护。")
     if MISMATCH in (data["generatedMatch"], data["runtimeMatch"]):
         return (
             "生成版、副本或运行文件不一致",
             "请核对所选 Custom 的绑定、写入版本和上次加载时间。工作台不会自动重载。",
         )
+    device = data["families"]["device"]
+    if native_files["runtime"] == "有":
+        if device == "未见在用":
+            return ("有 TUN 入口，未见在用网卡", "请回普通版重载，核对权限、服务日志和网络恢复状态。")
+    elif native_files["runtime"] == ABSENT and device == "见在用":
+        return ("运行文件无 TUN，仍见在用网卡", "请先停用测试，核对服务和网卡归属，勿删除其他网卡。")
     if not verified or live["fake"] == MISMATCH:
         return ("入口或防护待核对", "请对照下方的 GUI 预期和运行文件，再到「检查详情」查看未通过项。")
     if MISMATCH in data["owners"].values():
@@ -267,6 +298,7 @@ def inspect(folder, loc, app, profile, snapshot, records, seen, owner, verified)
         ),
         guiRouteOnly=attempt(lambda: "开" if spec.flag(app["Inbound"][0]["RouteOnly"]) else "关", UNKNOWN),
         guiTun=mode,
+        families=families(cfg, custom),
         gui=attempt(lambda: gui_rows(app), blank(UNKNOWN)),
         generated=file_rows(app, generated, missing),
         custom=file_rows(app, custom, missing),

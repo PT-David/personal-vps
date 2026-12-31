@@ -284,6 +284,12 @@ class Scenarios(Fixture):
     entry_options = None
 
     def pair(self):
+        if self.entry_options and self.entry_options.get("tun"):
+            # Start an already-native legacy project. Simply flipping the GUI
+            # on an ordinary project can no longer create native copies.
+            from test_workbench import Workbench
+
+            Workbench.setUp(self, initial_entries=lambda: switch(self, **self.entry_options))
         d = super().pair()
         if self.entry_options is not None:
             switch(self, **self.entry_options)

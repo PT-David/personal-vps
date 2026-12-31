@@ -482,7 +482,7 @@ def _inventory(folder, keep, mid=None, *, allow_empty=False):
             remember(f)
         manifest = file_json(paths[1])
         require(
-            set(manifest) == {"utc", "files", "project", "rules"}
+            set(manifest) - {"artifacts", "deferred"} == {"utc", "files", "project", "rules"}
             and isinstance(manifest["files"], dict)
             and all(_ID.fullmatch(k) and _SHA.fullmatch(v) for k, v in manifest["files"].items()),
             BROKEN,
@@ -494,6 +494,7 @@ def _inventory(folder, keep, mid=None, *, allow_empty=False):
             _incomplete(version)
         _, project, info = publish.revision(folder, version)
         _document(folder, project)
+        protected.update(row["origin"] for row in info.get("deferred", {}).values())
         require(info == manifest and info["rules"] == books.fingerprint(project), BROKEN)
         require(info["files"] or project["schema"] == 4, BROKEN)
         names_by_version[version] = {k: v["name"] for k, v in project["modes"].items()}

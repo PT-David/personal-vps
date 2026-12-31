@@ -9,7 +9,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+import artifacts
 import books
+import variants
 import compose
 import migration
 import policy
@@ -56,10 +58,33 @@ def revision(folder, version):
     require(digest(project) == info["project"] and set(info["files"]) == set(project["modes"]), "备份不完整")
     require(info["rules"] == books.fingerprint(project), "版本的规则集记录与项目不一致")
     for mid, h in info["files"].items():
-        require(
-            digest(file_json(root / "import" / (identifier(mid) + ".json"))) == h, "配置已改变，停止覆盖"
-        )
+        cfg = file_json(root / "import" / (identifier(mid) + ".json"))
+        require(digest(cfg) == h, "配置已改变，停止覆盖")
+        artifacts.validate(project, info, mid, cfg)
+    holds = info.get("deferred", {})
+    require(isinstance(holds, dict) and holds.keys() <= info["files"].keys(), artifacts.BAD)
+    for mid, row in holds.items():
+        require(isinstance(row, dict) and set(row) == {"reason", "origin"} and row["reason"] in variants.REASONS
+                and "tun_of" in project["modes"][mid] and "artifacts" in info, artifacts.BAD)
+        # The first frozen copy is retained even if unbound and many publishes follow.
+        origin = folder / "versions" / identifier(row["origin"])
+        source = decode(migration._read(origin, Path("manifest.json")))
+        require(origin != root and mid not in source.get("deferred", {})
+                and source["files"][mid] == info["files"][mid]
+                and source["artifacts"][mid] == info["artifacts"][mid], artifacts.BAD)
     return root, project, info
+
+
+def anchor_bytes(directory, manifest):
+    raw = {mid: migration._read(directory, Path("import") / (identifier(mid) + ".json"))
+           for mid in manifest["files"]}
+    require({k: digest(decode(v)) for k,v in raw.items()} == manifest["files"],
+            "生成入口来源已经变化，保留原文件")
+    return raw
+
+
+def anchors(directory, manifest):
+    return {k:decode(v) for k,v in anchor_bytes(directory, manifest).items()}
 
 
 def current(folder=DEFAULT):
@@ -140,27 +165,46 @@ def _only_deletions(prior, candidate):
     return True
 
 
-def _stage(p, folder, preview, expected=None):
+def _stage(p, folder, preview, expected=None, *, prepared=None, rebuild=None):
     old = state(folder)
     prior, previous = policy.project(), {}
     if old["active"]:
         root, prior, previous = current(folder)
     local = _only_deletions(prior, p)
+    originals = anchor_bytes(root, previous) if previous else {}
+    prior_cfg = {mid: decode(raw) for mid,raw in originals.items()}
+    addition, source = variants.creation(prior, p, folder)
+    previous_holds = previous.get("deferred", {})
+    if rebuild is not None:
+        require(preview or expected is not None, "请先预览重新核对范围")
+        require(not addition and prior == p and rebuild in prior_cfg, "重新核对时不能同时更改项目")
+        source = p["modes"][rebuild].get("tun_of")
+        require(source, "只能重新核对已经生成的关联 TUN 版")
+    proof = variants.check_source(folder, source) if source else None
+
+    def generate(saved):
+        pending = {k: v["reason"] for k, v in previous_holds.items() if k in p["modes"] and k != rebuild}
+        outputs = compose.generate(p, anchors=saved, deferred=pending, rebuild=rebuild)
+        holds = {k: previous_holds.get(k, dict(reason=reason, origin=old["active"]))
+                 for k, reason in pending.items()}
+        require(all(outputs[k] == saved[k] for k in holds), "待核对的原生文件不能改变")
+        return outputs, holds
+
     if local:
-        originals = {
-            mid: (root / "import" / (identifier(mid) + ".json")).read_bytes() for mid in previous["files"]
-        }
-        outputs = {mid: decode(raw) for mid, raw in originals.items()}
-        require(
-            {k: digest(v) for k, v in outputs.items()} == previous["files"], "上次保存内容有变化，停止删除"
-        )
+        outputs, holds = prior_cfg, previous_holds
     else:
         sources.check_version(p["location"])
-        outputs = compose.generate(p)
+        outputs, holds = generate(prior_cfg)
     files = {k: digest(v) for k, v in outputs.items()}
     rule_delta, sets, refs = _impact(prior, p, folder)
     diff = dict(
         local_deletion=local,
+        addition=addition,
+        rebuild=rebuild,
+        deferred=holds,
+        proof=proof,
+        entries=artifacts.changes(prior_cfg, outputs),
+        stamps=stamps(folder, root, prior, previous, managed(folder), prior_cfg) if previous else {},
         draft=_draft_token(folder),
         rule_sets=sets,
         node_refs=refs,
@@ -173,14 +217,34 @@ def _stage(p, folder, preview, expected=None):
         base=old["active"],
         bindings=digest(managed(folder)),
     )
+    if addition:
+        require(preview or expected is not None, "首次增加 TUN 版请先核对单独的预览")
+        require(diff["changed"] == [addition] and not diff["removed"] and addition not in managed(folder),
+                "有其他本地文件会改变。请先核对普通版，未增加 TUN 版")
+    if rebuild is not None:
+        require(set(diff["changed"]) <= {rebuild} and not diff["removed"]
+                and holds == {k:v for k,v in previous_holds.items() if k != rebuild},
+                "另有文件需要变更，请先核对普通版并保存，再单独重建")
     if expected is not None:
         require(
             all(
                 diff[k] == expected[k]
-                for k in ("base", "files", "project", "bindings", "draft", "local_deletion")
+                for k in ("base", "files", "project", "bindings", "draft", "local_deletion", "proof", "entries", "addition", "stamps", "deferred", "rebuild")
             ),
             "预览后数据发生变化，未覆盖任何智能节点，请重新预览",
         )
+    same = previous.get("project") == digest(p)
+    if p["schema"] == 4 and previous and prior["schema"] == 3:
+        same = books.upgrade(prior, folder) == p
+    diff["creates_version"] = bool(diff["changed"] or diff["removed"] or not same or holds != previous_holds)
+    if not diff["creates_version"]:
+        # Validate the existing, authenticated paths. No temporary publication on a no-op.
+        for mid in files:
+            syntax(p["location"], root / "import" / (identifier(mid) + ".json"))
+        require(state(folder) == old and current(folder)[2] == previous
+                and originals == anchor_bytes(root, previous), "生成版已改变，请重新核对")
+        require((outputs, holds) == generate(prior_cfg), "读取期间全局配置或节点改变，请核对后重试")
+        return diff
     parent = folder / "versions"
     parent.mkdir(exist_ok=True, mode=0o700)
     temp = Path(tempfile.mkdtemp(dir=parent))
@@ -188,21 +252,28 @@ def _stage(p, folder, preview, expected=None):
         (temp / "import").mkdir()
         for mid, config in outputs.items():
             f = temp / "import" / (identifier(mid) + ".json")
-            if local:
+            if mid not in diff["changed"]:
+                prior_file = root / "import" / f.name
+                stamp = prior_file.stat()
                 write_new(f, originals[mid])
+                os.utime(f, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             else:
                 atomic(f, config)
+            if not local:
                 syntax(p["location"], f)
             require(digest(file_json(f)) == files[mid], "配置检查期间文件变化")
         if local:
             require(current(folder)[2] == previous, "上次保存内容有变化，停止删除")
         else:
-            require(outputs == compose.generate(p), "读取期间全局配置或节点改变，请核对后重试")
-        same = previous.get("project") == digest(p)
-        if p["schema"] == 4 and previous and prior["schema"] == 3:
-            same = books.upgrade(prior, folder) == p
-        diff["creates_version"] = bool(diff["changed"] or diff["removed"] or not same)
-        if preview or not diff["creates_version"]:
+            fresh = {}
+            if previous:
+                require(current(folder)[2] == previous, "生成版已改变，请重新核对")
+                fresh = anchors(root, previous)
+            require((outputs, holds) == generate(fresh), "读取期间全局配置或节点改变，请核对后重试")
+            if source:
+                require(proof == variants.check_source(folder, source),
+                        "预览期间普通版或实际来源发生变化，未增加 TUN 版")
+        if preview:
             return diff
         if p["schema"] == 4:
             migration.preserve(folder)
@@ -210,16 +281,47 @@ def _stage(p, folder, preview, expected=None):
             temp / "project.json",
             (json.dumps(p, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(),
         )
-        atomic(
-            temp / "manifest.json",
-            dict(project=digest(p), files=files, utc=now(), rules=books.fingerprint(p)),
-        )
         version = uid()
+        info = dict(project=digest(p), files=files, utc=now(), rules=books.fingerprint(p))
+        if addition or "artifacts" in previous:
+            carry = artifacts.inherit(prior, previous, old["active"], prior_cfg, outputs)
+            info["artifacts"] = {
+                k: carry[k] or artifacts.record(p, info, version, k, cfg)
+                for k, cfg in outputs.items()
+            }
+        if holds:
+            info["deferred"] = holds
+        atomic(temp / "manifest.json", info)
+        if (addition or rebuild or holds) and prepared is not None:
+            names = [Path("project.json"), Path("manifest.json")]
+            names.extend(Path("import") / (identifier(k) + ".json") for k in files)
+            prepared.update({name: migration._read(temp, name) for name in names})
         temp.rename(parent / version)
         return dict(diff, published=True, version=version)
     finally:
         if temp.exists():
             shutil.rmtree(temp)
+
+
+def _rollback_snapshot(root, manifest, holds):
+    """Retain pending review when the target predates that review. Never mutate an old snapshot."""
+    if holds == manifest.get("deferred", {}):
+        return root.name
+    version = uid()
+    with tempfile.TemporaryDirectory(dir=root.parent) as scratch:
+        temp = Path(scratch) / "rollback"
+        (temp / "import").mkdir(parents=True)
+        for mid, data in anchor_bytes(root, manifest).items():
+            relative = Path("import") / (identifier(mid) + ".json")
+            stamp = (root / relative).stat()
+            write_new(temp / relative, data)
+            os.utime(temp / relative, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        data = migration._read(root, Path("project.json"))
+        require(digest(decode(data)) == manifest["project"], "历史文件已改变，请重新核对")
+        write_new(temp / "project.json", data)
+        atomic(temp / "manifest.json", dict(manifest, utc=now(), deferred=holds))
+        temp.rename(root.parent / version)
+    return version
 
 
 def rollback(folder=DEFAULT, *, workspace=None, expected=None):
@@ -242,18 +344,30 @@ def rollback(folder=DEFAULT, *, workspace=None, expected=None):
         local = info["files"] == manifest["files"] and (
             _only_deletions(project, active) or _only_deletions(active, project)
         )
+        holds = dict(manifest.get("deferred", {}))
+        for mid, held in info.get("deferred", {}).items():
+            if mid in manifest["files"]:
+                require(info["files"][mid] == manifest["files"][mid]
+                        and info["artifacts"][mid] == manifest["artifacts"][mid],
+                        "回退将替换尚待核对的原生文件，请先核对对应的 TUN 版")
+                holds[mid] = held
         if not local:
             sources.check_version(project["location"])
+            deferred = {k:v["reason"] for k,v in holds.items()}
             require(
                 (not project["modes"] and project["schema"] == 4)
-                or {mid: digest(obj) for mid, obj in compose.generate(project).items()} == manifest["files"],
+                or {mid: digest(obj) for mid, obj in compose.generate(
+                    project, anchors=anchors(root, manifest), deferred=deferred
+                ).items()} == manifest["files"] and deferred.keys() == holds.keys(),
                 "旧版与现有节点或防护基线不符，拒绝回退。请使用保留的原节点并核对来源",
             )
             for mid in manifest["files"]:
                 syntax(project["location"], root / "import" / (mid + ".json"))
         # A clean undo point is cleared with the version change. A new edit after the
         # transaction must survive the GUI refresh. Preserve bindings from both revisions.
-        _commit(folder, dict(active=s["previous"], previous=s["active"]), {}, drafts)
+        target = _rollback_snapshot(root, manifest, holds)
+        revision(folder, target)
+        _commit(folder, dict(active=target, previous=s["active"]), {}, drafts)
         return project
 
 
@@ -320,11 +434,41 @@ def _prior_matches(folder, free_hashes):
         return set()
 
 
+def stamps(folder, directory, project, manifest, records, configs=None):
+    """Display evidence only. A file hash or a label never authorizes an external write."""
+    if configs is None:
+        configs = anchors(directory, manifest)
+    cache = {directory.name: (directory, project, manifest)}
+    result = {}
+    for mid, cfg in configs.items():
+        local = artifacts.record(project, manifest, directory.name, mid, cfg)
+        row = result[mid] = dict(local_stamp=local, copy_stamp=None)
+        if mid not in records:
+            continue
+        try:
+            version = records[mid]["version"]
+            if version == local["version"] and records[mid]["hash"] == manifest["files"][mid]:
+                row["copy_stamp"] = local
+                continue
+            if version not in cache:
+                cache[version] = revision(folder, version)
+            root, prior, info = cache[version]
+            if info["files"][mid] != records[mid]["hash"]:
+                continue
+            payload = decode(migration._read(root, Path("import") / (identifier(mid) + ".json")))
+            if digest(payload) == records[mid]["hash"]:
+                row["copy_stamp"] = artifacts.record(prior, info, version, mid, payload)
+        except (ValueError, AttributeError, TypeError, KeyError, OSError):
+            continue  # No unverified record is displayed as a known version.
+    return result
+
+
 def scan(folder):
     """A missing match is not a grant. Avoid inspecting non-GUID or linked files."""
-    _, p, info = current(folder)
+    directory, p, info = current(folder)
     root = Path(p["location"]["data"])
     records = managed(folder)
+    displayed = stamps(folder, directory, p, info, records)
     items = sources.custom_files(root)
     matches = {k: [] for k in info["files"]}
     occupied = {r["id"] for r in records.values()}
@@ -365,8 +509,15 @@ def scan(folder):
             # date or prior hash. Only exact current matches may be enrolled.
             state_name = "unverified"
         ambiguous = len(free) > 1 or list(info["files"].values()).count(h) > 1
+        if state_name == "drift":
+            displayed[mid]["copy_stamp"] = None
+        if mid in info.get("deferred", {}):
+            displayed[mid]["deferred"] = info["deferred"][mid]
+            if state_name != "drift":
+                state_name = "deferred"
         result[mid] = dict(
-            status=state_name, matches=matches[mid], available=free, ambiguous=ambiguous, old_match=old_match
+            status=state_name, matches=matches[mid], available=free, ambiguous=ambiguous, old_match=old_match,
+            **displayed[mid],
         )
     return result
 
@@ -387,6 +538,7 @@ def enroll_many(folder, choices, confirm=False):
         scanned = scan(folder)
         known = managed(folder)
         for mid, index_id in choices.items():
+            require(mid not in info.get("deferred", {}), variants.REVIEW)
             require(index_id and mid in p["modes"], "组合或导入编号缺失")
             item = one(
                 (i for i in scanned[mid]["matches"] if i["IndexId"] == index_id),
@@ -452,11 +604,11 @@ def bound_file(folder, mid, records=None):
     return path
 
 
-def plan(p, folder=DEFAULT):
+def plan(p, folder=DEFAULT, *, rebuild=None):
     """Read-only impact preview. Caller selects an explicit subset of eligible updates."""
     with transaction(folder):
         available(folder)
-        diff = _stage(p, folder, True)
+        diff = _stage(p, folder, True, rebuild=rebuild)
         records = managed(folder)
         eligible = []
         require(not set(diff["removed"]).intersection(records), "要移除的组合仍有绑定。请先在设置中解除绑定")
@@ -464,8 +616,10 @@ def plan(p, folder=DEFAULT):
             if mid in records and not diff["local_deletion"]:
                 bound_file(folder, mid, records)
                 require(records[mid]["data"] == p["location"]["data"], "新旧安装位置不同，请先核实原绑定")
-                if records[mid]["hash"] != h:
+                if mid not in diff["deferred"] and records[mid]["hash"] != h:
                     eligible.append(mid)
+        if diff["addition"] or diff["rebuild"]:
+            eligible = []  # No prior external updates can ride along with the first local copy.
         prior = current(folder)[2]["files"] if diff["base"] else {}
         backlog = [mid for mid in eligible if mid not in diff["changed"]]
         outstanding = [mid for mid in prior.keys() & records.keys() if prior[mid] != records[mid]["hash"]]
@@ -615,30 +769,63 @@ def update(p, folder, expected, mids, confirm=False, *, workspace=None):
             bound_file(folder, mid, records)
             require(records[mid]["data"] == p["location"]["data"], "安装位置变化，必须先核实旧绑定")
         require(not set(expected["removed"]).intersection(records), "删除前请先解除绑定")
-        diff = _stage(p, folder, False, expected)
-        after = (
-            state(folder) if not diff["published"] else dict(active=diff["version"], previous=diff["base"])
+        require(not ((expected.get("addition") or expected.get("rebuild")) and mids),
+                "本次只生成本地 TUN 版，不写副本")
+        require(not set(mids).intersection(expected["deferred"]), variants.REVIEW)
+        prepared = {}
+        diff = _stage(p, folder, False, expected, prepared=prepared, rebuild=expected["rebuild"])
+        try:
+            return _complete(folder, diff, p, mids, records, workspace, expected)
+        except Exception:
+            if prepared:
+                _discard_uncommitted(folder, diff, prepared)
+            raise
+
+
+def _discard_uncommitted(folder, diff, prepared):
+    """Remove only this call's unreferenced addition on a failed pointer commit."""
+    try:
+        available(folder)
+        before = state(folder)
+        if before["active"] != diff["base"] or diff["version"] in before.values():
+            return
+        root = folder / "versions" / identifier(diff["version"])
+        if any(migration._read(root, name) != data for name, data in prepared.items()):
+            return
+        for name, data in prepared.items():
+            require(migration._read(root, name) == data, "生成临时文件发生变化")
+            (root / name).unlink()
+        (root / "import").rmdir()
+        root.rmdir()
+    except (OSError, ValueError, Refused):
+        # Never sweep unknown files, links, or an unfinished recovery journal.
+        return
+
+
+def _complete(folder, diff, p, mids, records, workspace, expected):
+    after = (
+        state(folder) if not diff["published"] else dict(active=diff["version"], previous=diff["base"])
+    )
+    root, _, info = revision(folder, after["active"])
+    updates = {}
+    for mid in mids:
+        require(
+            mid in records and info["files"][mid] != records[mid]["hash"], "已无此项变更，请重做预览"
         )
-        root, _, info = revision(folder, after["active"])
-        updates = {}
-        for mid in mids:
-            require(
-                mid in records and info["files"][mid] != records[mid]["hash"], "已无此项变更，请重做预览"
-            )
-            data = file_json(root / "import" / (identifier(mid) + ".json"))
-            require(digest(data) == info["files"][mid], "已生成的文件在写入前发生变化")
-            updates[mid] = (data, after["active"])
-        drafts = None
-        pair = (None, None)
-        if workspace is not None:
-            pair = workspace.rebase(expected, after, p)
-            if pair[0] != pair[1]:
-                migration.preserve(folder)
-                drafts = pair
-        _commit(folder, after, updates, drafts)
-        if pair[1] is not None:
-            diff["remaining_draft"] = digest(pair[1])
-        return dict(diff, updated=list(updates))
+        data = file_json(root / "import" / (identifier(mid) + ".json"))
+        require(digest(data) == info["files"][mid], "已生成的文件在写入前发生变化")
+        updates[mid] = (data, after["active"])
+    drafts = None
+    pair = (None, None)
+    if workspace is not None:
+        pair = workspace.rebase(expected, after, p)
+        if pair[0] != pair[1]:
+            migration.preserve(folder)
+            drafts = pair
+    _commit(folder, after, updates, drafts)
+    if pair[1] is not None:
+        diff["remaining_draft"] = digest(pair[1])
+    return dict(diff, updated=list(updates))
 
 
 def apply(folder, mid, confirm=False, restore=False):
@@ -650,11 +837,13 @@ def apply(folder, mid, confirm=False, restore=False):
         rec = managed(folder)[mid]
         root, p, info = current(folder)
         version = state(folder)["active"]
+        require(mid not in info.get("deferred", {}), variants.REVIEW)
         path = root / "import" / (identifier(mid) + ".json")
         if restore:
             require(rec.get("backup"), "此节点暂无备份")
             version = rec["old_version"]
-            _, old, info = revision(folder, version)
+            root, old, info = revision(folder, version)
+            require(mid not in info.get("deferred", {}), variants.REVIEW)
             require(
                 old["location"] == p["location"] and info["files"][mid] == rec["old_hash"],
                 "备份安装位置或来源变化，停止恢复",
@@ -665,7 +854,7 @@ def apply(folder, mid, confirm=False, restore=False):
         syntax(p["location"], path)
         data = file_json(path)
         require(
-            digest(data) == info["files"][mid] and data == compose.generate(p)[mid],
+            digest(data) == info["files"][mid] and data == compose.generate(p, mid=mid, anchors=anchors(root, info))[mid],
             "原节点或防护基线变化，已拒绝覆盖",
         )
         if rec["hash"] == digest(data):

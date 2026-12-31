@@ -73,13 +73,26 @@ def check(project):
             rows = policy.normalize(book["rules"])
             require(all(row.get("outboundTag") in destinations for row in rows), BAD)
     names = set()
+    parents = set()
     for mid, mode in project["modes"].items():
         require(
-            ID.fullmatch(mid) and set(mode) == {"name", "selected", "rule_set"} and mode["rule_set"] in sets,
+            ID.fullmatch(mid)
+            and set(mode) - {"tun_of"} == {"name", "selected", "rule_set"}
+            and mode["rule_set"] in sets,
             BAD,
         )
         require(mode["name"].casefold() not in names, "组合重名，请保留各自独立的名称")
         names.add(mode["name"].casefold())
+        if "tun_of" in mode:
+            ref = mode["tun_of"]
+            parent = project["modes"].get(ref)
+            require(
+                parent and "tun_of" not in parent and ref not in parents
+                and mode["name"].startswith("TUN · ")
+                and mode["selected"] == parent["selected"] and mode["rule_set"] == parent["rule_set"],
+                "TUN 版需要唯一普通版，两版共用同一规则集与线路选择。请保留原项目",
+            )
+            parents.add(ref)
         require(
             isinstance(mode["selected"], dict)
             and mode["selected"].keys() <= groups.keys()
