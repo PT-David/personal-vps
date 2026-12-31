@@ -255,6 +255,9 @@ def _snapshot(d, saved):
         info = dict(project=digest(saved), files=files, utc=publish.now(), rules=books.fingerprint(saved))
         if "artifacts" in d.info:
             info["artifacts"] = {k: d.info["artifacts"][k] for k in files}
+        deferred = {k:v for k,v in d.info.get("deferred", {}).items() if k in files}
+        if deferred:
+            info["deferred"] = deferred
         atomic(temp / "manifest.json",info)
         temp.rename(parent / version)
     publish.revision(d.folder, version)

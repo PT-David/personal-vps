@@ -66,6 +66,14 @@ jobs:
         shell: pwsh
         run: |
           python -B -X utf8 deployments/nat-home-egress/tests/win27.py
+      - name: Reproduce the twenty 8.4 cases and verify ordinary commits, reopens and local rebuilds
+        if: ${{ !cancelled() && env.P3_CORE }}
+        shell: pwsh
+        run: |
+          $tests = 'deployments/nat-home-egress/tests'
+          python -B -X utf8 "$tests/upgrade19.py" r8.4
+          if ($LASTEXITCODE -ne 0) { throw 'r8.4 upgrade failed' }
+          python -I -B -X utf8 "$tests/review30.py" (Join-Path $env:RUNNER_TEMP 'review30')
       - name: Compare existing screens in both pinned ZIPs
         if: ${{ !cancelled() && env.P3_CORE }}
         shell: pwsh
@@ -93,5 +101,7 @@ jobs:
             ${{ runner.temp }}/win27/*.png
             ${{ runner.temp }}/visual27/*.png
             ${{ runner.temp }}/visual27/*.json
+            ${{ runner.temp }}/review30/*.png
+            ${{ runner.temp }}/review30/*.json
           retention-days: 10
           if-no-files-found: error

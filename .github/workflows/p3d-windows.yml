@@ -59,7 +59,7 @@ jobs:
           Pop-Location
           python -B -X utf8 deployments/nat-home-egress/tests/upgrade19.py r8.2
           if ($LASTEXITCODE -ne 0) { throw 'r8.2 upgrade failed' }
-          $trial = if ($env:GITHUB_REF_NAME -eq 'codex/workbench-native-variants') { 'r8.4' } else { 'r8.3' }
+          $trial = if ($env:GITHUB_REF_NAME -eq 'codex/workbench-native-variants') { 'r8.4.1' } else { 'r8.3' }
           $zip = "deployments/nat-home-egress/client/trials/Workbench-$trial.zip"
           python -I -B -X utf8 deployments/nat-home-egress/tests/matrix22.py $zip
           if ($LASTEXITCODE -ne 0) { throw 'HY2 matrix failed' }

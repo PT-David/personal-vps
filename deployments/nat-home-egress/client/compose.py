@@ -12,7 +12,7 @@ import native_tun
 import nodes
 import policy
 import sources
-from common import file_json, one, require
+from common import Refused, file_json, one, require
 
 
 def mixed(app, live):
@@ -280,7 +280,13 @@ def network(ob, app, raw):
         ob.setdefault("streamSettings", {})["sockopt"] = sock
 
 
-def _projection(p, mid, app, current, anchors, system, companion):
+class _ChangedEntry(Refused):
+    def __init__(self, code):
+        self.code = code
+        super().__init__("原生入口、地址族或保护来源已改变，未改动旧版。请先返回普通版核对")
+
+
+def _projection(p, mid, app, current, anchors, system, companion, *, rebuild=False):
     """An entry belongs to its own saved file. A GUI switch never migrates the rest."""
     root = Path(p["location"]["data"])
     base, guards, hosts = current
@@ -297,9 +303,15 @@ def _projection(p, mid, app, current, anchors, system, companion):
         native_tun.compatible(requested, system)
         entries, prefix = native_tun.project(requested, source["inbounds"], system.global6, companion)
         target = dict(source, inbounds=entries, routing=dict(rules=prefix))
-        if old:
-            require(old["inbounds"] == entries and old["routing"]["rules"][:5] == prefix,
-                    "原生入口、地址族或保护来源已改变，未改动旧版。请先返回普通版核对")
+        if old and not rebuild:
+            before = one((i["settings"] for i in old["inbounds"] if i["tag"] == "tun"), "原生入口不唯一")
+            after = entries[-1]["settings"]
+            if before.get("autoSystemRoutingTable") != after["autoSystemRoutingTable"]:
+                raise _ChangedEntry("ipv6")
+            if before.get("MTU") != after["MTU"]:
+                raise _ChangedEntry("mtu")
+            if old["inbounds"] != entries or old["routing"]["rules"][:5] != prefix:
+                raise _ChangedEntry("entry")
         return requested, *validate_baseline(root, requested, target, system)
     if old:
         native = native_tun.kind(old)
@@ -312,7 +324,7 @@ def _projection(p, mid, app, current, anchors, system, companion):
     return app, base, guards, hosts
 
 
-def generate(p, *, mid=None, snapshot=False, anchors=None):
+def generate(p, *, mid=None, snapshot=False, anchors=None, deferred=None, rebuild=None):
     """Validate the live source, each saved direction and the final generated file."""
     if p["schema"] == 4:
         books.check(p)
@@ -326,10 +338,22 @@ def generate(p, *, mid=None, snapshot=False, anchors=None):
     current = validate_baseline(root, app, file_json(sources.live_path(root)), system)
     raw = sources.extras(root)
     anchors = anchors or {}
+    # Only a publication plan may carry an existing derivative unchanged. Diagnostics,
+    # initial creation, restore, and an explicitly reviewed rebuild always fail closed.
+    pending = deferred if deferred is not None else {}
+    native = {k for k, m in modes.items() if "tun_of" in m}
+    require(pending.keys() <= native and (rebuild is None or rebuild in native), "待核对范围已改变")
+    may_hold = native.intersection(anchors) - {rebuild} if deferred is not None else set()
     companion = ""
-    if any("tun_of" in m for m in modes.values()):
-        require(not raw, "存在自定义 DNS 模板，无法核实两版解析路径。保留原件")
-        companion = native_tun.verify_build(p["location"])
+    if native - pending.keys():
+        try:
+            require(not raw, "存在自定义 DNS 模板，无法核实两版解析路径。保留原件")
+            companion = native_tun.verify_build(p["location"])
+        except (Refused, OSError):
+            if not native - pending.keys() <= may_hold:
+                raise
+            for key in native - pending.keys():
+                pending[key] = "dns" if raw else "build"
     problems = [egress.problem(books.for_mode(p, mid), item) for mid, item in modes.items()]
     require(not any(problems), "；".join(filter(None, problems)) + "。请编辑组合补齐，或只保存其他规则集。")
     originals = nodes.resolve(
@@ -337,7 +361,23 @@ def generate(p, *, mid=None, snapshot=False, anchors=None):
     )
     outputs = {}
     for mid, item in modes.items():
-        own, base, guards, hosts = _projection(p, mid, app, current, anchors, system, companion)
+        if mid in may_hold:
+            parent = item["tun_of"]
+            require(parent in anchors and not native_tun.kind(anchors[parent])
+                    and native_tun.kind(anchors[mid]), "入口来源不明确，停止保存")
+            if mid in pending:
+                outputs[mid] = anchors[mid]
+                continue
+        try:
+            own, base, guards, hosts = _projection(
+                p, mid, app, current, anchors, system, companion, rebuild=mid == rebuild
+            )
+        except Refused as error:
+            if mid not in may_hold:
+                raise
+            pending[mid] = error.code if isinstance(error, _ChangedEntry) else "settings"
+            outputs[mid] = anchors[mid]
+            continue
         inbounds = {i["tag"] for i in base["inbounds"]} | {"dns-module"}
         selected = books.for_mode(p, mid)
         policy.put_mode(deepcopy(selected), item["name"], item["selected"], mid)

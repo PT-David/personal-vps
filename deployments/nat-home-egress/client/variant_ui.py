@@ -28,6 +28,7 @@ def details(app, mid):
     note = {
         "bound": "内容一致",
         "outdated": "仍用旧版",
+        "deferred": "保留旧文件，未同步" if mid in app.managed else "未绑定，旧版暂停导入",
         "drift": "文件有变化，请重新核对",
         "found": "已识别，未绑定",
         "unverified": "未绑定，请核对导入",
@@ -36,6 +37,9 @@ def details(app, mid):
     if info.get("copy_stamp"):
         note += "　·　" + stamp(info["copy_stamp"])
     result.append(("绑定副本", note))
+    pending = app.draft.info.get("deferred", {}).get(mid)
+    if pending:
+        result.extend([("待核对", variants.REASONS[pending["reason"]]), ("如何处理", variants.REVIEW)])
     parent = modes[mid].get("tun_of")
     child = variants.related(app.draft.project, mid)
     if parent:
@@ -58,6 +62,17 @@ def details(app, mid):
 def attach(win, app, mid):
     m = app.draft.project["modes"][mid]
     local = app.scanned.get(mid, {}).get("local_stamp")
+    if m.get("tun_of") and mid in app.draft.saved["modes"]:
+        def check():
+            win.destroy()
+            current = deepcopy(app.draft)
+            app.later("核对普通版与原生 TUN 来源", lambda: variants.recheck(current, mid),
+                      lambda plan: rebuild_preview(app, current, plan))
+
+        action = button(win.actions, "重新核对", check, None, "recheck_tun")
+        hint(action, "请先更新并重载普通版，关闭 TUN。核对后仅预览这一份，确认前不写文件。")
+        win.fit()
+        return
     if m.get("tun_of") or variants.related(app.draft.project, mid) or (local or {}).get("native"):
         return
 
@@ -83,6 +98,36 @@ def _field(parent, label, value):
     row = line(parent, space=3)
     text(row, label, "Muted", "left", width=12)
     text(row, value, "Text", "left", fill="x", wraplength=514)
+
+
+def rebuild_preview(app, draft, plan):
+    child = plan["rebuild"]
+    draft._check()
+    app.draft._check()
+    require(app.mode_id() == child, "所选组合已改变，请重新核对")
+    m = draft.saved["modes"][child]
+    entry = plan["entries"][child]
+    win = Dialog(app.root, "重新核对 TUN 版", "recheck_tun", 712)
+    text(win.body, "仅重建本地 TUN 版　·　普通版和所有绑定副本不变", "Accent")
+    _band(win.body, m["name"])
+    _field(win.body, "普通版", draft.saved["modes"][m["tun_of"]]["name"])
+    _field(win.body, "保留的版本", stamp(plan["stamps"][child]["local_stamp"]))
+    _field(win.body, "目标规则", draft.labels()[m["rule_set"]] + "　v" +
+           str(draft.saved["rule_sets"][m["rule_set"]]["revision"]))
+    _field(win.body, "原生入口", ("有变化" if entry["entry"] else "不变") + f"　·　MTU {entry['mtu']}")
+    _field(win.body, "入口 DNS", "有变化" if entry["dns"] else "不变")
+    _field(win.body, "路由覆盖", "IPv4 " + entry["routes"][0] + "　·　IPv6 " + entry["routes"][1])
+    text(win.body, "不启用网卡。返回首页后，需要时在「保存并更新」中单独勾选这一份副本。", "Muted", wraplength=620)
+
+    def confirm():
+        app.draft._check()
+        draft._check()
+        require(app.mode_id() == child, "所选组合已改变，请重新核对")
+        win.destroy()
+        app.write_plan(plan, [], candidate=draft)
+
+    win.present("确认重建本地版" if plan["changed"] else "确认核对结果", confirm)
+    win.actions.children["cancel"].focus_set()
 
 
 def preview(app, draft, plan):

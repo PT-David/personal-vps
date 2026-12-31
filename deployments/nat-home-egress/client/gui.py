@@ -30,6 +30,7 @@ import source_ui
 import toolbar
 from toolbar import Value, divider, tool
 import variant_ui
+import variants
 import verification_ui
 import verify_windows as verify
 import workbench_ui
@@ -57,6 +58,7 @@ STATES = {
     "unverified": "无法确认",
     "bound": "已写入",
     "outdated": "已绑定待写入",
+    "deferred": "保留旧版",
     "drift": "异常锁定",
 }
 
@@ -79,6 +81,8 @@ def guidance(record, code):
         )
     if status == "drift":
         return "绑定已锁定。文件缺失、被改动或身份不明确。核对 v2rayN 里的记录后，可单独解除绑定。"
+    if status == "deferred":
+        return variants.hold_notice(record["deferred"])
     if status == "outdated":
         return "已绑定，仍待写入。点「保存并更新」，在预览中主动勾选这份副本。"
     if status != "bound":
@@ -128,7 +132,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 8.4 试用")
+        root.title("智能节点工作台　修订 8.4.1 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -737,6 +741,11 @@ class App:
             rev = "v" + str(self.draft.saved["rule_sets"][prior["rule_set"]]["revision"]) if prior else "—"
             if prior and prior["rule_set"] != m["rule_set"]:
                 rev = "原 " + rev
+            if mid in self.draft.info.get("deferred", {}):
+                rev = "旧 v" + str(self.draft.info["artifacts"][mid]["revision"])
+                loaded = "TUN 待核对"
+                if state != "drift":
+                    status = "保留旧版"
             rows.append(
                 (
                     mid,
@@ -750,7 +759,7 @@ class App:
                         loaded,
                         verification_ui.verdict(self, mid),
                     ),
-                    "warn" if state == "drift" else "good" if self.codes.get(mid) == "ready" else "",
+                    "warn" if state in ("deferred", "drift") else "good" if self.codes.get(mid) == "ready" else "",
                 )
             )
         selected = choose or old or (rows[0][0] if rows else None)
@@ -864,6 +873,7 @@ class App:
                 "new": "复制路径，导入 v2rayN",
                 "unverified": "请保留旧版，核对副本",
                 "outdated": "副本待写入，请保存并更新",
+                "deferred": "暂缓同步，请到组合详情重新核对",
                 "bound": "已绑定，待检查当前节点",
                 "drift": "绑定异常，请核对副本",
             }.get(status, "请先保存并生成")
@@ -875,7 +885,7 @@ class App:
             brief = "编辑组合，补齐" + "、".join(exits[t] for t in missing) + "线路"
         self.instruction.configure(
             style="Warning.TLabel"
-            if missing or status in ("unverified", "outdated", "drift")
+            if missing or status in ("unverified", "outdated", "drift", "deferred")
             else "Pick.TLabel"
         )
         self.instruction.show(("草稿未发布　" if d.mode_dirty(mid) else "") + brief)
@@ -1457,6 +1467,10 @@ class App:
             msg = "已保存本地版本。未绑定或未勾选的副本仍是原内容，请在首页核对新版导入步骤。"
         else:
             msg = "本次范围内生成内容无变化，未新增版本或写入副本。"
+        if result.get("rebuild"):
+            msg = "TUN 本地版本已核对。副本未改动，需补写时请在「保存并更新」中单独勾选。"
+        if result.get("deferred"):
+            msg += f" 另有 {len(result['deferred'])} 份 TUN 保留旧版，请到组合详情重新核对。"
         if self.draft.dirty:
             msg += " 其他未发布的草稿仍保留。"
         if cleanup and (cleanup.get("freed") or cleanup.get("warning")):
@@ -1764,6 +1778,7 @@ class App:
         self.confirm_restore(
             "回退本地生成版",
             "验证完整性、节点和防护后切换到前一本地版本。已导入的智能节点保持原样，已解除的授权不会自动恢复。\n\n"
+            + ("待核对的 TUN 仍会保留旧文件和状态。\n" if self.draft.info.get("deferred") else "")
             + removal.restoring(self.draft, prior)
             + "\n"
             + grants.rollback_summary(self.draft, prior, records),
@@ -1954,6 +1969,7 @@ class App:
                 )
             elif outcome in (
                 "drift",
+                "deferred",
                 "outdated",
                 "missing",
                 "reload",

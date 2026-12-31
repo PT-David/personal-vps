@@ -93,6 +93,7 @@ def changes(before, after):
         if details["native"]:
             tun = next(i for i in cfg["inbounds"] if i["tag"] == "tun")
             details["routes"] = native_tun.coverage(tun["settings"].get("autoSystemRoutingTable"))
+            details["mtu"] = tun["settings"].get("MTU")
             details["mixed"] = [
                 (
                     i["tag"],

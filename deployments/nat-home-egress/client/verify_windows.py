@@ -20,6 +20,7 @@ import nodes
 import policy
 import probes
 import publish
+import variants
 import sources
 from common import (
     DEFAULT,
@@ -193,6 +194,8 @@ def inspect_all(folder, loc, *, local=None):
             if records and mid in records:
                 bound = check(f"组合 {n} 绑定关系", lambda: publish.bound_file(folder, mid))
                 managed = ("最新" if records[mid]["hash"] == h else "待更新") if bound else "异常"
+                if bound and mid in manifest.get("deferred", {}):
+                    managed = "待核对，保留旧版"
             selection = None
             if profile and records is not None:
                 index, _, kind = profile
@@ -262,6 +265,7 @@ def inspect_desktop(folder, loc):
 
 def identical(project, manifest, mid=None, *, snapshot=False, directory=None):
     expected = manifest["files"] if mid is None else {mid: manifest["files"][mid]}
+    require(not (expected.keys() & manifest.get("deferred", {}).keys()), variants.REVIEW)
     saved = publish.anchors(directory, manifest) if directory else None
     generated = compose.generate(project, mid=mid, snapshot=snapshot, anchors=saved)
     require(
@@ -412,6 +416,8 @@ def _selection(folder, p, info, mid, index, kind):
     choose = "请在 v2rayN 将自定义配置「" + target + "」设为活动，重启服务后重新核对"
     if status == "drift":
         return target, "drift", "绑定文件缺失或被外部修改。请在设置核对绑定，保留原文件"
+    if status == "deferred":
+        return target, "deferred", variants.hold_notice(scanned[mid]["deferred"])
     if status == "outdated":
         return target, "outdated", "绑定文件待更新。请点「保存并更新」，勾选目标组合，更新后重启服务"
     if kind == "未知":
@@ -462,6 +468,12 @@ def inspect_mode(folder, mid):
     index, active, kind = _profile(data)
     target, code, detail = _selection(folder, p, info, mid, index, kind)
     cfg = file_json(root / "import" / (mid + ".json"))
+    if mid in info.get("deferred", {}):
+        return dict(target=target, active=active, related=_bound_name(p, publish.managed(folder), index, kind),
+                    source_changed=False, kind=kind, code=code, detail=detail, targets={}, rules_ok=False,
+                    rule_positions={}, rule_inbounds=[], conflicts=[], protected=[], guardRows={}, missing=[],
+                    runtime=None, version=root.name, mid=mid,
+                    tun=bool(sources.app_settings(data).get("TunModeItem", {}).get("EnableTun")))
     rules = _rule_state(books.for_mode(p, mid), cfg)
     affected = False
     runtime = None
@@ -748,6 +760,7 @@ def compare(folder, mid, baseline, progress=None, *, on_ip=None, expected_runtim
     publish.available(folder)
     root, p, info = publish.current(folder)
     check_baseline(baseline, mid, root, info)
+    require(mid not in info.get("deferred", {}), variants.REVIEW)
     config = compose.generate(p, mid=mid, anchors=publish.anchors(root, info))[mid]
     route = _rule_state(books.for_mode(p, mid), config)
     targets = route["targets"]

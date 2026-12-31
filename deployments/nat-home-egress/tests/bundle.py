@@ -8,8 +8,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "client"
+TRIAL = "8.4.1"
 FILES = """start.cmd README.md guide.html faq.html test_home.py test_layout.py test_publication.py API.md common.py nodes.py hy2_core.py test_core22.py
-TUN.md native_tun.py artifacts.py variants.py variant_ui.py test_variants27.py
+TUN.md native_tun.py artifacts.py variants.py variant_ui.py test_variants27.py test_save30.py
 inbounds.py inbound_check.py inbound_ui.py test_inbound23.py compose.py policy.py
 publish.py sources.py gui.py widgets.py toolbar.py node_jobs.py test_performance26.py images/tools.png setup_ui.py rules_ui.py editor.py
 history.py archive_ui.py removal.py test_removal.py test_archive_scope.py verification_ui.py test_history.py test_validation.py
@@ -72,7 +73,7 @@ if __name__ == "__main__":
         fixture = Path(scratch) / "stage2-test.zip"
         build(fixture)
         check(fixture)
-        trial = SOURCE / "trials" / "Workbench-r8.4.zip"
+        trial = SOURCE / "trials" / f"Workbench-r{TRIAL}.zip"
         check(trial)
         if sys.argv[1:]:
             assert len(sys.argv) == 3 and sys.argv[1] == "--extract-test"

@@ -84,3 +84,29 @@ def prepare(draft, parent):
     plan = d.plan({sid}, False)
     require(plan["addition"] == child and plan["changed"] == [child], "预览范围改变，停止增加")
     return d, plan
+
+# Stored codes deliberately contain no exception text or machine paths.
+REASONS = {
+    "ipv6": "IPv6 覆盖范围改变",
+    "mtu": "TUN 的 MTU 已改变",
+    "entry": "原生入口或保护来源改变",
+    "settings": "普通入口、地址族或原生保护未通过核对",
+    "build": "未核实配套的原生程序版本",
+    "dns": "自定义 DNS 模板无法核对",
+}
+REVIEW = "请先更新并重载对应普通版，关闭 TUN。在此 TUN 版的「组合详情」点「重新核对」，确认后再单独更新副本。"
+
+
+def hold_notice(row):
+    return REASONS[row["reason"]] + "。原文件、绑定和恢复点保留，未同步。" + REVIEW
+
+
+def recheck(draft, child):
+    """This is a local-only operation, never an implicit side effect of ordinary Save."""
+    draft._check()
+    entry = draft.saved["modes"].get(child, {})
+    parent = entry.get("tun_of")
+    require(parent and not draft.warning, "请选择已有普通版关联的 TUN 版")
+    require(not draft.mode_dirty(child) and not draft.mode_dirty(parent)
+            and not draft.pending()[1], "请先保存或撤销共用规则、组合及节点库改动")
+    return draft.plan(set(), False, rebuild=child)

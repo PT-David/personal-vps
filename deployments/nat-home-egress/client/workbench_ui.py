@@ -9,6 +9,7 @@ import egress
 import policy
 import publish
 import variant_ui
+import variants
 from common import require
 from widgets import Dialog, button, confirm, entry, grid, hint, line, sync, text
 
@@ -364,6 +365,10 @@ class Review(Dialog):
             text(self.body, self.effect, "Body", wraplength=785)
         if self.warnings:
             text(self.body, _short(self.warnings[0], 40) + " 请查看详情。", "Warning")
+        if plan.get("deferred"):
+            first = next(iter(plan["deferred"].values()))
+            text(self.body, f"{len(plan['deferred'])} 份 TUN 暂缓　·　{variants.REASONS[first['reason']]}。"
+                 "可先保存普通版，稍后在组合详情重新核对。", "Warning", wraplength=785)
         text(
             self.body,
             ("TUN 和待补写副本默认不选。点行或按空格选择，先核对入口与 DNS 变化。"
@@ -459,7 +464,10 @@ class Review(Dialog):
             picked = mid in self.included
             changed = mid in plan["changed"]
             assigned = mid in self.bound
-            if picked:
+            held = mid in plan.get("deferred", {})
+            if held:
+                status = "冻结旧副本" if assigned else "旧版暂停导入"
+            elif picked:
                 status = "本次写入"
             elif allowed:
                 status = "仅生成，暂不写入" if changed else "暂不写入"
@@ -478,13 +486,13 @@ class Review(Dialog):
                 (
                     "✓" if picked else "□" if allowed else "—",
                     m["name"],
-                    effect,
+                    "TUN 待核对" if held else effect,
                     "涉及" if mid in self.referenced else "—",
                     self.labels[m["rule_set"]],
                     status,
                     "待补写" if mid in plan["outstanding"] else "—",
                 ),
-                "good" if picked else "warn" if allowed else "",
+                "good" if picked else "warn" if allowed or held else "",
             )
         for mid in plan["removed"]:
             m = self.app.draft.saved["modes"][mid]
@@ -534,6 +542,8 @@ class Review(Dialog):
             current = self.project["modes"].get(mid)
             if current:
                 details = plan["entries"][mid]
+                if mid in plan.get("deferred", {}):
+                    parts.append("待核对　" + variants.hold_notice(plan["deferred"][mid]))
                 direction = "TUN 版" if details["native"] else "普通版"
                 old_versions = plan["stamps"].get(mid, {})
                 if old_versions.get("local_stamp"):

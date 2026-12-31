@@ -69,6 +69,7 @@ def audit(out):
 
 def main(out):
     from matrix19 import TRIALS
+    from bundle import TRIAL
     from measure26 import unpack, CLIENT, save
 
     assert os.name == "nt" and os.environ.get("P3_CORE")
@@ -76,7 +77,7 @@ def main(out):
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
         trials = {}
-        for key, version in (("old", "8.2"), ("new", "8.4")):
+        for key, version in (("old", "8.2"), ("new", TRIAL)):
             path = CLIENT / "trials" / f"Workbench-r{version}.zip"
             trials[key] = unpack(path, work / key, TRIALS[path.name])
         save(out, "trials", trials)

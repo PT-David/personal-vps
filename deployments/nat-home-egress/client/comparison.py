@@ -20,6 +20,7 @@ COPIES = {
     "unverified": "未绑定，现有副本是否最新无法确认",
     "bound": "已绑定，已写入",
     "outdated": "已绑定，待写入",
+    "deferred": "TUN 待核对，仍用旧版",
     "drift": "异常锁定，需核对",
 }
 
@@ -335,6 +336,7 @@ class Side:
                             "found": "副本未绑定",
                             "unverified": "旧版副本未绑定" if record.get("old_match") else "副本归属待核对",
                             "outdated": "副本待写入",
+                            "deferred": "TUN 待核对，当前规则未同步",
                             "drift": "绑定异常",
                         }.get(status, "副本未核对")
                     )

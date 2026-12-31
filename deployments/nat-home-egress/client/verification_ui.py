@@ -21,6 +21,7 @@ REASONS = {
     "ordinary": "未选用",
     "other": "未选用",
     "outdated": "文件待更新",
+    "deferred": "TUN 待核对",
     "process": "进程未确认",
     "reload": "已选中，待重载",
     "drift": "绑定异常",
