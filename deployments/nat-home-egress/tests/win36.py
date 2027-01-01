@@ -177,6 +177,7 @@ def show_loaded(lab, folder, mid):
     assert not native_tun.kind(cfg)
     app = sources.app_settings(root)
     assert not app["TunModeItem"]["EnableTun"] and app["SystemProxyItem"]["SysProxyType"] == 2
+    assert app["CheckUpdateItem"]["SelectedCoreTypes"] == []
     assert native_tun.families().device is False
     seen = verify.running(folder, mid)
     single_core.require_instance(loc, cfg, seen)
@@ -330,6 +331,7 @@ def wpf(root, port, lab, out, result):
         card = switch32.card(folder, child, out, "05-paired", "ordinary")
         assert card["ports"] == "2 / 2 同一进程" and not card["machine"]["problem"]
         result.update(activeSampleRefused=["unpaired", "paired"], activeMixedOwners=2)
+        lab.check_client("post-import")
         compare_saved(lab, folder, mid, child, pid, out, result)
         assert desktop.snapshot(root)[:2] == baseline[:2]
         show_loaded(lab, folder, mid)
@@ -438,6 +440,9 @@ def main():
         lab = hy36.Fixed(stack)
         with ExitStack() as reserve:
             port = sniff23.port_pair(reserve)
+        # TaskManager checks for selected core updates one minute after startup.
+        # Even these must not be sent to a synthetic route or a public service.
+        app["CheckUpdateItem"] = dict(UpdateViaProxy=True, SelectedCoreTypes=[])
         app["TunModeItem"].update(EnableLegacyProtect=False, StrictRoute=True, AutoRoute=True,
                                   Mtu=1400, EnableIPv6Address=False)
         app["Inbound"][0].update(LocalPort=port, SecondLocalPortEnabled=True, AllowLANConn=False,
