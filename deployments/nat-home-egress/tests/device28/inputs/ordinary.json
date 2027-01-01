@@ -1,0 +1,102 @@
+[
+  {
+    "selection": "VLESS",
+    "oldExitToNewCreationMs": 202.8928,
+    "activeBytesMatch": true,
+    "pairedCheck": "ordinary",
+    "bothListenersSameInstance": true,
+    "sameParentOnlyMain": true,
+    "guiTun": false,
+    "nativeConfig": false,
+    "xrayTunSeen": false,
+    "explicitLoopback": {
+      "socks": {
+        "noSniIPv4": "received",
+        "visibleSniBlock": "no arrival",
+        "hostBlock": "no arrival",
+        "noHostIPv4": "received"
+      },
+      "socks2": {
+        "noSniIPv4": "received",
+        "visibleSniBlock": "no arrival",
+        "hostBlock": "no arrival",
+        "noHostIPv4": "received"
+      }
+    }
+  },
+  {
+    "selection": "HY2",
+    "oldExitToNewCreationMs": 201.3893,
+    "activeBytesMatch": true,
+    "pairedCheck": "blocked",
+    "bothListenersSameInstance": true,
+    "sameParentOnlyMain": true,
+    "guiTun": false,
+    "nativeConfig": false,
+    "xrayTunSeen": false,
+    "explicitLoopback": {
+      "socks": {
+        "noSniIPv4": "received",
+        "visibleSniBlock": "no arrival",
+        "hostBlock": "no arrival",
+        "noHostIPv4": "received"
+      },
+      "socks2": {
+        "noSniIPv4": "received",
+        "visibleSniBlock": "no arrival",
+        "hostBlock": "no arrival",
+        "noHostIPv4": "received"
+      }
+    }
+  },
+  {
+    "selection": "HY2-hop",
+    "oldExitToNewCreationMs": 210.4088,
+    "activeBytesMatch": true,
+    "pairedCheck": "blocked",
+    "bothListenersSameInstance": true,
+    "sameParentOnlyMain": true,
+    "guiTun": false,
+    "nativeConfig": false,
+    "xrayTunSeen": false,
+    "explicitLoopback": {
+      "socks": {
+        "noSniIPv4": "received",
+        "visibleSniBlock": "no arrival",
+        "hostBlock": "no arrival",
+        "noHostIPv4": "received"
+      },
+      "socks2": {
+        "noSniIPv4": "received",
+        "visibleSniBlock": "no arrival",
+        "hostBlock": "no arrival",
+        "noHostIPv4": "received"
+      }
+    }
+  },
+  {
+    "selection": "VLESS",
+    "oldExitToNewCreationMs": 209.8601,
+    "activeBytesMatch": true,
+    "pairedCheck": "ordinary",
+    "bothListenersSameInstance": true,
+    "sameParentOnlyMain": true,
+    "guiTun": false,
+    "nativeConfig": false,
+    "xrayTunSeen": false,
+    "explicitLoopback": {
+      "socks": {
+        "noSniIPv4": "received",
+        "visibleSniBlock": "no arrival",
+        "hostBlock": "no arrival",
+        "noHostIPv4": "received"
+      },
+      "socks2": {
+        "noSniIPv4": "received",
+        "visibleSniBlock": "no arrival",
+        "hostBlock": "no arrival",
+        "noHostIPv4": "received"
+      }
+    }
+  }
+]

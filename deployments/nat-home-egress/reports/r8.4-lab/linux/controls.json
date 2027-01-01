@@ -1,0 +1,98 @@
+{
+  "views": [],
+  "core": {
+    "invalid_start_exit": 23,
+    "conflicting_start_exit": 255,
+    "prior_socks_replied": true,
+    "isolated_process_stop": "listener-closed"
+  },
+  "simulated_prefixes": [
+    {
+      "case": "both-default",
+      "explicit6": true,
+      "global6": true,
+      "ipv4": "完整默认路由",
+      "ipv6": "完整默认路由",
+      "accepted": true
+    },
+    {
+      "case": "split-both",
+      "explicit6": true,
+      "global6": true,
+      "ipv4": "完整默认路由",
+      "ipv6": "完整默认路由",
+      "accepted": true
+    },
+    {
+      "case": "ipv4-only-unrequested",
+      "explicit6": false,
+      "global6": false,
+      "ipv4": "完整默认路由",
+      "ipv6": "未配置",
+      "accepted": true
+    },
+    {
+      "case": "ipv4-partial",
+      "explicit6": true,
+      "global6": true,
+      "ipv4": "局部覆盖",
+      "ipv6": "完整默认路由",
+      "accepted": false
+    },
+    {
+      "case": "ipv6-partial",
+      "explicit6": true,
+      "global6": true,
+      "ipv4": "完整默认路由",
+      "ipv6": "局部覆盖",
+      "accepted": false
+    },
+    {
+      "case": "ipv6-partial-unrequested",
+      "explicit6": false,
+      "global6": false,
+      "ipv4": "完整默认路由",
+      "ipv6": "局部覆盖",
+      "accepted": false
+    },
+    {
+      "case": "ipv6-missing-with-address",
+      "explicit6": false,
+      "global6": true,
+      "ipv4": "完整默认路由",
+      "ipv6": "未配置",
+      "accepted": false
+    },
+    {
+      "case": "ipv6-missing-requested",
+      "explicit6": true,
+      "global6": false,
+      "ipv4": "完整默认路由",
+      "ipv6": "未配置",
+      "accepted": false
+    },
+    {
+      "case": "unrecognized",
+      "explicit6": false,
+      "global6": false,
+      "ipv4": "无法确认",
+      "ipv6": "无法确认",
+      "accepted": false
+    }
+  ],
+  "availability": [],
+  "device": "none",
+  "wpf_tun_selected": false,
+  "ipv6": "direct-loopback-plus-SOCKS-metadata",
+  "quic": "Initial + H3 GET with qh3 2.1.2",
+  "protocol": "26.10.10",
+  "wpf": null,
+  "supervisor": [],
+  "timeout_probe": "own-child-listener-released",
+  "trial_sha256": "4f0a46930eae55e7961be8f87b0bb36f0c39f257ec5ff192038b320524438986",
+  "core_sha256": "4cca4de3ab8c16b3803a70e9ebe0570d2a72480c716d89aa91603ec568bf0f44",
+  "windows": false,
+  "adapter_test": "not-run",
+  "ppm": "deferred",
+  "python": "3.12.14"
+}

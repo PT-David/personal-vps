@@ -1,0 +1,51 @@
+name: Workbench offline device evidence review
+on:
+  push:
+    branches: [codex/workbench-controlled-acceptance]
+    paths:
+      - deployments/nat-home-egress/tests/device28/**
+      - .github/workflows/workbench-device-review.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: deployments/nat-home-egress/tests
+      - name: Verify and extract offline tools in a new temporary directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scripts = 'deployments/nat-home-egress/tests/device28'
+          $dir = Join-Path $env:RUNNER_TEMP '只读 核对'
+          python -I -B -X utf8 "$scripts/bundle_device28.py" --extract $dir
+          if ($LASTEXITCODE -ne 0) { throw 'Package does not match' }
+          python -I -B -X utf8 -c "import platform, tkinter; print(platform.version(), platform.python_version(), tkinter.TkVersion)"
+      - name: Check pinned inputs and synthetic refusals with no proxy, device or network test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP '只读 核对')
+          python -I -B -X utf8 test_review28.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected evidence classification' }
+          python -I -B -X utf8 review28.py
+          if ($LASTEXITCODE -ne 0) { throw 'Empty lab must remain unverified' }
+      - name: Capture the offline viewer using its own client area
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP '只读 核对'
+          $out = Join-Path $env:RUNNER_TEMP 'device28'
+          python -I -B -X utf8 deployments/nat-home-egress/tests/device28/capture_device28.py $dir $out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device28
+          path: |
+            ${{ runner.temp }}/device28/*.png
+            ${{ runner.temp }}/device28/offline.json
+          if-no-files-found: error
+          retention-days: 10
