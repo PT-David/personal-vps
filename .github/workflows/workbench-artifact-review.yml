@@ -13,8 +13,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18386164093/zip" > evidence.zip
-          echo 'f010a1671c83c77717e7197c86dc0d64479415821bbb9b54e1a98b035d146222  evidence.zip' | sha256sum -c
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18387865317/zip" > evidence.zip
+          echo '97c0860bd08c9bc0ff3516047ec92c834951b944035192ae10aaf339ffca0c41  evidence.zip' | sha256sum -c
       - name: Print only the selected synthetic records with integrity checks
         shell: python
         run: |
