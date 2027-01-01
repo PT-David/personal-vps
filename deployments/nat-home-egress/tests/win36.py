@@ -1,0 +1,407 @@
+"""#36 stock Windows desktop and real HY2. Only a fresh hosted fixture, never launch a TUN file."""
+
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
+import gc
+from ipaddress import IPv4Address
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import desktop
+import hy36
+import independent
+import interaction
+import official
+import sniff23
+import switch32
+
+
+def operation(pid, action):
+    assert action in ("Reload", "TrayExit")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    # Use exactly the WPF command, not OS changes or calls to the app's internal services.
+    rc = subprocess.run(
+        [str(shell), "-NoProfile", "-STA", "-NonInteractive", "-File", str(HERE / "clipboard.ps1"),
+         "-AppId", str(pid), "-Activate", switch32.LABELS[1], "-Operation", action],
+        capture_output=True, timeout=42,
+    ).returncode
+    if action == "TrayExit" and rc == 3:
+        return False
+    assert rc == 0, (action, "WPF operation unavailable", rc)
+    return True
+
+
+@contextmanager
+def screen(folder, mid, out):
+    ui = desktop.Driver(folder, out)
+    try:
+        ui.tab(0)
+        ui.app.paint_home(mid)
+        ui.wait()
+        yield ui
+    finally:
+        ui.app.close()
+        del ui
+        gc.collect()
+
+
+def verify_switch(folder, mid, out):
+    import publish
+    import verify_windows as verify
+    from common import Refused
+
+    with screen(folder, mid, out) as ui:
+        ui.click("check")
+        assert ui.app.codes[mid] == "ready"
+        assert not ui.app.switch_status["label"]
+        ui.snap("01-hy2-home")
+        ui.click("mode_info")
+        ui.click("audit_pair")
+        assert ui.modal("pair_check") and len(ui.scope().result["pair"]) == 1
+        assert ui.scope().result["machine"]["record"], ui.scope().result["machine"]["problem"]
+        ui.snap("02-unpaired")
+        ui.click("remember_plain")
+        assert "已记录" in ui.scope().result["machine"]["delta"]
+        ui.click("repeat_audit")
+        assert "未见变化" in ui.scope().result["machine"]["delta"]
+        ui.snap("03-baseline")
+        ui.click("ok")
+        ui.tab(3)
+        app = ui.app
+        app.pick.set(next(k for k, value in app.mode_choices.items() if value == mid))
+        app.change_target()
+        app.network()
+        ui.wait()
+        assert ui.modal("network")
+        with patch.object(verify, "reference", side_effect=AssertionError("second traffic core")) as second:
+            ui.click("baseline")
+            assert "单核心" in ui.scope().detail.get(), ui.scope().detail.get()
+            second.assert_not_called()
+        ui.snap("04-sampling-stopped")
+        ui.click("cancel")
+    assert len(publish.managed(folder)) == 3
+    with patch.object(verify, "query", side_effect=AssertionError("public endpoint")):
+        try:
+            verify.establish(folder, mid)
+        except Refused as e:
+            assert "单核心" in str(e)
+        else:
+            raise AssertionError("unexpected baseline")
+
+
+def compare_saved(lab, folder, mid, child, pid, out, result):
+    """Change exactly one site. Check a held stream, old file, reload and new stream separately."""
+    import editor
+    import publish
+    import sources
+    import verify_windows as verify
+
+    directory, project, _ = publish.current(folder)
+    loc = project["location"]
+    config = sources.live_path(Path(loc["data"]))
+    snapshot = {k: publish.bound_file(folder, k).read_bytes() for k in project["modes"]}
+    bindings = {k: v["id"] for k, v in publish.managed(folder).items()}
+    gaps = []
+    for n, (dest, label) in enumerate((("US", "US"), ("JP", "JP"))):
+        current = show_loaded(lab, folder, mid)
+        with ExitStack() as held, switch32.handle(current) as gap:
+            check = held.enter_context(lab.old_stream()) if n == 0 else None
+            draft = editor.Draft(folder)
+            view = deepcopy(draft.p)
+            target = view["rules"][1]
+            assert target["domain"] == ["full:a.example.org"]
+            editor.edit_rule(view, dict(target, outboundTag=lab.tags[dest]), rid=view["rule_ids"][1])
+            draft.change(view)
+            plan = draft.plan()
+            assert mid in plan["eligible"] and child in plan["changed"]
+            saved = draft.publish(plan, [mid], True)
+            assert saved["updated"] == [mid]
+            for key in snapshot:
+                if key != mid:
+                    assert publish.bound_file(folder, key).read_bytes() == snapshot[key]
+            assert verify.inspect_mode(folder, mid)["code"] == "reload"
+            if check:
+                check()
+                assert config.read_bytes() == snapshot[mid]
+                assert publish.scan(folder)[child]["status"] == "outdated"
+                with screen(folder, mid, out) as ui:
+                    ui.click("check")
+                    ui.snap("06-pending")
+                    ui.click("mode_info")
+                    ui.click("audit_pair")
+                    assert not ui.scope().result["canEnter"]
+                    ui.snap("07-stale")
+                    ui.click("ok")
+            # No active GUI writes by the workbench. Reload only the isolated ordinary copy.
+            assert not sources.app_settings(Path(loc["data"]))["TunModeItem"]["EnableTun"]
+            operation(pid, "Reload")
+            now = independent.observe(folder, mid)
+            gaps.append(gap(now))
+            if check:
+                check(True)
+            show_loaded(lab, folder, mid)
+            lab.request("new-after-reload-" + str(n + 1), label, hy36.HOSTS[0])
+        assert {k: v["id"] for k, v in publish.managed(folder).items()} == bindings
+    assert all(publish.bound_file(folder, k).read_bytes() == raw for k, raw in snapshot.items())
+    assert all(row["status"] == "bound" for row in publish.scan(folder).values())
+    result["reload"] = dict(changedSite=["JP", "US", "JP"], oldExitBeforeNewMs=gaps,
+                            ordinaryRestored=True, untouchedOthers=True, bindingsKept=True)
+
+
+def show_loaded(lab, folder, mid):
+    import native_tun
+    import publish
+    import single_core
+    import sources
+    import verify_windows as verify
+    from common import file_json
+
+    loc = publish.current(folder)[1]["location"]
+    root = Path(loc["data"])
+    path = sources.live_path(root)
+    cfg = file_json(path)
+    lab.assert_ordinary(cfg)
+    assert not native_tun.kind(cfg)
+    app = sources.app_settings(root)
+    assert not app["TunModeItem"]["EnableTun"] and app["SystemProxyItem"]["SysProxyType"] == 2
+    assert native_tun.families().device is False
+    seen = verify.running(folder, mid)
+    single_core.require_instance(loc, cfg, seen)
+    assert publish.bound_file(folder, mid).read_bytes() == path.read_bytes()
+    return seen
+
+
+def idle_checks(loc, folder, mid):
+    """Exercise genuine Toolhelp, job, TCP ownership and cleanup. No HTTPS query is permitted."""
+    import publish
+    import sampling
+    import single_core
+    import verify_windows as verify
+    from common import file_json
+
+    single_core.sampling_guard(loc)
+    cfg = file_json(publish.bound_file(folder, mid))
+    samples = []
+    for action in ("success", "cancel"):
+        cancel = threading.Event()
+        active = []
+
+        def local_only(host, port, domain, auth):
+            seen = verify.listener(port, loc["core"], 1)
+            assert host == "127.0.0.1" and len(auth) and seen[0] == host and not single_core.stopped(loc)
+            active.append(port)
+            if action == "cancel":
+                cancel.set()
+                limit = time.monotonic() + 6
+                while time.monotonic() < limit and not single_core.stopped(loc):
+                    time.sleep(0.05)
+                assert single_core.stopped(loc), "cleanup did not finish during the request"
+            return IPv4Address("192.0.2.56")
+
+        with patch.object(verify, "query", side_effect=local_only):
+            try:
+                value = verify.reference(loc, cfg, "LC", cancel=cancel)
+                assert action == "success" and value == IPv4Address("192.0.2.56")
+            except sampling.Interrupted:
+                assert action == "cancel"
+        assert len(active) == 1 and not any(port in active for _, port, _ in verify.rows())
+        single_core.sampling_guard(loc)
+        samples.append(dict(action=action, coreReaped=True, portReleased=True, publicRequests=0))
+    return samples
+
+
+def system_delta(pre):
+    import network_state
+
+    end = network_state.read()
+    assert end and end["clients"] == end["cores"] == end["other"] == 0
+    assert end["devices"] == 0 and end["protection"] and end["coverage"] == pre["coverage"]
+    changed = [k for k in pre["compare"] if pre["compare"][k] != end["compare"][k]]
+    print("fixed36 post-close changed system groups", changed, flush=True)
+    return changed
+
+
+def wpf(root, port, lab, out, result):
+    import books
+    import native_tun
+    import network_state
+    import publish
+    import single_core
+    import sources
+    import verify_windows as verify
+
+    folder = root.parent / "单核心"
+    loc = sources.location(root, root)
+    native_tun.verify_build(loc)
+    assert single_core.stopped(loc)
+    pre = network_state.read()
+    assert pre and not any(pre[k] for k in ("devices", "clients", "cores", "other"))
+    assert pre["protection"]
+    result.update(before="no TUN or client", protectionServices=True, guiTun=False, deviceTest=False)
+    lab.request("before", "outside4", hy36.LOCAL, site=hy36.HOSTS[0], tls=True, index=None)
+    lab.windows_proxy("before")
+
+    def ready(live, pid):
+        assert len(live["inbounds"]) == 2 and not native_tun.kind(live)
+        baseline = desktop.snapshot(root)
+        p = books.upgrade(lab.project(loc), folder)
+        next(iter(p["rule_sets"].values()))["name"] = "日常"
+        assert publish.save(p, folder)["published"]
+        records = {m: independent.manual_import(folder, root, m, pid) for m in lab.ids}
+        publish.enroll_many(folder, records, True)
+        assert desktop.snapshot(root) == baseline
+        mid = lab.ids[1]
+        with switch32.handle(verify.observe(loc)) as gap:
+            independent.activate(pid, switch32.LABELS[1])
+            current = independent.observe(folder, mid)
+            result["initialGapMs"] = gap(current)
+        show_loaded(lab, folder, mid)
+        print("stock36 fixed WPF HY2 active with two same-instance mixed entries", flush=True)
+        # Take real protocol receipts on the exact unmodified client file before making any pair.
+        lab.web_matrix()
+        lab.windows_proxy("ordinary")
+        verify_switch(folder, mid, out)
+        print("stock36 unpaired sampling denied before spawn", flush=True)
+        child = switch32.new_pair(root, folder, mid, pid)
+        assert show_loaded(lab, folder, mid) == current
+        with patch.object(verify, "reference", side_effect=AssertionError("second traffic core")):
+            try:
+                verify.establish(folder, mid)
+            except verify.Gate as e:
+                assert "单核心" in str(e)
+            else:
+                raise AssertionError("paired active client should block")
+        card = switch32.card(folder, child, out, "05-paired", "ordinary")
+        assert card["ports"] == "2 / 2 同一进程" and not card["machine"]["problem"]
+        result.update(activeSampleRefused=["unpaired", "paired"], activeMixedOwners=2)
+        compare_saved(lab, folder, mid, child, pid, out, result)
+        assert desktop.snapshot(root)[:2] == baseline[:2]
+        show_loaded(lab, folder, mid)
+        result["trayExit"] = operation(pid, "TrayExit")
+        print("stock36 tray Exit confirmed", result["trayExit"], flush=True)
+
+    official.run(root, port, ready)
+    mid = lab.ids[1]
+    assert single_core.stopped(loc)
+    result["afterFirstExit"] = system_delta(pre)
+    result["samples"] = idle_checks(loc, folder, mid)
+    print("stock36 two Windows sample lifetimes complete after client exit", flush=True)
+
+    def restored(live, pid):
+        assert not native_tun.kind(live)
+        show_loaded(lab, folder, mid)
+        lab.request("after-reopen", "JP", hy36.HOSTS[0])
+        with screen(folder, mid, out) as ui:
+            ui.click("check")
+            assert ui.app.codes[mid] == "ready"
+            ui.snap("08-ordinary-reopened")
+        # official.run owns and stops this exact synthetic process tree upon returning.
+        result["reopen"] = "same ordinary fixed profile loaded"
+
+    official.run(root, port, restored)
+    result["afterForcedExit"] = system_delta(pre)
+    lab.request("after-interruption", "outside4", hy36.LOCAL, site=hy36.HOSTS[0], tls=True, index=None)
+    lab.windows_proxy("after-interruption")
+    single_core.sampling_guard(loc)
+    assert not any(p in (port, port + 1) for _, p, _ in verify.rows())
+    assert not sources.app_settings(root)["TunModeItem"]["EnableTun"]
+    assert sources.app_settings(root)["SystemProxyItem"]["SysProxyType"] == 2
+    print("stock36 forced interruption: client gone, ports released, ordinary only", flush=True)
+
+
+def cards(out):
+    """Actual Windows dialogs with synthetic file, switch, adapter and process inputs, no activation."""
+    import native_tun
+    import network_state
+    import test_network36
+    import test_save30
+    import verify_windows as verify
+
+    for state in ("three", "bound"):
+        x, child = test_save30.setup(state, "baseline")
+        try:
+            with patch.object(network_state, "read", return_value=test_network36.table()) as read:
+                x.app["TunModeItem"]["EnableTun"] = True
+                x.activate(x.hy)
+                with patch.object(verify, "owner", return_value=x.seen.return_value), screen(
+                    x.folder, x.hy, out
+                ) as ui:
+                    ui.click("check")
+                    assert "未接管" in ui.app.tracked
+                    ui.snap("fixture-" + state + "-home")
+                    ui.click("mode_info")
+                    ui.click("audit_pair")
+                    assert ui.scope().result["canEnter"] == bool(child)
+                    ui.snap("fixture-" + state + "-middle")
+                    ui.click("ok")
+                if not child:
+                    continue
+                x.app["TunModeItem"]["EnableTun"] = False
+                x.activate(child)
+                x.family.return_value = native_tun.Families(True, True, False, True)
+                read.return_value = test_network36.table(devices=1, up=1, prefixes=["0.0.0.0/0"])
+                switch32.card(x.folder, child, out, "fixture-off-native", "blocked")
+                x.app["TunModeItem"]["EnableTun"] = True
+                x.activate(child)
+                read.return_value = test_network36.table(devices=1, up=1, prefixes=["192.0.2.0/24"])
+                partial = switch32.card(x.folder, child, out, "fixture-partial", "native")
+                assert "IPv4" in partial["machine"]["problem"]
+                x.app["TunModeItem"]["EnableTun"] = False
+                x.activate(x.hy)
+                x.family.return_value = native_tun.Families(True, True, False, False)
+                x.seen.side_effect = PermissionError()
+                read.return_value = None
+                switch32.card(x.folder, x.hy, out, "fixture-permission", "blocked")
+        finally:
+            x.doCleanups()
+
+
+def main():
+    assert os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and sys.flags.isolated and __debug__
+    base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    trial = (base / "中文 双出口 P3D").resolve(strict=True)
+    assert trial.is_relative_to(base) and Path(os.environ["P3_HYSTERIA"]).resolve().is_relative_to(base)
+    sys.path.insert(0, str(trial))
+    import native_tun
+    import sources
+
+    out = base / "fixed36"
+    out.mkdir(exist_ok=False)
+    baseline = native_tun.families()
+    assert baseline.device is False and not baseline.competing
+    cards(out)
+    root, _, files = interaction.prepare(base)
+    assert root.resolve().is_relative_to(base) and not files
+    app = sources.app_settings(root)
+    assert app["SystemProxyItem"]["SysProxyType"] == 2 and not app["TunModeItem"]["EnableTun"]
+    with ExitStack() as stack:
+        lab = hy36.Fixed(stack)
+        with ExitStack() as reserve:
+            port = sniff23.port_pair(reserve)
+        app["TunModeItem"].update(EnableLegacyProtect=False, StrictRoute=True, AutoRoute=True,
+                                  Mtu=1400, EnableIPv6Address=False)
+        app["Inbound"][0].update(LocalPort=port, SecondLocalPortEnabled=True, AllowLANConn=False,
+                                 SniffingEnabled=True, RouteOnly=True, DestOverride=["http", "tls"])
+        official.write(root / "guiConfigs/guiNConfig.json", app)
+        result = dict(osBuild=sys.getwindowsversion().build, synthetic=True, receipts=lab.receipts)
+        try:
+            wpf(root, port, lab, out, result)
+            assert native_tun.families() == baseline
+            result["finished"] = True
+        finally:
+            # Only explicit, synthetic receipt fields. No identities, credentials, paths or raw queries.
+            (out / "windows.json").write_text(json.dumps(result, indent=2) + "\n", encoding="ascii")
+        assert not result["afterFirstExit"] and not result["afterForcedExit"]
+
+
+if __name__ == "__main__":
+    main()

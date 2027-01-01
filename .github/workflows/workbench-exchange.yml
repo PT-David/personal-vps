@@ -1,4 +1,4 @@
-name: Workbench offline exchange review
+name: Workbench 8.7 fixed HY2 and switch review
 on:
   push:
     branches: [codex/workbench-offline-exchange]
@@ -43,46 +43,36 @@ jobs:
           Set-Location -LiteralPath $target
           & '.\start.cmd' --smoke
           if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
-      - name: Export nine real plans twice from independently generated synthetic projects
+      - name: Check pinned standalone Hysteria receivers for loopback-only fixed HY2
         shell: pwsh
         run: |
-          $samples = Join-Path $env:RUNNER_TEMP 'handoff33'
-          python -I -B -X utf8 deployments/nat-home-egress/tests/handoff33.py $samples
-          if ($LASTEXITCODE -ne 0) { throw 'Unexpected producer result' }
-          $source = 'deployments/nat-home-egress/tests/handoff33'
-          $actual = @(Get-ChildItem -File -Recurse -LiteralPath $samples)
-          $expected = @(Get-ChildItem -File -Recurse -LiteralPath $source)
-          if ($expected.Count -ne 22 -or $actual.Count -ne $expected.Count) { throw 'Unexpected handoff inventory' }
-          foreach ($item in $actual) {
-            $relative = [IO.Path]::GetRelativePath($samples, $item.FullName)
-            $other = Join-Path $source $relative
-            if ((Get-FileHash -LiteralPath $other).Hash -ne (Get-FileHash -LiteralPath $item.FullName).Hash) {
-              throw "Sample mismatch for $relative"
-            }
-          }
-          Write-Host "handoff33 all $($actual.Count) handoff entries match the committed artifacts"
-      - name: Operate Workbench buttons and compare the delivered bytes and confirmations
+          $ErrorActionPreference = 'Stop'
+          $hy = Join-Path $env:RUNNER_TEMP 'hysteria-windows-amd64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.0/hysteria-windows-amd64.exe' -OutFile $hy
+          $expected = '6ee18e99f826670a249ad20400c53690' + '0cb6fb5369237e30768df9032ac92d80'
+          if ((Get-FileHash $hy -Algorithm SHA256).Hash -ne $expected) { throw 'Unexpected receiver digest' }
+          "P3_HYSTERIA=$hy" >> $env:GITHUB_ENV
+      - name: Stock WPF ordinary only, no adapter or network changes
         shell: pwsh
+        timeout-minutes: 10
         run: |
-          $shots = Join-Path $env:RUNNER_TEMP 'export33'
-          $samples = Join-Path $env:RUNNER_TEMP 'handoff33'
-          python -I -B -X utf8 deployments/nat-home-egress/tests/export33.py $shots $samples
-      - name: Compare with 8.2 controls and upgrade and restore the 8.5 project
+          python -I -B -X utf8 deployments/nat-home-egress/tests/win36.py
+      - name: Compare with 8.6 controls and upgrade and restore the 8.6 project
         if: ${{ !cancelled() && env.P3_CORE }}
         shell: pwsh
         run: |
           $tests = 'deployments/nat-home-egress/tests'
           python -I -B -X utf8 "$tests/visual27.py" (Join-Path $env:RUNNER_TEMP 'visual27')
           if ($LASTEXITCODE -ne 0) { throw 'Control regression' }
-          python -B -X utf8 "$tests/upgrade19.py" r8.5
+          python -B -X utf8 "$tests/upgrade19.py" r8.6
       - name: Collect only synthetic screenshots and redacted results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: exchange33
+          name: fixed36
           path: |
-            ${{ runner.temp }}/export33/*.png
-            ${{ runner.temp }}/export33/ui.json
+            ${{ runner.temp }}/fixed36/*.png
+            ${{ runner.temp }}/fixed36/windows.json
             ${{ runner.temp }}/visual27/*.png
             ${{ runner.temp }}/visual27/*.json
           retention-days: 10

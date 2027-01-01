@@ -1,5 +1,5 @@
 # Windows CI only. Use the official WPF context menu in a new synthetic portable instance.
-param([int]$AppId,[string]$ResultDir,[string]$Activate,[switch]$SaveSyntheticHy2)
+param([int]$AppId,[string]$ResultDir,[string]$Activate,[switch]$SaveSyntheticHy2,[ValidateSet('Reload','TrayExit')][string]$Operation)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $AppId -le 0) { throw 'CI fixture required' }
 if ($SaveSyntheticHy2 -and $Activate -cne 'A3 HY2 inherited') { throw 'Expected the exact issue 22 fixture' }
@@ -76,6 +76,50 @@ $hwnd = [IntPtr]$main.Current.NativeWindowHandle
 [void][WindowTest]::SetForegroundWindow($hwnd)
 Start-Sleep -Milliseconds 750
 Write-Host 'probe located the official profiles grid'
+if ($Operation -eq 'Reload') {
+    $cmd = Find-MenuEntry 'Reload' 'menuReload'
+    if (!$cmd -or $cmd.Current.AutomationId -ne 'menuReload' -or !$cmd.Current.IsEnabled) {
+        throw 'Reload not available'
+    }
+    $cmd.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    return
+}
+if ($Operation -eq 'TrayExit') {
+    # Window Close only hides this WPF version. Invoke Exit only on this portable instance.
+    if (!$Activate -or !$Activate.EndsWith(' HY2') -or $Activate.Length -lt 7) {throw 'Unexpected fixture'}
+    $tray = Find-ByProperty $root $element::ClassNameProperty 'Shell_TrayWnd' $child
+    if (!$tray) {exit 3}
+    $buttonCondition = [System.Windows.Automation.PropertyCondition]::new(
+        $element::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $matches = @($tray.FindAll($tree, $buttonCondition) | Where-Object {
+        $_.Current.Name.Contains($Activate) -and !$_.Current.IsOffscreen })
+    if (!$matches.Count) {
+        $more = Find-ByProperty $tray $element::NameProperty 'Show hidden icons'
+        if ($more -and $more.Current.IsEnabled) {
+            $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 500
+            $overflow = Find-ByProperty $root $element::ClassNameProperty 'NotifyIconOverflowWindow' $child
+            if ($overflow) {
+                $matches = @($overflow.FindAll($tree, $buttonCondition) | Where-Object {
+                    $_.Current.Name.Contains($Activate) -and !$_.Current.IsOffscreen })
+            }
+        }
+    }
+    if ($matches.Count -ne 1) {exit 3}
+    $rect = $matches[0].Current.BoundingRectangle
+    $x = [int]($rect.X + $rect.Width / 2)
+    $y = [int]($rect.Y + $rect.Height / 2)
+    [void][WindowTest]::SetCursorPos($x,$y)
+    $at = $element::FromPoint([System.Windows.Point]::new($x,$y))
+    if (!$at.Current.Name.Contains($Activate)) {exit 3}
+    [WindowTest]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
+    [WindowTest]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
+    $exit = Find-MenuEntry 'Exit' 'menuExit'
+    if (!$exit -or $exit.Current.AutomationId -ne 'menuExit' -or !$exit.Current.IsEnabled) {exit 3}
+    $exit.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    if (!$client.WaitForExit(15000)) {throw 'Exit not confirmed'}
+    return
+}
 $indices = @(1,3,5)
 $kinds = @('standard','internal')
 if ($Activate) {
