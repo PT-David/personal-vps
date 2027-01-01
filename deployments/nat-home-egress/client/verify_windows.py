@@ -8,6 +8,7 @@ import socket
 import struct
 import subprocess
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -659,10 +660,17 @@ def reference(loc, cfg, tag, domain=None, *, cancel=None):
         return value
 
 
-def _loopback_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def _loopback_port(excluded=()):
+    # Winsock can immediately hand back the just-released mixed port. Keep each rejected
+    # allocation bound (never listening) only until the OS selects a different ephemeral port.
+    with ExitStack() as stack:
+        for _ in range(min(len(excluded) + 1, 16)):
+            sock = stack.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            if port not in excluded:
+                return port
+    raise sampling.Interrupted(sampling.OWN)
 
 
 def _sample(loc, cfg, tag, domain, cancel, ports):
@@ -670,7 +678,7 @@ def _sample(loc, cfg, tag, domain, cancel, ports):
     domain = domain or policy.TARGETS.get(tag)
     require(domain in probes.HOSTS, "此出口尚未分配可用检测站")
     user, password = secrets.token_hex(10), secrets.token_hex(18)
-    port = _loopback_port()
+    port = _loopback_port(ports)
     if port in ports:
         raise sampling.Interrupted(sampling.OWN)
     outbound = next((x for x in cfg["outbounds"] if x["tag"] == tag), None)

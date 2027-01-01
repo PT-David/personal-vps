@@ -92,6 +92,20 @@ class Guard(unittest.TestCase):
                     self.assertRaises(Refused, verify.establish, x.folder, x.hy, cancel=cancel)
                     self.assertEqual(start.call_count, int(event != "before"))
 
+    def test_ephemeral_port_reuse_never_collides_with_main_or_secondary(self):
+        from unittest.mock import MagicMock
+
+        with patch("socket.socket") as open_socket:
+            pool = [MagicMock() for _ in range(3)]
+            for sock, port in zip(pool, [51001, 51000, 51002], strict=True):
+                sock.__enter__.return_value = sock
+                sock.getsockname.return_value = ("127.0.0.1", port)
+            open_socket.side_effect = pool
+            self.assertEqual(verify._loopback_port({51000, 51001}), 51002)
+            for sock in pool:
+                sock.bind.assert_called_once_with(("127.0.0.1", 0))
+                sock.__exit__.assert_called_once()
+
     def test_local_launch_denial_is_not_a_skippable_echo_site_failure(self):
         x = self.fixture("ordinary")
         loc = x.d.saved["location"]
@@ -107,23 +121,26 @@ class Guard(unittest.TestCase):
 
     def test_short_lived_actual_core_reaped_and_discarded_on_cancel_or_restart(self):
         # Use a real local Xray and a synthetic fixed HY2 outbound. Never issue an exit request.
+        import os
         import socket
         import subprocess
         import sampling
 
-        original = subprocess.Popen
+        original, real_rows = subprocess.Popen, verify.rows
         x = self.fixture("ordinary")
         loc, cfg = x.d.saved["location"], file_json(x.copies[x.hy])
         for event in ("success", "cancel", "restarted", "monitor_denied", "late_denied", "station_failed"):
             with self.subTest(event=event), observed() as (stopped, rows):
                 cancel, created = threading.Event(), []
-                port = verify._loopback_port()
+                port = verify._loopback_port(single_core.sampling_guard(loc))
 
                 def launch(*args, **kwargs):
                     created.append(original(*args, **kwargs))
                     return created[-1]
 
                 def table():
+                    if os.name == "nt":
+                        return [row for row in real_rows() if row[1] == port]
                     with socket.socket() as probe:
                         try:
                             probe.bind(("127.0.0.1", port))
