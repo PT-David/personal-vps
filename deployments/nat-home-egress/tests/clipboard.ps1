@@ -12,6 +12,34 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public class WindowTest {
+    // The tested WPF version uses H.NotifyIcon.Wpf v2.4.1's default process-path GUID.
+    // See HavenDV/H.NotifyIcon v2.4.1, src/libs/H.NotifyIcon/Core/TrayIcon.cs.
+    [StructLayout(LayoutKind.Sequential)] struct IconId {
+        public uint size;
+        public IntPtr window;
+        public uint id;
+        public Guid guid;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Rect {
+        public int left, top, right, bottom;
+    }
+    [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref IconId id, out Rect rect);
+    public static int IconCenter(string exe, out int x, out int y) {
+        byte[] digest;
+        using (var sha = System.Security.Cryptography.SHA256.Create()) {
+            digest = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(exe + "_"));
+        }
+        Array.Resize(ref digest, 16);
+        IconId id = new IconId { size = (uint)Marshal.SizeOf(typeof(IconId)), guid = new Guid(digest) };
+        Rect rect;
+        x = y = 0;
+        int status = Shell_NotifyIconGetRect(ref id, out rect);
+        if (status != 0) return status;
+        if (rect.right <= rect.left || rect.bottom <= rect.top) return -1;
+        x = (rect.left + rect.right) / 2;
+        y = (rect.top + rect.bottom) / 2;
+        return 0;
+    }
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
@@ -95,7 +123,7 @@ if ($Operation -eq 'TrayExit') {
         # The stock tray peer may expose the tooltip via either Name or HelpText.
         if (!$item -or $item.Current.IsOffscreen) {return $false}
         $text = $item.Current.Name + ' ' + $item.Current.HelpText
-        return $text.Contains($Activate) -or $item.Current.Name -ceq 'v2rayN'
+        return $text.Contains($Activate)
     }
     function Find-OurIcon($area) {
         if (!$area) {return}
@@ -165,21 +193,29 @@ if ($Operation -eq 'TrayExit') {
         }
         $icons = @(Find-OurIcon $overflow)
     }
-    if ($icons.Count -ne 1) {
-        # Only fixed booleans and counts. No desktop titles or unrelated tray content.
-        $phrase = @($notify,$overflow) | Where-Object { $_ } | ForEach-Object {
-            $_.FindAll($tree, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object {
-                $_.Current.Name -match 'v2rayN|Custom|HY2' -or $_.Current.HelpText -match 'v2rayN|Custom|HY2' }
+    # Some Explorer toolbars omit the per-icon accessible text. Ask the shell for
+    # this exact test executable's icon instead. A hidden icon or a changed point is not a match.
+    $x = 0
+    $y = 0
+    $shellStatus = [WindowTest]::IconCenter($client.Path, [ref]$x, [ref]$y)
+    if ($shellStatus -ne 0) {
+        if ($icons.Count -ne 1) {
+            Write-Host "tray-state $([int]$step) $([int][bool]$overflow) $($icons.Count) $shellStatus"
+            exit 4
         }
-        Write-Host "tray-state $([int]$step) $([int][bool]$overflow) $($icons.Count) $(@($phrase).Count)"
-        exit 4
+        $rect = $icons[0].Current.BoundingRectangle
+        $x = [int]($rect.X + $rect.Width / 2)
+        $y = [int]($rect.Y + $rect.Height / 2)
     }
-    $rect = $icons[0].Current.BoundingRectangle
-    $x = [int]($rect.X + $rect.Width / 2)
-    $y = [int]($rect.Y + $rect.Height / 2)
     if (![WindowTest]::SetCursorPos($x,$y)) {exit 5}
     $at = $element::FromPoint([System.Windows.Point]::new($x,$y))
-    if (!(Test-OurIcon $at) -or $at.Current.ProcessId -ne $icons[0].Current.ProcessId) {exit 5}
+    if (!$at -or $at.Current.ProcessId -ne $tray.Current.ProcessId -or $client.HasExited) {exit 5}
+    if ($shellStatus -eq 0) {
+        $nextX = 0
+        $nextY = 0
+        if ([WindowTest]::IconCenter($client.Path,[ref]$nextX,[ref]$nextY) -ne 0 -or
+            $nextX -ne $x -or $nextY -ne $y) {exit 5}
+    } elseif (!(Test-OurIcon $at)) {exit 5}
     [WindowTest]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
     [WindowTest]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
     $exit = Find-MenuEntry 'Exit' 'menuExit'

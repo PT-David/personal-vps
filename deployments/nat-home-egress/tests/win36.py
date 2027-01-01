@@ -39,7 +39,7 @@ def operation(pid, action):
         cause = {0: "menu-exit", 3: "no-shell-tray", 4: "no-unique-visible-icon",
                  5: "icon-not-at-point", 6: "menu-not-found"}.get(rc)
         if cause:
-            diagnostic = re.search(rb"tray-state (\d+ \d+ \d+ \d+)", result.stdout)
+            diagnostic = re.search(rb"tray-state (\d+ \d+ \d+ -?\d+)", result.stdout)
             if diagnostic:
                 return cause + " " + diagnostic[1].decode("ascii")
             return cause
@@ -356,6 +356,12 @@ def interrupt_sample(base, mid):
     raise AssertionError("interruption not reached")
 
 
+def completed_exits(root):
+    # Count only the stock completion marker in this previously empty portable root.
+    # It follows CoreStop in AppManager.AppExitAsync, and never occurs on test cleanup.
+    return sum(path.read_bytes().count(b"AppExitAsync End") for path in (root / "guiLogs").glob("*.txt"))
+
+
 def system_delta(pre):
     import network_state
 
@@ -391,6 +397,7 @@ def wpf(root, port, lab, out, result):
         lab.request(phase, "outside4", hy36.LOCAL, site=hy36.HOSTS[0], tls=True, index=None)
         lab.windows_proxy(phase)
 
+    assert completed_exits(root) == 0
     quiet_phase("before")
 
     def ready(live, pid):
@@ -440,6 +447,7 @@ def wpf(root, port, lab, out, result):
     mid = lab.ids[1]
     assert single_core.stopped(loc)
     result["afterFirstExit"] = system_delta(pre)
+    result["cleanExitCount"] = [completed_exits(root)]
     quiet_phase("after-tray-exit" if result["trayExit"] else "after-cleanup")
     result["samples"] = idle_checks(loc, folder, mid, out)
     print("stock36 three Windows sample lifetimes complete after client exit", flush=True)
@@ -458,6 +466,8 @@ def wpf(root, port, lab, out, result):
 
     official.run(root, port, restored)
     result["afterForcedExit"] = system_delta(pre)
+    result["cleanExitCount"].append(completed_exits(root))
+    assert result["cleanExitCount"][0] == result["cleanExitCount"][1]
     quiet_phase("after-interruption")
     single_core.sampling_guard(loc)
     assert not any(p in (port, port + 1) for _, p, _ in verify.rows())
@@ -477,6 +487,12 @@ def wpf(root, port, lab, out, result):
 
     official.run(root, port, after_interruption)
     result["afterRecoveryExit"] = system_delta(pre)
+    result["cleanExitCount"].append(completed_exits(root))
+    print("stock36 client shutdown completions", result["cleanExitCount"], flush=True)
+    if sources.app_settings(root).get("GuiItem", {}).get("EnableLog"):
+        first = int(result["trayExit"])
+        last = int(result["recoveryExit"] == "menu-exit")
+        assert result["cleanExitCount"] == [first, first, first + last]
     assert not result["afterRecoveryExit"]
     quiet_phase("after-recovery-exit" if result["recoveryExit"] == "menu-exit" else "after-recovery-cleanup")
     single_core.sampling_guard(loc)
