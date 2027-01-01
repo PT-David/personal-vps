@@ -62,6 +62,17 @@ def screen(folder, mid, out):
         gc.collect()
 
 
+def open_verification(ui, mid):
+    ui.tab(3)
+    app = ui.app
+    app.pick.set(next(k for k, value in app.mode_choices.items() if value == mid))
+    app.change_target()
+    app.network()
+    ui.wait()
+    assert ui.modal("network")
+    return ui.scope()
+
+
 def verify_switch(folder, mid, out):
     import publish
     import verify_windows as verify
@@ -83,13 +94,7 @@ def verify_switch(folder, mid, out):
         assert "未见变化" in ui.scope().result["machine"]["delta"]
         ui.snap("03-baseline")
         ui.click("ok")
-        ui.tab(3)
-        app = ui.app
-        app.pick.set(next(k for k, value in app.mode_choices.items() if value == mid))
-        app.change_target()
-        app.network()
-        ui.wait()
-        assert ui.modal("network")
+        open_verification(ui, mid)
         with patch.object(verify, "reference", side_effect=AssertionError("second traffic core")) as second:
             ui.click("baseline")
             assert "单核心" in ui.scope().detail.get(), ui.scope().detail.get()
@@ -253,7 +258,7 @@ def show_loaded(lab, folder, mid):
     return seen
 
 
-def idle_checks(loc, folder, mid):
+def idle_checks(loc, folder, mid, out):
     """Exercise genuine Toolhelp, job, TCP ownership and cleanup. No HTTPS query is permitted."""
     import publish
     import sampling
@@ -267,28 +272,51 @@ def idle_checks(loc, folder, mid):
     for action in ("success", "cancel"):
         cancel = threading.Event()
         active = []
+        identities = set()
+        stations = set()
 
         def local_only(host, port, domain, auth):
             seen = verify.listener(port, loc["core"], 1)
             assert host == "127.0.0.1" and len(auth) and seen[0] == host and not single_core.stopped(loc)
             active.append(port)
+            identities.add(seen[1:])
+            stations.add(domain)
             if action == "cancel":
                 cancel.set()
                 limit = time.monotonic() + 6
                 while time.monotonic() < limit and not single_core.stopped(loc):
                     time.sleep(0.05)
                 assert single_core.stopped(loc), "cleanup did not finish during the request"
-            return IPv4Address("192.0.2.56")
+            return IPv4Address("192.0.2.56") + len(active)
 
         with patch.object(verify, "query", side_effect=local_only):
-            try:
-                value = verify.reference(loc, cfg, "LC", cancel=cancel)
-                assert action == "success" and value == IPv4Address("192.0.2.56")
-            except sampling.Interrupted:
-                assert action == "cancel"
-        assert len(active) == 1 and not any(port in active for _, port, _ in verify.rows())
+            if action == "success":
+                # Repeat the same action as in the live-client rejection. Use the real
+                # UI -> inspect_mode -> establish -> guarded reference path for every exit.
+                with screen(folder, mid, out) as ui:
+                    panel = open_verification(ui, mid)
+                    assert not panel.start_btn.instate(["disabled"]), "sample after exit unavailable"
+                    ui.click("baseline")
+                    reference = ui.app.reference
+                    assert reference is not None, "cannot establish after client exit"
+                    assert set(reference.values) == set(panel.targets)
+                    assert set(reference.values.values()) == {
+                        IPv4Address("192.0.2.56") + i for i in range(1, 4)
+                    }
+                    assert panel.accept.instate(["disabled"]), "comparison requires a live ordinary client"
+                    ui.click("cancel")
+            else:
+                try:
+                    verify.reference(loc, cfg, "LC", cancel=cancel)
+                except sampling.Interrupted:
+                    assert cancel.is_set()
+                else:
+                    raise AssertionError("cancellation not observed")
+        assert len(active) == len(identities) == len(stations) == (3 if action == "success" else 1)
+        assert not any(port in active for _, port, _ in verify.rows())
         single_core.sampling_guard(loc)
-        samples.append(dict(action=action, coreReaped=True, portReleased=True, publicRequests=0))
+        samples.append(dict(action=action, coreReaped=True, portReleased=True, publicRequests=0,
+                            distinctCores=len(identities), fromPanel=action == "success"))
     # Terminate the sampling *parent* after the Windows listener is confirmed. No cleanup
     # handlers run. Only the kill-on-close job can reap the already configured child.
     proc = subprocess.run(
@@ -413,7 +441,7 @@ def wpf(root, port, lab, out, result):
     assert single_core.stopped(loc)
     result["afterFirstExit"] = system_delta(pre)
     quiet_phase("after-tray-exit" if result["trayExit"] else "after-cleanup")
-    result["samples"] = idle_checks(loc, folder, mid)
+    result["samples"] = idle_checks(loc, folder, mid, out)
     print("stock36 three Windows sample lifetimes complete after client exit", flush=True)
 
     def restored(live, pid):

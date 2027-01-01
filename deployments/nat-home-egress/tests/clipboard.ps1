@@ -127,7 +127,23 @@ if ($Operation -eq 'TrayExit') {
             ($more.Current.Name -match '^Show hidden icons' -or
              ($more.Current.AutomationId -eq '1502' -and $more.Current.ClassName -eq 'Button'))) {
             $step = 1
-            $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            # On Server 2022 the chevron is a toggle button, not always an Invoke peer.
+            $pattern = $null
+            if ($more.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) {
+                if ($pattern.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                    $pattern.Expand()
+                }
+            } elseif ($more.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)) {
+                if ($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) {
+                    $pattern.Toggle()
+                }
+            } elseif ($more.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+                $pattern.Invoke()
+            } elseif ($more.Current.NativeWindowHandle -and $more.Current.ClassName -eq 'Button' -and
+                      $more.Current.ProcessId -eq $tray.Current.ProcessId -and $more.Current.AutomationId -eq '1502') {
+                # BM_CLICK on Explorer's identified notification chevron only.
+                [void][WindowTest]::PostMessage([IntPtr]$more.Current.NativeWindowHandle,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+            }
             Start-Sleep -Milliseconds 600
             $overflow = Find-Overflow
             if (!$overflow -and !$more.Current.IsOffscreen) {
