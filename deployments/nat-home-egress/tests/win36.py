@@ -39,6 +39,9 @@ def operation(pid, action):
         cause = {0: "menu-exit", 3: "no-shell-tray", 4: "no-unique-visible-icon",
                  5: "icon-not-at-point", 6: "menu-not-found"}.get(rc)
         if cause:
+            diagnostic = re.search(rb"tray-state (\d+ \d+ \d+ \d+)", result.stdout)
+            if diagnostic:
+                return cause + " " + diagnostic[1].decode("ascii")
             return cause
     lines = re.findall(r"clipboard\.ps1:(\d+)", result.stderr.decode(errors="ignore"))
     assert rc == 0, (action, "WPF operation unavailable", rc, lines)

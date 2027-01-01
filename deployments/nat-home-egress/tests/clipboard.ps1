@@ -89,29 +89,49 @@ if ($Operation -eq 'TrayExit') {
     if (!$Activate -or !$Activate.EndsWith(' HY2') -or $Activate.Length -lt 7) {throw 'Unexpected fixture'}
     $tray = Find-ByProperty $root $element::ClassNameProperty 'Shell_TrayWnd' $child
     if (!$tray) {exit 3}
-    $buttonCondition = [System.Windows.Automation.PropertyCondition]::new(
-        $element::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-    $matches = @($tray.FindAll($tree, $buttonCondition) | Where-Object {
-        $_.Current.Name.Contains($Activate) -and !$_.Current.IsOffscreen })
-    if (!$matches.Count) {
-        $more = Find-ByProperty $tray $element::NameProperty 'Show hidden icons'
-        if ($more -and $more.Current.IsEnabled) {
-            $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            Start-Sleep -Milliseconds 500
-            $overflow = Find-ByProperty $root $element::ClassNameProperty 'NotifyIconOverflowWindow' $child
-            if ($overflow) {
-                $matches = @($overflow.FindAll($tree, $buttonCondition) | Where-Object {
-                    $_.Current.Name.Contains($Activate) -and !$_.Current.IsOffscreen })
-            }
+    function Test-OurIcon($item) {
+        # The stock tray peer may expose the tooltip via either Name or HelpText.
+        if (!$item -or $item.Current.IsOffscreen) {return $false}
+        $text = $item.Current.Name + ' ' + $item.Current.HelpText
+        return $text.Contains($Activate) -or $item.Current.Name -ceq 'v2rayN'
+    }
+    function Find-OurIcon($area) {
+        if (!$area) {return}
+        $area.FindAll($tree, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object {
+            (Test-OurIcon $_) -and $_.Current.BoundingRectangle.Width -gt 0 -and
+            $_.Current.BoundingRectangle.Height -gt 0
         }
     }
-    if ($matches.Count -ne 1) {exit 4}
-    $rect = $matches[0].Current.BoundingRectangle
+    $notify = Find-ByProperty $tray $element::ClassNameProperty 'TrayNotifyWnd'
+    if (!$notify) {$notify = $tray}
+    $icons = @(Find-OurIcon $notify)
+    $more = $null
+    $overflow = $null
+    if (!$icons.Count) {
+        $more = Find-ByProperty $notify $element::NameProperty 'Show hidden icons'
+        if (!$more) {$more = Find-ByProperty $notify $element::AutomationIdProperty '1502'}
+        if ($more -and $more.Current.IsEnabled -and $more.Current.Name -match '^Show hidden icons') {
+            $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 550
+        }
+        $overflow = Find-ByProperty $root $element::ClassNameProperty 'NotifyIconOverflowWindow' $child
+        $icons = @(Find-OurIcon $overflow)
+    }
+    if ($icons.Count -ne 1) {
+        # Only fixed booleans and counts. No desktop titles or unrelated tray content.
+        $phrase = @($notify,$overflow) | Where-Object { $_ } | ForEach-Object {
+            $_.FindAll($tree, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object {
+                $_.Current.Name -match 'v2rayN|Custom|HY2' -or $_.Current.HelpText -match 'v2rayN|Custom|HY2' }
+        }
+        Write-Host "tray-state $([int][bool]$more) $([int][bool]$overflow) $($icons.Count) $(@($phrase).Count)"
+        exit 4
+    }
+    $rect = $icons[0].Current.BoundingRectangle
     $x = [int]($rect.X + $rect.Width / 2)
     $y = [int]($rect.Y + $rect.Height / 2)
     [void][WindowTest]::SetCursorPos($x,$y)
     $at = $element::FromPoint([System.Windows.Point]::new($x,$y))
-    if (!$at.Current.Name.Contains($Activate)) {exit 5}
+    if (!(Test-OurIcon $at) -or $at.Current.ProcessId -ne $icons[0].Current.ProcessId) {exit 5}
     [WindowTest]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
     [WindowTest]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
     $exit = Find-MenuEntry 'Exit' 'menuExit'
