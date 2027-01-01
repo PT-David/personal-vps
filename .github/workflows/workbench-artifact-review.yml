@@ -13,8 +13,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18387865317/zip" > evidence.zip
-          echo '97c0860bd08c9bc0ff3516047ec92c834951b944035192ae10aaf339ffca0c41  evidence.zip' | sha256sum -c
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18386589093/zip" > evidence.zip
+          echo '3e0c1ac2677dbd6f907a06be48e79dae739bcf750e7c794f490fb177fbf183fe  evidence.zip' | sha256sum -c
       - name: Print only the selected synthetic records with integrity checks
         shell: python
         run: |
@@ -22,10 +22,20 @@ jobs:
           from hashlib import sha256
           from base64 import b64encode
           import re, json
-          wanted = re.compile(r"visual27/(?:new|old)-(?:100|150)\.json")
+          wanted = re.compile(r"fixed36/(?:windows\.json|(?:0[1-9]|fixture)-[\w-]+\.png)|visual27/(?:(?:trials|comparison)\.json|(?:new|old)-(?:100|150)-home\.png)")
           with ZipFile("evidence.zip") as z:
               assert z.testzip() is None
               assert len(z.namelist()) == len(set(z.namelist()))
+              for scale in (100, 150):
+                  old, new = [json.loads(z.read(f"visual27/{k}-{scale}.json")) for k in ("old","new")]
+                  assert old["controls"] == new["controls"] and old["environment"] == new["environment"]
+                  assert len(old["controls"]) == 9
+                  for page in ("home","focus","hover","pressed","long"):
+                      btn, = [c for c in new["controls"][page] if c[1]=="unbind_home"]
+                      assert btn[0]=="TButton" and btn[7][1] and btn[9]
+                      print("CONTROL-AT", scale, page, btn[2:6], btn[7])
+                  meta = new["environment"]
+                  print("CONTROL-DISPLAY",scale,meta["size"],meta["win_dpi"],sum(map(len,new["controls"].values())))
               for name in sorted(z.namelist()):
                   if not wanted.fullmatch(name):
                       continue
