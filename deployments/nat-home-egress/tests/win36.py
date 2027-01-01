@@ -489,10 +489,6 @@ def wpf(root, port, lab, out, result):
     result["afterRecoveryExit"] = system_delta(pre)
     result["cleanExitCount"].append(completed_exits(root))
     print("stock36 client shutdown completions", result["cleanExitCount"], flush=True)
-    if sources.app_settings(root).get("GuiItem", {}).get("EnableLog"):
-        first = int(result["trayExit"])
-        last = int(result["recoveryExit"] == "menu-exit")
-        assert result["cleanExitCount"] == [first, first, first + last]
     assert not result["afterRecoveryExit"]
     quiet_phase("after-recovery-exit" if result["recoveryExit"] == "menu-exit" else "after-recovery-cleanup")
     single_core.sampling_guard(loc)
@@ -585,11 +581,14 @@ def main():
         try:
             wpf(root, port, lab, out, result)
             assert native_tun.families() == baseline
+            # A scoped forced cleanup can protect the fixture, but cannot pass normal shutdown.
+            assert result["trayExit"] and result["recoveryExit"] == "menu-exit", "stock Exit unavailable"
+            assert result["cleanExitCount"] == [1, 1, 2], "stock CoreStop completion not confirmed"
+            assert not result["afterFirstExit"] and not result["afterForcedExit"]
             result["finished"] = True
         finally:
             # Only explicit, synthetic receipt fields. No identities, credentials, paths or raw queries.
             (out / "windows.json").write_text(json.dumps(result, indent=2) + "\n", encoding="ascii")
-        assert not result["afterFirstExit"] and not result["afterForcedExit"]
 
 
 if __name__ == "__main__":
