@@ -13,8 +13,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18384966654/zip" > evidence.zip
-          echo 'c8b9a79728469431ac9bf76546f0934eb69dea4d18afdb5186874d55acb15aa2  evidence.zip' | sha256sum -c
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18385597349/zip" > evidence.zip
+          echo '04fd0a6fa718c1b01ca9c49e9b72a5a13c22886b8b6b5338d332a3fd2b41769d  evidence.zip' | sha256sum -c
       - name: Print only the selected synthetic records with integrity checks
         shell: python
         run: |
@@ -22,21 +22,10 @@ jobs:
           from hashlib import sha256
           from base64 import b64encode
           import re, json
-          wanted = re.compile(r"fixed36/(?:windows\.json|fixture-bound-middle\.png)|visual27/(?:new|old)-100-home\.png")
+          wanted = re.compile(r"fixed36/(?:0[1-5]-[\w-]+|fixture-(?:three|bound)-home|fixture-(?:permission|partial|off-native))\.png")
           with ZipFile("evidence.zip") as z:
               assert z.testzip() is None
               assert len(z.namelist()) == len(set(z.namelist()))
-              print(sorted(z.namelist()))
-              for scale in (100,150):
-                  try:
-                      a,b=[json.loads(z.read(f"visual27/{k}-{scale}.json")) for k in ("old","new")]
-                  except KeyError:
-                      continue
-                  print("environment",scale,a["environment"]==b["environment"])
-                  for page, cs in a["controls"].items():
-                      cs2=b["controls"][page]
-                      print("layout",scale,page,len(cs),len(cs2),sum(x!=y for x,y in zip(cs,cs2)))
-                      print([(i,x,y) for i,(x,y) in enumerate(zip(cs,cs2)) if x!=y][:3])
               for name in sorted(z.namelist()):
                   if not wanted.fullmatch(name):
                       continue
