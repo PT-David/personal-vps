@@ -136,5 +136,7 @@ def summary(current, stage, need6, baseline):
     if baseline:
         changed = [label for k, label in GROUPS.items() if state["compare"][k] != baseline["compare"][k]]
         delta = "有变化 · " + "、".join(changed) if changed else "所查项目未见变化 · 仍需确认恢复"
+        if changed and stage in ("ordinary", "middle") and not problem:
+            problem = "普通基线已变化。暂停切换，核实下方差异和退出恢复。"
     return dict(record=stage == "ordinary" and not problem, problem=problem,
                 route=route, proxy=proxy, delta=delta)

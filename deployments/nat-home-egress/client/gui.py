@@ -801,9 +801,9 @@ class App:
         else:
             self.mode_field.pack_forget()
         self.checked_at.set(self.last_check)
-        caution_style = "Caution.Treeview" if self.switch_status.get("label") and self.codes.get(mid) in (
+        caution_style = "Caution.Panel.Treeview" if self.switch_status.get("label") and self.codes.get(mid) in (
             "ready", "transition", "config", "process"
-        ) else ""
+        ) else "Panel.Treeview"
         if self.modes.cget("style") != caution_style:
             self.modes.configure(style=caution_style)
         self.entry_summary()

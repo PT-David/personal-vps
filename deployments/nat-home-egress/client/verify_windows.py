@@ -650,7 +650,11 @@ def reference(loc, cfg, tag, domain=None, *, cancel=None):
     # All callers, including direct uses outside the panel, share the same start interlock.
     with sampling.exclusive():
         ports = single_core.sampling_guard(loc, cancel=cancel)
-        value = _sample(loc, cfg, tag, domain, cancel, ports)
+        try:
+            value = _sample(loc, cfg, tag, domain, cancel, ports)
+        except (OSError, subprocess.SubprocessError):
+            # OS-level launch, listener table or cleanup failures invalidate the entire run.
+            raise sampling.Interrupted(sampling.OWN) from None
         single_core.sampling_guard(loc, cancel=cancel)
         return value
 
@@ -721,7 +725,10 @@ def _sample(loc, cfg, tag, domain, cancel, ports):
             except (Refused, OSError):
                 raise sampling.Interrupted(sampling.OWN) from None
             check()
-            result = query(host, port, domain, user + ":" + password)
+            try:
+                result = query(host, port, domain, user + ":" + password)
+            except (OSError, subprocess.SubprocessError):
+                raise Refused("检测站未响应") from None
             try:
                 require(owner(port, core) == (host, pid, stamp), sampling.OWN)
             except (Refused, OSError):

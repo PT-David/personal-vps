@@ -77,6 +77,9 @@ def install(root):
     style.configure("Panel.Treeview.Heading", background="#f2f5f9", padding=(6, 6), borderwidth=0)
     style.map("Panel.Treeview", background=[("selected", "#dff1ef")], foreground=[("selected", "#064f49")])
 
+    # Keep the home panel row height, header and padding in both states.
+    style.map("Caution.Panel.Treeview", background=[("selected", "#fff0d7")], foreground=[("selected", "#803d00")])
+
     # A flat tab strip rather than the platform theme's staggered tab borders.
     def swatch(bg, top):
         image = tk.PhotoImage(master=root, width=196, height=48)

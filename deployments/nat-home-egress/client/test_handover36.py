@@ -90,6 +90,7 @@ class Handover(unittest.TestCase):
                 "network_state.read", return_value=test_network36.table()
             ):
                 app.paint_home(x.hy)
+                self.assertEqual(app.modes.cget("style"), "Panel.Treeview")
                 app.check.invoke()
                 idle()
                 self.assertIn("未接管", app.tracked)
@@ -99,6 +100,7 @@ class Handover(unittest.TestCase):
                     app.paint_home(mid)
                     idle()
                     self.assertIn("未接管", app.instructions.get())
+                    self.assertEqual(app.modes.cget("style"), "Caution.Panel.Treeview" if mid == x.hy else "Panel.Treeview")
                     app.mode_details()
                     idle()
                     win = root.grab_current()
@@ -110,6 +112,17 @@ class Handover(unittest.TestCase):
                     self.assertEqual(follow.result["canEnter"], mid == x.hy and bool(child))
                     follow.accept.invoke()
                     idle()
+
+    def test_proxy_boundary_must_not_erase_a_more_urgent_copy_warning(self):
+        x, _ = self.fixture("three")
+        self.current(x, x.hy, False)
+        with patch.object(verify, "owner", return_value=x.seen.return_value):
+            current = verify.diagnose(x.folder)["inboundCheck"]
+            self.assertIn("直连", current["action"])
+            with patch.object(inbound_check, "match", return_value=inbound_check.MISMATCH):
+                data = verify.diagnose(x.folder)["inboundCheck"]
+                self.assertIn("不一致", data["summary"])
+                self.assertIn("写入版本", data["action"])
 
     def test_reverse_device_permission_front_and_coverage_are_separate(self):
         x, child = self.fixture()

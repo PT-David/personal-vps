@@ -320,6 +320,10 @@ def conclusion(data, verified):
     summary = label + "已配置 " + " / ".join(names) if names else "按入口核对域名识别能力"
     if any(data["owners"][tag] == UNKNOWN for tag in NAMES if tag != "tun" and live[tag] != ABSENT):
         return (summary, "部分监听进程未核实。请等待 v2rayN 完成加载，再检查当前节点。")
+    if data["switch"]["kind"] == "ordinary":
+        return summary, PROXY_ONLY + " PAC 可按网址直连，应用自带 SOCKS 依其设置。"
+    if data["switch"]["kind"] == "native":
+        return summary, "代理监听和配置不能证明接管。请在切换检查核对系统路由，另验无代理应用的受控收包。"
     return (summary, "本机检查只核对配置和进程。请在下表选择入口查看继承关系。")
 
 
@@ -382,6 +386,7 @@ def inspect(folder, loc, app, profile, snapshot, records, seen, owner, verified)
         front=front,
         traffic=UNKNOWN,
     )
+    data["switch"] = switch_status(data)
     if changed:
         data.update(
             summary="检查期间配置或主监听可能变化",
@@ -389,11 +394,6 @@ def inspect(folder, loc, app, profile, snapshot, records, seen, owner, verified)
         )
     else:
         data["summary"], data["action"] = conclusion(data, verified)
-    data["switch"] = switch_status(data)
-    if data["switch"]["kind"] == "ordinary" and verified:
-        data["action"] = PROXY_ONLY + " PAC 可按网址直连，应用自带 SOCKS 依其设置。"
-    elif data["switch"]["kind"] == "native" and verified:
-        data["action"] = "代理监听和配置不能证明接管。请在切换检查核对系统路由，另验无代理应用的受控收包。"
-    elif data["switch"]["kind"] == "process" and data["front"] == UNKNOWN:
+    if data["switch"]["kind"] == "process" and data["front"] == UNKNOWN:
         data["action"] += " 无法确认同一实例，请核对权限和核心。"
     return data

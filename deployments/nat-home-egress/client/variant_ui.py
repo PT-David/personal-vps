@@ -171,7 +171,7 @@ def _pair(app, mid, data):
     _field(body, "与普通版比", machine["delta"], warn="有变化" in machine["delta"])
     if machine["problem"] and machine["problem"] not in data["next"]:
         text(body, machine["problem"], "Warning", wraplength=650)
-    if not data.get("enter"):
+    if not data.get("enter") and data["stage"] != "ordinary":
         text(body, data["back"], "Body", wraplength=665)
     again = button(win.actions, "再次检查", lambda: _audit(win, app, mid), None, "repeat_audit")
     hint(again, "重新读取活动项、所有代理监听及系统状态。前缀范围不代表实际选路。")

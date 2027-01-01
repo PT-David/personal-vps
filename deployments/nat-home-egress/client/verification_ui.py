@@ -811,8 +811,13 @@ class Panel(Dialog):
                     state.update(
                         code=getattr(exc, "code", "unknown"), runtime=None, checkedUTC=publish.now()
                     )
-                    self.state_info = None
-                    self.loading.set("请检查当前节点和本机配置，再点「重新核对加载」。")
+                    if stage == "establish" and self.state_info and state["code"] == "process":
+                        # Retry always starts with a new inspection. Invalidate the previous listener.
+                        self.state_info = dict(self.state_info, code="process", runtime=None)
+                        self.loading.set("确认 v2rayN 已退出后可重新取样。比较前需重新核对加载。")
+                    else:
+                        self.state_info = None
+                        self.loading.set("请检查当前节点和本机配置，再点「重新核对加载」。")
                     app.loaded = {}
                 if (
                     isinstance(exc, Refused)

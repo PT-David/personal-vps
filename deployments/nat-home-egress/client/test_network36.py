@@ -97,6 +97,12 @@ class Network(unittest.TestCase):
             self.assertEqual(kept, token)
             self.assertTrue(mid["canEnter"])
             self.assertFalse(mid["machine"]["record"])
+            read.return_value = table(compare={k: ("b" if k == "dns" else "a") * 64 for k in state.GROUPS})
+            changed, kept = single_core.inspect(x.d, child, token)
+            self.assertFalse(changed["canEnter"])
+            self.assertIn("DNS", changed["machine"]["delta"])
+            self.assertNotIn("选对应的 TUN 版", packed(changed))
+            self.assertEqual(kept, token)
             read.return_value = None
             mid, kept = single_core.inspect(x.d, child, token, True)
             self.assertFalse(mid["canEnter"])

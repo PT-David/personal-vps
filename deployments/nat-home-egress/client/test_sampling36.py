@@ -92,6 +92,19 @@ class Guard(unittest.TestCase):
                     self.assertRaises(Refused, verify.establish, x.folder, x.hy, cancel=cancel)
                     self.assertEqual(start.call_count, int(event != "before"))
 
+    def test_local_launch_denial_is_not_a_skippable_echo_site_failure(self):
+        x = self.fixture("ordinary")
+        loc = x.d.saved["location"]
+        with observed(), patch("subprocess.Popen", side_effect=PermissionError()):
+            with self.assertRaisesRegex(Refused, "单核心"):
+                verify.reference(loc, file_json(x.copies[x.hy]), "LC")
+        from sampling import Interrupted
+        with observed(), patch.object(verify, "_sample", side_effect=[
+            IPv4Address("192.0.2.1"), PermissionError()
+        ]):
+            with self.assertRaisesRegex((verify.Gate, Interrupted), "单核心"):
+                verify.establish(x.folder, x.hy)
+
     def test_short_lived_actual_core_reaped_and_discarded_on_cancel_or_restart(self):
         # Use a real local Xray and a synthetic fixed HY2 outbound. Never issue an exit request.
         import socket
@@ -190,3 +203,17 @@ class Guard(unittest.TestCase):
         self.assertTrue(panel.accept.instate(["disabled"]))
         self.assertFalse(any(v.get() for v in panel.ips["sample"].values()))
         self.assertEqual({v.get() for v in panel.values["sample"].values()}, {"已取消"})
+        self.assertFalse(panel.start_btn.instate(["disabled"]))
+        with observed(False), patch.object(verify, "reference", side_effect=AssertionError("running")) as sample:
+            panel.start_btn.invoke()
+            idle()
+            sample.assert_not_called()
+            self.assertIn("单核心", panel.detail.get())
+            self.assertFalse(panel.start_btn.instate(["disabled"]))
+            self.assertTrue(panel.accept.instate(["disabled"]))
+        with observed(), patch.object(verify, "reference", side_effect=[
+            IPv4Address("192.0.2.1"), IPv4Address("192.0.2.2")
+        ]):
+            panel.start_btn.invoke()
+            idle()
+            self.assertIsNotNone(app.reference)
