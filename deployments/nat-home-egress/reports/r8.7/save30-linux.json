@@ -1,0 +1,202 @@
+[
+  {
+    "state": "three",
+    "environment": "baseline",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "three",
+    "environment": "ipv6_up",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "three",
+    "environment": "ipv6_down",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "three",
+    "environment": "mtu",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "cancel",
+    "environment": "baseline",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "cancel",
+    "environment": "ipv6_up",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "cancel",
+    "environment": "ipv6_down",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "cancel",
+    "environment": "mtu",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "unbound",
+    "environment": "baseline",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "unbound",
+    "environment": "ipv6_up",
+    "refused84": true,
+    "held": true,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "unbound",
+    "environment": "ipv6_down",
+    "refused84": true,
+    "held": true,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "unbound",
+    "environment": "mtu",
+    "refused84": true,
+    "held": true,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "bound",
+    "environment": "baseline",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "bound",
+    "environment": "ipv6_up",
+    "refused84": true,
+    "held": true,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "bound",
+    "environment": "ipv6_down",
+    "refused84": true,
+    "held": true,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "bound",
+    "environment": "mtu",
+    "refused84": true,
+    "held": true,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "unbound_after",
+    "environment": "baseline",
+    "refused84": false,
+    "held": false,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "unbound_after",
+    "environment": "ipv6_up",
+    "refused84": true,
+    "held": true,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "unbound_after",
+    "environment": "ipv6_down",
+    "refused84": true,
+    "held": true,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  },
+  {
+    "state": "unbound_after",
+    "environment": "mtu",
+    "refused84": true,
+    "held": true,
+    "ordinary": 3,
+    "updated": 1,
+    "reopened": true,
+    "otherCopiesIntact": true
+  }
+]

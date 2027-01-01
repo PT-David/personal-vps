@@ -1,0 +1,228 @@
+[
+  {
+    "case": "open-old",
+    "id": "7a46e78bbab2aa91",
+    "observed": "JP",
+    "client": "A"
+  },
+  {
+    "case": "domain-JP",
+    "client": "A",
+    "id": "8dcbe40882f6a74d",
+    "observed": "JP",
+    "destination": "a.example.org",
+    "name": null,
+    "entry": 0,
+    "elapsedMs": 284
+  },
+  {
+    "case": "domain-US",
+    "client": "A",
+    "id": "f35458e9d0c6cf59",
+    "observed": "US",
+    "destination": "b.example.org",
+    "name": null,
+    "entry": 0,
+    "elapsedMs": 291
+  },
+  {
+    "case": "domain-TW",
+    "client": "A",
+    "id": "2495f7c4e6b004e7",
+    "observed": "TW",
+    "destination": "c.example.org",
+    "name": null,
+    "entry": 0,
+    "elapsedMs": 291
+  },
+  {
+    "case": "v4-tls-JP",
+    "client": "A",
+    "id": "ee195269bd438d22",
+    "observed": "JP",
+    "destination": "127.0.0.1",
+    "name": "a.example.org",
+    "entry": 0,
+    "elapsedMs": 93
+  },
+  {
+    "case": "v4-tls-US",
+    "client": "A",
+    "id": "892fb2a096cc474b",
+    "observed": "US",
+    "destination": "127.0.0.1",
+    "name": "b.example.org",
+    "entry": 0,
+    "elapsedMs": 87
+  },
+  {
+    "case": "v4-tls-TW",
+    "client": "A",
+    "id": "d8c59e57ab4c6d7f",
+    "observed": "TW",
+    "destination": "127.0.0.1",
+    "name": "c.example.org",
+    "entry": 0,
+    "elapsedMs": 87
+  },
+  {
+    "case": "v4-http",
+    "client": "A",
+    "id": "75fb2b74b8e19ac7",
+    "observed": "US",
+    "destination": "127.0.0.1",
+    "name": "b.example.org",
+    "entry": 0,
+    "elapsedMs": 83
+  },
+  {
+    "case": "v4-no-name",
+    "client": "A",
+    "id": "cef65cad5804f997",
+    "observed": "TW",
+    "destination": "127.0.0.1",
+    "name": null,
+    "entry": 0,
+    "elapsedMs": 284
+  },
+  {
+    "case": "v4-bypass",
+    "client": "B",
+    "id": "ac29a43f337c7e21",
+    "observed": "outside4",
+    "destination": "127.0.0.1",
+    "name": "a.example.org",
+    "entry": null,
+    "elapsedMs": 86
+  },
+  {
+    "case": "udp-allowed-v4",
+    "id": "7672bc8c77b70123",
+    "destination": "127.0.0.1",
+    "client": "A",
+    "observed": "TW"
+  },
+  {
+    "case": "udp443-v4",
+    "id": "7a048fa9d4dc2cea",
+    "destination": "127.0.0.1",
+    "client": "A",
+    "observed": "none-1200ms"
+  },
+  {
+    "case": "v6-tls-JP",
+    "client": "A",
+    "id": "9bdf11a76b0f06ee",
+    "observed": "JP",
+    "destination": "::1",
+    "name": "a.example.org",
+    "entry": 0,
+    "elapsedMs": 87
+  },
+  {
+    "case": "v6-tls-US",
+    "client": "A",
+    "id": "26c70c52632575d3",
+    "observed": "US",
+    "destination": "::1",
+    "name": "b.example.org",
+    "entry": 0,
+    "elapsedMs": 94
+  },
+  {
+    "case": "v6-tls-TW",
+    "client": "A",
+    "id": "d91b68eaa4b8b1bf",
+    "observed": "TW",
+    "destination": "::1",
+    "name": "c.example.org",
+    "entry": 0,
+    "elapsedMs": 88
+  },
+  {
+    "case": "v6-http",
+    "client": "A",
+    "id": "ce407771b2f8c63a",
+    "observed": "US",
+    "destination": "::1",
+    "name": "b.example.org",
+    "entry": 0,
+    "elapsedMs": 83
+  },
+  {
+    "case": "v6-no-name",
+    "client": "A",
+    "id": "7e40802fecd8090b",
+    "observed": "TW",
+    "destination": "::1",
+    "name": null,
+    "entry": 0,
+    "elapsedMs": 286
+  },
+  {
+    "case": "v6-bypass",
+    "client": "B",
+    "id": "19f7e870d3788fe1",
+    "observed": "outside6",
+    "destination": "::1",
+    "name": "a.example.org",
+    "entry": null,
+    "elapsedMs": 83
+  },
+  {
+    "case": "udp-allowed-v6",
+    "id": "83653233642fb6f6",
+    "destination": "::1",
+    "client": "A",
+    "observed": "TW"
+  },
+  {
+    "case": "udp443-v6",
+    "id": "89f73084004503d0",
+    "destination": "::1",
+    "client": "A",
+    "observed": "none-1200ms"
+  },
+  {
+    "case": "refused-no-fallback",
+    "id": "c1482a81131fe33c",
+    "client": "A",
+    "observed": "JP-refused",
+    "requests": 1,
+    "upstreamAttempts": 1,
+    "otherReceivers": 0,
+    "windowMs": 1200
+  },
+  {
+    "case": "restricted-0",
+    "client": "A",
+    "id": "67a94d03607273ce",
+    "observed": "TW",
+    "destination": "127.0.0.1",
+    "name": "entry.example.org",
+    "entry": 0,
+    "elapsedMs": 89
+  },
+  {
+    "case": "restricted-1",
+    "client": "A",
+    "id": "988b04fa0121fb0d",
+    "observed": "US",
+    "destination": "127.0.0.1",
+    "name": "entry.example.org",
+    "entry": 1,
+    "elapsedMs": 87
+  },
+  {
+    "case": "kept-old",
+    "old": "7a46e78bbab2aa91",
+    "observed": "JP",
+    "client": "A"
+  },
+  {
+    "case": "old-closed",
+    "old": "7a46e78bbab2aa91",
+    "observed": "closed",
+    "client": "A"
+  }
+]

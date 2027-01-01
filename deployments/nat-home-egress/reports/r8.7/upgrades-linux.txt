@@ -1,0 +1,30 @@
+upgrade18 candidate first open: three profile IDs, names, grants, drafts, undo and history unchanged
+upgrade18 only both A copies changed; B draft, active ID, listener config and copy preserved; local rollback passed
+upgrade18 verified 6.1 ZIP reopened restored backup, original project + three copies byte-identical
+Checking r8.4 with clean downloaded 8.7
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.4 ZIP reopened full byte-identical backup with three bindings and two drafts
+Checking r8.3 with clean downloaded 8.7
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.3 ZIP reopened full byte-identical backup with three bindings and two drafts
+Checking r8.2 with clean downloaded 8.7
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.2 ZIP reopened full byte-identical backup with three bindings and two drafts
+Checking r8.1 with clean downloaded 8.7
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.1 ZIP reopened full byte-identical backup with three bindings and two drafts
+Checking r8 with clean downloaded 8.7
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8 ZIP reopened full byte-identical backup with three bindings and two drafts
+Checking r7 with clean downloaded 8.7
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r7 ZIP reopened full byte-identical backup with three bindings and two drafts
+Checking r8.4.1 with clean downloaded 8.7
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.4.1 ZIP reopened full byte-identical backup with three bindings and two drafts
+Checking r8.5 with clean downloaded 8.7
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.5 ZIP reopened full byte-identical backup with three bindings and two drafts
+Checking r8.6 with clean downloaded 8.7
+upgrade19 opened untouched, two A copies updated separately, B active, grant, draft + undo preserved, local rollback left external files intact
+upgrade19 previous r8.6 ZIP reopened full byte-identical backup with three bindings and two drafts
