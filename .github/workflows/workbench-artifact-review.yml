@@ -13,8 +13,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18385479474/zip" > evidence.zip
-          echo 'e5b04694b0a6f8c9f47f6236228d17a9559fb19c3ff7fb12bc7922c16ecbfdd8  evidence.zip' | sha256sum -c
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18386790281/zip" > evidence.zip
+          echo '319903b25ad456d1157e93a162507553bf927eb7ee80bac891335365dd28243c  evidence.zip' | sha256sum -c
       - name: Print only the selected synthetic records with integrity checks
         shell: python
         run: |
@@ -22,7 +22,7 @@ jobs:
           from hashlib import sha256
           from base64 import b64encode
           import re, json
-          wanted = re.compile(r"fixed36/(?:windows\.json|(?:0[1-8]|fixture)-[\w-]+\.png)|visual27/(?:(?:trials|comparison)\.json|(?:new|old)-(?:100|150)-home\.png)")
+          wanted = re.compile(r"fixed36/(?:windows\.json|09-reload-denied\.png)")
           with ZipFile("evidence.zip") as z:
               assert z.testzip() is None
               assert len(z.namelist()) == len(set(z.namelist()))
