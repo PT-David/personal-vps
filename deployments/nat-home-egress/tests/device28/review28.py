@@ -15,7 +15,7 @@ from matrix_device28 import (  # noqa: E402
     MOVED,
     ORIGINAL,
     PROTOCOLS,
-    TRIAL,
+    TRIALS,
     UPDATE,
     Rejected,
     cases,
@@ -45,8 +45,7 @@ META = "format version origin run os trial gui core ppmVersion lane previous con
 
 def encode(data):
     return (
-        json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-        + "\n"
+        json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
     ).encode()
 
 
@@ -239,12 +238,64 @@ def ppm(frame, phase, lane, active, seen, ports):
     )
 
 
+class Streams:
+    """Only the immediately preceding, validated control can anchor an old-flow claim."""
+
+    def __init__(self):
+        self.seen = set()
+        self.current = {}
+        self.prior = {}
+
+    def advance(self):
+        self.prior, self.current = self.current, {}
+
+    def observe(self, row, frame, lane, negative, closed):
+        connection = row["connection"]
+        entry = row["entry"]
+        client = (row["evidence"]["appInstance"], row["evidence"]["appImage"])
+        service = frame["instance"]
+        if entry.startswith("ppm-"):
+            role = entry[-1]
+            ports = frame["ppm"]["ports"] if frame["ppm"] else {}
+            service = ports.get(role, {}).get("owner")
+        if not row["old"]:
+            require(connection not in self.seen, TRAFFIC)
+            self.seen.add(connection)
+            if not negative:
+                require(service, OWNER)
+                self.current[row["case"]] = (
+                    connection,
+                    entry,
+                    row["input"],
+                    row["addressGroup"],
+                    row["destination"],
+                    client,
+                    service,
+                )
+            return
+
+        # A closed native connection is evidence of the old instance exiting, never
+        # evidence that a new one inherited it. For a live flow the owner must span
+        # both observations. Engine keys are unique, nonoverlapping PID+birth pairs.
+        if lane == "workbench":
+            source = "specified-sni"
+        else:
+            source = entry[-1] + ("-fixed" if lane == "fixed" else "-org")
+        old = self.prior.pop(source, None)
+        require(
+            old and old[:4] == (connection, entry, row["input"], row["addressGroup"]) and client == old[5],
+            TRAFFIC,
+        )
+        if not closed:
+            require(row["destination"] == old[4] and service == old[6], TRAFFIC)
+
+
 def receipt(row, expected, frame, lane, requests_seen, streams, apps, protocol):
     exact(row, " ".join(expected) + " id connection evidence")
     number(row["id"])
     require(row["id"] not in requests_seen, TRAFFIC)
     requests_seen.add(row["id"])
-    connection = number(row["connection"])
+    number(row["connection"])
     entry, decision = expected["entry"], expected["decision"]
     require(
         row["old"] is expected["old"]
@@ -271,18 +322,6 @@ def receipt(row, expected, frame, lane, requests_seen, streams, apps, protocol):
     via_ppm = entry.startswith("ppm-")
     owner = frame["instance"] if entry == "device" else 0
     require(type(here["interfaceOwner"]) is int and here["interfaceOwner"] == owner, TRAFFIC)
-    if row["old"]:
-        prior = streams.get(connection)
-        streams[connection] = None
-        require(
-            prior
-            and prior[:2] == (entry, row["input"])
-            and (decision == "closed" or prior[2] == expected["destination"]),
-            TRAFFIC,
-        )
-    else:
-        require(connection not in streams, TRAFFIC)
-        streams[connection] = (entry, row["input"], row["destination"])
     closed = here["received"] == "closed"
     if closed:
         require(
@@ -320,6 +359,7 @@ def receipt(row, expected, frame, lane, requests_seen, streams, apps, protocol):
     require(number(here["upstreams"], 0, 1) == (0 if negative else 1), TRAFFIC)
     result = "closed" if closed else "none" if negative else expected["destination"]
     require(here["received"] == result and (decision != "closed" or closed), TRAFFIC)
+    streams.observe(row, frame, lane, negative, closed)
 
 
 def scenario(data, lane, case, plans, request_ids):
@@ -344,13 +384,12 @@ def scenario(data, lane, case, plans, request_ids):
     dates = [number(frame["ms"]) for frame in points]
     require(sorted(set(dates)) == dates and dates[-1] == end, SCOPE)
     engine = engines(data["timeline"], lane, dates[0], dates[-1])
-    observed, ports, owners, bindings, streams, apps = set(), {}, {}, {}, {}, {}
+    observed, ports, owners, bindings, apps = set(), {}, {}, {}, {}
+    streams = Streams()
     times = dict(zip(order, dates))
     recovery = data["recovery"]
     exact(recovery, "selectOrdinaryMs reloadMs disableMs")
-    selected, refreshed, off = (
-        number(recovery[k]) for k in ("selectOrdinaryMs", "reloadMs", "disableMs")
-    )
+    selected, refreshed, off = (number(recovery[k]) for k in ("selectOrdinaryMs", "reloadMs", "disableMs"))
     require(times[order[-4]] < selected < refreshed <= times["return"] < off <= times["off"], DEVICE)
     if case in FAULTS:
         require(start == times[case] and start <= stop < selected, SCOPE)
@@ -360,7 +399,12 @@ def scenario(data, lane, case, plans, request_ids):
         now = frame["ms"]
         active = [e for e in engine.values() if e["fromMs"] <= now < e["untilMs"]]
         key = sample(frame, phase, case, active, observed, bindings)
+        if phase == "return":
+            require(refreshed <= engine[key]["fromMs"] <= now, OWNER)
+        if phase == "off" and key != owners["return"]:
+            require(off <= engine[key]["fromMs"] <= now, OWNER)
         owners[phase] = key
+        streams.advance()
         if key:
             require(ports.setdefault("main", engine[key]["listeners"]) == engine[key]["listeners"], OWNER)
         ppm(frame, phase, lane, active, observed, ports)
@@ -413,7 +457,12 @@ def review(raws):
                 MALFORMED,
             )
         current = (origin, doc["run"], doc["os"], doc["trial"], doc["gui"], doc["core"])
-        require(current[3:] == (TRIAL, "7.25.6", "26.10.10") and identity in (None, current), DEPENDENCY)
+        require(
+            doc["trial"] in TRIALS
+            and current[4:] == ("7.25.6", "26.10.10")
+            and identity in (None, current),
+            DEPENDENCY,
+        )
         identity = current
         if lane != "workbench":
             v = doc["ppmVersion"]
