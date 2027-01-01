@@ -107,6 +107,7 @@ def theme(root):
         font=(family, -14),
     )
     style.map("Treeview", background=[("selected", "#ccebe6")], foreground=[("selected", "#063e3b")])
+    style.map("Caution.Treeview", background=[("selected", "#fff0d7")], foreground=[("selected", "#803d00")])
     style.configure(
         "Treeview.Heading",
         background=BG,

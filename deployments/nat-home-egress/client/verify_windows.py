@@ -20,6 +20,7 @@ import nodes
 import policy
 import probes
 import publish
+import sampling
 import variants
 import single_core
 import sources
@@ -246,9 +247,19 @@ def inspect_all(folder, loc, *, local=None):
         all(report["steps"].get(k) == "通过" for k in ("程序与核心版本", "全局入站与防护")),
     )
     data = report["inboundCheck"]
+    risk = data["switch"]
+    if local is not None:
+        local["switch"] = dict(risk, detail=data["action"])
     if snapshot and loc == snapshot[1]["location"]:
         for mid, row in zip(manifest["files"], report["modes"], strict=True):
-            if not row["loaded"] or not (p["modes"][mid].get("tun_of") or variants.related(p, mid)):
+            if not row["loaded"]:
+                continue
+            if risk["kind"] in ("middle", "reverse", "pending", "range", "adapter", "conflict", "front"):
+                row.update(code="transition", loaded=False)
+                report["steps"]["切换检查"] = risk["label"] + "。" + data["action"]
+                runtime = None
+                continue
+            if not (p["modes"][mid].get("tun_of") or variants.related(p, mid)):
                 continue
             if data["front"] != inbound_check.CLEAN or data["families"]["competing"] or any(
                 data["owners"][tag] != "匹配" for tag in inbounds.NAMES
@@ -427,6 +438,8 @@ def _selection(folder, p, info, mid, index, kind):
         expected = matches[0]["Remarks"]
     target = _label(expected)
     choose = "请在 v2rayN 将自定义配置「" + target + "」设为活动，重启服务后重新核对"
+    if p["modes"][mid].get("tun_of") or (scanned[mid].get("local_stamp") or {}).get("native"):
+        choose = "请先在组合详情打开切换检查。原生 TUN 仅限可恢复的隔离机。"
     if status == "drift":
         return target, "drift", "绑定文件缺失或被外部修改。请在设置核对绑定，保留原文件"
     if status == "deferred":
@@ -457,6 +470,15 @@ def _selection(folder, p, info, mid, index, kind):
     return target, "selected", ""
 
 
+def _steady(app, current):
+    status = inbound_check.transition(inbounds.tun_mode(app), inbound_check.native(current, inbounds.UNKNOWN))
+    if status not in ("ordinary", "native"):
+        raise Gate("transition", {
+            "middle": inbound_check.directions(inbound_check.GUIDE),
+            "reverse": inbound_check.REVERSE,
+        }.get(status, "无法核实原生模式。请暂停请求，回普通版检查。"))
+
+
 def _checked_observation(folder, p, info, mid, index, *, passive=False):
     try:
         obs = observe(p["location"])
@@ -468,6 +490,12 @@ def _checked_observation(folder, p, info, mid, index, *, passive=False):
         raise Gate(
             "reload", "活动项已选中，但运行文件未匹配。请在 v2rayN 点一次「重启服务」，等启动完成后重新核对"
         )
+    data = Path(p["location"]["data"])
+    app = sources.app_settings(data)
+    current = file_json(sources.live_path(data))
+    if app.get("IndexId") != index or digest(current) != obs["file"]:
+        raise Gate("reload", single_core.CHANGED)
+    _steady(app, current)
     if not passive and (p["modes"][mid].get("tun_of") or variants.related(p, mid)):
         try:
             loc = p["location"]
@@ -498,6 +526,8 @@ def inspect_mode(folder, mid):
     runtime = None
     try:
         sources.check_version(loc)
+        if code == "selected":
+            _steady(sources.app_settings(data), file_json(sources.live_path(data)))
         affected = any(mid in change["modes"] for change in nodes.audit(p))
         identical(p, info, mid, snapshot=affected, directory=root)
         if code == "selected":
@@ -513,7 +543,17 @@ def inspect_mode(folder, mid):
         code, detail = exc.code, reason(exc)
     except Exception as exc:
         code, detail = "config", "本机配置核对未通过。" + reason(exc)
+    live = inbound_check.attempt(lambda: file_json(sources.live_path(data)))
+    mode = inbound_check.attempt(lambda: inbounds.tun_mode(sources.app_settings(data)), inbounds.UNKNOWN)
+    status = inbound_check.transition(mode, inbound_check.native(live, inbounds.UNKNOWN))
+    warning = {
+        "middle": ("普通版未接管", inbound_check.directions(inbound_check.GUIDE)),
+        "reverse": ("仍有 TUN 入口", inbound_check.REVERSE),
+        "native": ("接管未验证", "启用原生入口不证明系统接管。请在组合详情核对网卡和路由。"),
+        "front": ("前置方式待核对", "暂不支持前置方式，请回普通版核对。"),
+    }.get(status, ("", ""))
     return dict(
+        switch=dict(kind=status, label=warning[0], detail=warning[1]),
         target=target,
         active=active,
         related=_bound_name(p, publish.managed(folder), index, kind),
@@ -534,6 +574,8 @@ def running(folder, mid):
     root, p, info = publish.current(folder)
     loc = p["location"]
     sources.check_version(loc)
+    data = Path(loc["data"])
+    _steady(sources.app_settings(data), file_json(sources.live_path(data)))
     identical(p, info, mid, directory=root)
     index, _, kind = _profile(Path(loc["data"]))
     _, code, detail = _selection(folder, p, info, mid, index, kind)
@@ -604,20 +646,29 @@ def query(host, port, domain, auth=""):
     return ip
 
 
-def reference(loc, cfg, tag, domain=None):
-    # Even a legacy, unpaired native file must never coexist with the optional sampling core.
-    root = Path(loc["data"])
-    if inbounds.tun_mode(sources.app_settings(root)) != "未启用" or any(
-        i.get("protocol") == "tun" for i in file_json(sources.live_path(root))["inbounds"]
-    ):
-        raise Gate("process", single_core.SAMPLING)
+def reference(loc, cfg, tag, domain=None, *, cancel=None):
+    # All callers, including direct uses outside the panel, share the same start interlock.
+    with sampling.exclusive():
+        ports = single_core.sampling_guard(loc, cancel=cancel)
+        value = _sample(loc, cfg, tag, domain, cancel, ports)
+        single_core.sampling_guard(loc, cancel=cancel)
+        return value
+
+
+def _loopback_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _sample(loc, cfg, tag, domain, cancel, ports):
     # One outbound only. No TUN/system settings or GUI listener changes.
     domain = domain or policy.TARGETS.get(tag)
     require(domain in probes.HOSTS, "此出口尚未分配可用检测站")
     user, password = secrets.token_hex(10), secrets.token_hex(18)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = _loopback_port()
+    if port in ports:
+        raise sampling.Interrupted(sampling.OWN)
     outbound = next((x for x in cfg["outbounds"] if x["tag"] == tag), None)
     require(outbound, "此出口缺少对应线路")
     require(
@@ -638,6 +689,7 @@ def reference(loc, cfg, tag, domain=None):
         dns=cfg["dns"],
     )
     core = Path(loc["core"])
+    single_core.sampling_guard(loc, cancel=cancel)
     with subprocess.Popen(
         [str(core), "run", "-c", "stdin:"],
         stdin=subprocess.PIPE,
@@ -646,18 +698,35 @@ def reference(loc, cfg, tag, domain=None):
         creationflags=NO_WINDOW,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-    ) as child:
-        try:
+    ) as child, sampling.lifetime(child):
+        def check():
+            single_core.sampling_guard(loc, child, cancel)
+            if child.poll() is not None:
+                raise sampling.Interrupted(sampling.OWN)
+
+        with sampling.monitor(child, check):
             child.stdin.write(packed(sample).encode())
             child.stdin.close()
-            host, pid, stamp = listener(port, core, 16)
-            require(pid == child.pid and child.poll() is None, "临时 Xray 对照监听与启动进程不一致")
+            deadline = time.monotonic() + 6
+            while True:
+                check()
+                if any(p == port for _, p, _ in rows()):
+                    break
+                if time.monotonic() >= deadline:
+                    raise sampling.Interrupted(sampling.OWN)
+                time.sleep(0.08)
+            try:
+                host, pid, stamp = listener(port, core, 1)
+                require(pid == child.pid, sampling.OWN)
+            except (Refused, OSError):
+                raise sampling.Interrupted(sampling.OWN) from None
+            check()
             result = query(host, port, domain, user + ":" + password)
-            require(child.poll() is None and owner(port, core) == (host, pid, stamp), "对照期间进程改变")
+            try:
+                require(owner(port, core) == (host, pid, stamp), sampling.OWN)
+            except (Refused, OSError):
+                raise sampling.Interrupted(sampling.OWN) from None
             return result
-        finally:
-            if child.poll() is None:
-                child.kill()
 
 
 def _source_stamp(loc):
@@ -718,22 +787,16 @@ def unavailable(tag, route, baseline):
     return None
 
 
-def _sample_listener(loc):
-    # Sampling uses its own core. An ordinary node or no main listener is fine.
-    # If a main listener is visible, also detect a restart with unchanged files.
-    port = sources.app_settings(Path(loc["data"]))["Inbound"][0]["LocalPort"]
-    try:
-        return listener(port, loc["core"], 1)
-    except (Refused, OSError):
-        return None
-    except AttributeError:
-        if os.name == "nt":
-            raise
-        return None  # No WinDLL on non-Windows test hosts.
-
-
-def establish(folder, mid, progress=None):
+def establish(folder, mid, progress=None, *, cancel=None):
     """Only the user-initiated independent sampling path can start a one-line core."""
+    try:
+        return _establish(folder, mid, progress, cancel)
+    except sampling.Interrupted as error:
+        raise Gate("process", str(error)) from None
+
+
+def _establish(folder, mid, progress, cancel):
+    sampling.check_cancel(cancel)
     publish.available(folder)
     root, p, info = publish.current(folder)
     require(mid in info["files"], "目标组合已移除，请重新核对")
@@ -741,21 +804,15 @@ def establish(folder, mid, progress=None):
     sources.check_version(loc)
     identical(p, info, mid, directory=root)
     config = file_json(root / "import" / (mid + ".json"))
-    paired = any(m.get("tun_of") for m in p["modes"].values())
-    if paired:
-        single_core.sampling_guard(loc)
+    single_core.sampling_guard(loc, cancel=cancel)
     targets = probes.targets(books.for_mode(p, mid))
     require(targets, "此组合没有需要独立取样的代理出口")
     initial = _source_stamp(loc)
-    watched = _sample_listener(loc)
+    options = {"cancel": cancel} if cancel is not None else {}
 
     def check():
+        single_core.sampling_guard(loc, cancel=cancel)
         _stable(folder, root, info, mid, initial)
-        if paired:
-            single_core.sampling_guard(loc)
-            require(watched is None, single_core.SAMPLING)
-        if _sample_listener(loc) != watched:
-            raise Gate("reload", "独立取样期间主监听进程变化，对照作废。请重新核对加载。")
 
     values = {}
     created = time.monotonic()
@@ -769,10 +826,10 @@ def establish(folder, mid, progress=None):
         check()
         try:
             if policy.TARGETS.get(tag) == domain:
-                values[tag] = unicast(reference(loc, config, tag))
+                values[tag] = unicast(reference(loc, config, tag, **options))
             else:
-                values[tag] = unicast(reference(loc, config, tag, domain))
-        except Gate:
+                values[tag] = unicast(reference(loc, config, tag, domain, **options))
+        except (Gate, sampling.Interrupted):
             raise
         except (Refused, OSError, ValueError, subprocess.SubprocessError):
             # An unreachable station affects this row only. Never retry with
@@ -786,6 +843,7 @@ def establish(folder, mid, progress=None):
     if progress:
         for tag in repeated(values):
             progress(tag, "对照 IP 相同")
+    single_core.sampling_guard(loc, cancel=cancel)
     return Baseline(created, values, mid, root.name, info["project"], info["files"][mid], targets)
 
 

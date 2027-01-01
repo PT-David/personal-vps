@@ -1,0 +1,139 @@
+"""Reproduce the common halfway state in both directions with synthetic observations only."""
+
+import unittest
+from unittest.mock import patch
+
+import editor
+import inbound_check
+import native_tun
+import single_core
+import test_modes
+import test_save30
+import test_workbench
+import verify_windows as verify
+from common import Refused, packed
+
+
+@unittest.skipUnless(test_modes.CORE, "pinned core required")
+class Handover(unittest.TestCase):
+    def fixture(self, state="bound"):
+        x, child = test_save30.setup(state, "baseline")
+        self.addCleanup(x.doCleanups)
+        x.d = editor.Draft(x.folder)
+        return x, child
+
+    def current(self, x, mid, switch, device=False):
+        x.app["TunModeItem"]["EnableTun"] = switch
+        x.activate(mid)
+        x.family.return_value = native_tun.Families(True, True, False, device)
+
+    def test_same_middle_state_going_in_or_out_requires_an_explicit_choice(self):
+        x, child = self.fixture()
+        for prior in (x.hy, child):
+            self.current(x, prior, prior == child, prior == child)
+            single_core.audit(x.d, child)
+            self.current(x, x.hy, True)
+            before = test_workbench.snapshot(x.folder.parent)
+            with patch.object(verify, "owner", return_value=x.seen.return_value):
+                card = single_core.audit(x.d, x.hy)
+                report, runtime = verify.inspect_all(x.folder, None)
+                info = verify.inspect_mode(x.folder, x.hy)
+            self.assertEqual(card["state"], "blocked")
+            self.assertTrue(card["canEnter"], card)
+            self.assertIn("已开", card["next"])
+            self.assertIn("未接管", card["headline"])
+            self.assertIn("准备进入", card["next"])
+            self.assertIn("准备退出", card["next"])
+            self.assertIn("选对应的 TUN 版", card["next"])
+            self.assertEqual(card["ports"], "2 / 2 同一进程")
+            self.assertEqual(report["inboundCheck"]["switch"]["kind"], "middle")
+            self.assertIn("准备退出", report["inboundCheck"]["action"])
+            self.assertEqual(info["code"], "transition")
+            with self.assertRaisesRegex(Refused, "未接管"):
+                verify.running(x.folder, x.hy)
+            with self.assertRaises(Refused):
+                x.d.plan()
+            self.assertEqual(before, test_workbench.snapshot(x.folder.parent))
+
+    def test_no_target_unbound_stale_and_pending_never_offer_activation(self):
+        for state in ("three", "unbound_after", "bound"):
+            x, child = self.fixture(state)
+            for stale in (False, True):
+                if stale and child:
+                    self.current(x, x.hy, False)
+                    test_save30.edit(x.d)
+                    x.d.publish(x.d.plan(), [x.hy], True)
+                self.current(x, x.hy, True)
+                if child and not stale and state == "bound":
+                    test_save30.edit(x.d, "draft.example.org")
+                card = single_core.audit(x.d, x.hy)
+                self.assertFalse(card["canEnter"])
+                self.assertIn("准备进入", card["next"])
+                self.assertIn("准备退出", card["next"])
+                self.assertNotIn("选对应的 TUN 版", card["next"])
+                if not child:
+                    self.assertIn("未配对", card["next"])
+                if stale and state == "bound":
+                    self.assertIn("待写入", card["next"])
+                self.assertEqual(len(card["pair"]), 2 if child else 1)
+                if not child:
+                    break
+
+    def test_home_and_details_flag_active_risk_even_when_another_target_is_highlighted(self):
+        for state in ("three", "bound"):
+            x, child = self.fixture(state)
+            self.current(x, x.hy, True)
+            import test_network36
+
+            root, app, idle = test_workbench.Workbench.open_gui(x)
+            with patch.object(verify, "owner", return_value=x.seen.return_value), patch(
+                "network_state.read", return_value=test_network36.table()
+            ):
+                app.paint_home(x.hy)
+                app.check.invoke()
+                idle()
+                self.assertIn("未接管", app.tracked)
+                self.assertNotIn("good", app.modes.item(x.hy, "tags"))
+                self.assertIn("未接管", app.modes.item(x.hy, "values")[-2])
+                for mid in (x.vl, x.hy):
+                    app.paint_home(mid)
+                    idle()
+                    self.assertIn("未接管", app.instructions.get())
+                    app.mode_details()
+                    idle()
+                    win = root.grab_current()
+                    self.assertIn("audit_pair", win.actions.children)
+                    win.actions.children["audit_pair"].invoke()
+                    idle()
+                    follow = root.grab_current()
+                    self.assertEqual(follow.winfo_name(), "pair_check")
+                    self.assertEqual(follow.result["canEnter"], mid == x.hy and bool(child))
+                    follow.accept.invoke()
+                    idle()
+
+    def test_reverse_device_permission_front_and_coverage_are_separate(self):
+        x, child = self.fixture()
+        for active, enabled, device, front, tip in (
+            (child, False, True, inbound_check.CLEAN, "已关"),
+            (x.hy, False, True, inbound_check.CLEAN, "网卡"),
+            (x.hy, True, None, inbound_check.CLEAN, "网卡"),
+            (x.hy, True, False, inbound_check.EXTRA, "进程"),
+            (x.hy, True, False, inbound_check.UNKNOWN, "进程"),
+            (child, True, False, inbound_check.CLEAN, "网卡"),
+            (child, True, True, inbound_check.CLEAN, "接管未验证"),
+        ):
+            with self.subTest(tip=tip):
+                self.current(x, active, enabled, device)
+                x.front.return_value = front
+                card = single_core.audit(x.d, active)
+                self.assertIn(tip, packed(card))
+                self.assertFalse(card["canEnter"])
+                with patch.object(verify, "owner", return_value=x.seen.return_value):
+                    data = verify.diagnose(x.folder)["inboundCheck"]
+                    self.assertTrue(data["switch"]["label"])
+                    self.assertEqual(data["traffic"], "未核实")
+        self.current(x, child, True, True)
+        with patch.object(verify, "owner", return_value=x.seen.return_value):
+            x.family.return_value = native_tun.Families(True, True, True, True)
+            self.assertIn("IPv6", verify.diagnose(x.folder)["inboundCheck"]["action"])
+            self.assertFalse(single_core.audit(x.d, child)["canEnter"])

@@ -344,7 +344,7 @@ class Switch(unittest.TestCase):
         x = self.x
         with patch.object(
             verify, "reference", side_effect=AssertionError("no sampling core")
-        ):
+        ), patch.object(verify, "rows", return_value=[("127.0.0.1", x.port, 77)]):
             with self.assertRaisesRegex(Refused, "单核心"):
                 verify.establish(x.folder, x.hy)
             self.native()

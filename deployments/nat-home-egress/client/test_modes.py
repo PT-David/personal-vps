@@ -39,6 +39,31 @@ def free(kind=socket.SOCK_STREAM):
         return sock.getsockname()[1]
 
 
+def ordinary_process(case):
+    """Positive process/adapter evidence for green ordinary desktop fixtures."""
+    import inbound_check
+    import native_tun
+    for f in (
+        patch.object(inbound_check, "frontend", return_value=inbound_check.CLEAN),
+        patch.object(native_tun, "families", return_value=native_tun.Families(True, True, False, False)),
+    ):
+        case.addCleanup(f.stop)
+        f.start()
+
+
+def idle_sampling(case):
+    """For fixtures that substitute reference(): no old client/device while taking a sample."""
+    import native_tun
+
+    for f in (
+        patch("single_core.stopped", return_value=True),
+        patch.object(native_tun, "families", return_value=native_tun.Families(True, True, False, False)),
+        patch.object(verify, "rows", return_value=[]),
+    ):
+        case.addCleanup(f.stop)
+        f.start()
+
+
 def profile(i):
     hy = i > 2
     mask = dict(quicParams=dict(congestion="bbr"))

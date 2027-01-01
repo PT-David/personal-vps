@@ -28,6 +28,7 @@ class Validation(unittest.TestCase):
 
     def setUp(self):
         test_editor.Publication.setUp(self)
+        test_modes.idle_sampling(self)
         publish.enroll_many(self.folder, self.choices, True)
         self.p["rules"][:0] = [
             dict(domain=["full:" + d], outboundTag=k, enabled=True, remarks="existing " + k)
@@ -48,7 +49,7 @@ class Validation(unittest.TestCase):
             patch.object(
                 verify, "listener", return_value=("127.0.0.1", 77, int((time.time() + 11644473610) * 1e7))
             ),
-            patch.object(verify, "reference", side_effect=lambda loc, cfg, tag: self.addresses[tag]),
+            patch.object(verify, "reference", side_effect=lambda loc, cfg, tag, **kw: self.addresses[tag]),
             patch.object(verify, "query", side_effect=probe),
         ):
             hook.start()

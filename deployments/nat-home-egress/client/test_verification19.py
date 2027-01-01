@@ -122,6 +122,7 @@ class Fixture:
 
     def build(self, *, shadow=False, dual=False, prepare=True, extra=0):
         d = self.four()
+        test_modes.idle_sampling(self)
         if dual:
             d.select(self.b)
             d.change(prepared(d.p))
@@ -171,7 +172,7 @@ class Fixture:
         self.hook("reference", self.sample)
         self.hook("query", self.request)
 
-    def sample(self, loc, cfg, tag, domain=None):
+    def sample(self, loc, cfg, tag, domain=None, **kw):
         self.assertEqual(domain or policy.TARGETS[tag], self.targets[tag])
         self.sampled.append(tag)
         return self.value(self.addresses[tag])
@@ -400,6 +401,7 @@ class Observations(Fixture, unittest.TestCase):
             ip = self.sample(*args)
             address, pid, stamp = self.live
             self.live = address, pid + 1, stamp
+            verify.rows.return_value = [(address, self.port, pid + 1)]
             return ip
 
         with patch.object(verify, "reference", side_effect=swap):

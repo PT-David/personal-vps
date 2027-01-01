@@ -77,7 +77,7 @@ def main(out):
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
         trials = {}
-        for key, version in (("old", "8.2"), ("new", TRIAL)):
+        for key, version in (("old", "8.6"), ("new", TRIAL)):
             path = CLIENT / "trials" / f"Workbench-r{version}.zip"
             trials[key] = unpack(path, work / key, TRIALS[path.name])
         save(out, "trials", trials)

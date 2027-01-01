@@ -3,6 +3,7 @@
 import math
 import queue
 import re
+import threading
 import tkinter as tk
 from tkinter import ttk
 
@@ -12,6 +13,7 @@ import editor
 import probes
 import probe_ui
 import publish
+import sampling
 import verify_windows as verify
 from common import Refused, reason, require
 from widgets import Dialog, button, combo, enable, grid, line, sync, text
@@ -23,6 +25,7 @@ REASONS = {
     "outdated": "文件待更新",
     "deferred": "TUN 待核对",
     "process": "进程未确认",
+    "transition": "切换待核对",
     "reload": "已选中，待重载",
     "drift": "绑定异常",
     "wrong_copy": "活动文件不符",
@@ -35,7 +38,7 @@ REASONS = {
     "ready": "正在使用，配置一致",
 }
 
-IDLE = "请先建立独立对照。可保持普通节点活动，无需开启 TUN。"
+IDLE = "独立取样前请回普通版、关闭 TUN 并从托盘退出 v2rayN。"
 TAGS = {"LC": "莱卡云", "HOME": "家宽"}
 
 
@@ -280,6 +283,7 @@ class Panel(Dialog):
         super().__init__(app.root, "出口核验", "network", 934, 600)
         self.minsize(820, 526)
         self.timer = None
+        self.cancel_sample = None
         self.ticks = 0
         self.state_info = None
         self.selection = tk.StringVar(value=app.pick.get())
@@ -340,6 +344,10 @@ class Panel(Dialog):
 
     def destroy(self):
         if self.app.busy:
+            if self.cancel_sample is not None:
+                self.cancel_sample.set()
+                self.summary.set("正在取消取样并清理临时核心…")
+                self.controls()
             return
         if self.timer:
             self.app.root.after_cancel(self.timer)
@@ -413,8 +421,8 @@ class Panel(Dialog):
         self.activity.set(
             f"v2rayN 当前选中　{self.app.active_summary}　核对目标「{info['target']}」{suffix}"
         )
-        self.tun.set("仅核对本机 mixed，未验证 TUN 接管" if info["tun"] or info["protected"]
-                     else "本机 mixed，无需开启 TUN")
+        warning = info.get("switch", {}).get("label")
+        self.tun.set(warning or "本机 mixed，无需开启 TUN")
         self.loading.set(
             REASONS.get(info["code"], "未核对")
             + "。"
@@ -492,20 +500,16 @@ class Panel(Dialog):
         info = self.state_info
         if not info:
             return ""
+        if info["code"] == "transition":
+            return "暂停请求，请到「组合详情 → 切换检查」核实当前状态。"
         if info["code"] in ("source", "config"):
             return "先核实当前组合的来源和设置，再重新建立对照。"
-        if not self.app.reference and any(m.get("tun_of") for m in self.app.draft.saved["modes"].values()):
-            return "单核心项目请先回普通版、关闭 TUN、退出 v2rayN，再独立取样。结束后重开并核对。"
         if info["protected"] and not info["rule_positions"]:
-            return verify.NO_PROOF + "。独立取样不经过当前组合。"
+            return verify.NO_PROOF + "。独立取样需先回普通版、关 TUN 并从托盘退出 v2rayN。"
         if not self.app.reference:
-            return (
-                "可先预览修复，保存更新并重载后再取样。"
-                if self.repairable()
-                else "独立取样按下表逐条连接，不切换活动节点。"
-            )
+            return "仅建立对照需退出客户端。取样结束后重开、重载目标普通版，再点「重新核对加载」。"
         if info["code"] != "ready":
-            return "请按上方提示处理，再点「重新核对加载」。"
+            return "请重开 v2rayN，核实并重载目标普通版，再点「重新核对加载」。"
         if self.eligible():
             return f"将通过已核对的当前组合请求 {len(self.eligible())} 个检测站。跳过未就绪的出口。"
         if self.repairable():
@@ -519,7 +523,9 @@ class Panel(Dialog):
         enable(self.source_btn, not busy)
         enable(self.history_btn, not busy and self.app.validation_history)
         enable(self.picker, not busy)
-        enable(self.actions.children["cancel"], not busy)
+        cancel = self.actions.children["cancel"]
+        cancel.configure(text="取消取样" if self.cancel_sample is not None else "关闭")
+        enable(cancel, not busy or (self.cancel_sample is not None and not self.cancel_sample.is_set()))
         enable(self.rule_btn, not busy and self.repairable())
         enable(
             self.start_btn,
@@ -696,6 +702,7 @@ class Panel(Dialog):
             )
             app.log_text("正在重新验证出口…")
             app.tests = {}
+        cancel = self.cancel_sample = threading.Event() if stage == "establish" else None
         if stage == "establish":
             app.reference = None
             state["sample"] = statuses("等待取样", self.targets)
@@ -710,7 +717,7 @@ class Panel(Dialog):
                 "compare": "正在核对加载状态和检测规则…",
             }[stage]
         )
-        self.detail.set("请保留当前选择，等待结果。")
+        self.detail.set("请保持 v2rayN 退出。可随时取消取样。" if cancel else "请保留当前选择，等待结果。")
         updates = queue.SimpleQueue()
 
         def progress(tag, message):
@@ -729,7 +736,7 @@ class Panel(Dialog):
             updates.put(("local", None, local))
             if stage == "establish":
                 require(local["code"] not in ("config", "source"), local["detail"])
-                return verify.establish(app.folder, mid, progress)
+                return verify.establish(app.folder, mid, progress, cancel=cancel)
             if stage == "compare":
                 require(local["code"] == "ready", local["detail"])
                 if not expected_runtime or local["runtime"] != expected_runtime:
@@ -758,7 +765,10 @@ class Panel(Dialog):
                 self.after(70, finish)
                 return
             app.busy = False
+            self.cancel_sample = None
             try:
+                if cancel and cancel.is_set():
+                    raise verify.Gate("process", sampling.CANCEL)
                 value = job.result()
                 app.draft._check()
                 if stage == "establish":
@@ -787,6 +797,8 @@ class Panel(Dialog):
                     "compare": "比较未完成",
                 }[stage]
                 state["detail"] = reason(exc)
+                if stage == "establish":
+                    state["sample"] = statuses("已取消" if cancel.is_set() else "未建立", self.targets)
                 for tag in self.targets:
                     if state["sample"][tag] == "等待取样":
                         state["sample"][tag] = "未取样"
