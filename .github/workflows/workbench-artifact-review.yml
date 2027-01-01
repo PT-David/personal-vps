@@ -22,7 +22,7 @@ jobs:
           from hashlib import sha256
           from base64 import b64encode
           import re, json
-          wanted = re.compile(r"fixed36/(?:windows\.json|(?:0[1-9]|fixture)-[\w-]+\.png)|visual27/(?:(?:trials|comparison)\.json|(?:new|old)-(?:100|150)-home\.png)")
+          wanted = re.compile(r"visual27/(?:new|old)-(?:100|150)\.json")
           with ZipFile("evidence.zip") as z:
               assert z.testzip() is None
               assert len(z.namelist()) == len(set(z.namelist()))
