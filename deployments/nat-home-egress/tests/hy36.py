@@ -108,9 +108,14 @@ class Fixed:
         """Account for only the stock app's configured loopback health check, never a test request."""
         assert all(p.poll() is None for p in self.cores.values())
         # The WPF app can ping its test URL on reload, before any measured application runs.
-        deadline = time.monotonic() + 5
-        while select.select(list(self.sinks.values()), [], [], 0.4)[0]:
+        # ConnectionHandler.GetRealPingTimeInfo repeats a failure after 500 ms.
+        # Keep this distinct phase open past the retry, then require a quiet receiver set.
+        deadline = time.monotonic() + 10
+        checks = 0
+        while select.select(list(self.sinks.values()), [], [], 1.65)[0]:
             assert time.monotonic() < deadline
+            checks += 1
+            assert checks <= 2, "more than the stock pair of URL probes"
             _, conn = self.hit("TW")
             with conn:
                 version, count = read(conn, 2)
