@@ -87,6 +87,43 @@ def exclusive():
         _lock.release()
 
 
+class _BasicLimits(ct.Structure):
+    _fields_ = [
+        ("process_time", ct.c_int64), ("job_time", ct.c_int64), ("flags", ct.c_uint32),
+        ("working_min", ct.c_size_t), ("working_max", ct.c_size_t),
+        ("process_limit", ct.c_uint32), ("affinity", ct.c_size_t),
+        ("priority", ct.c_uint32), ("scheduling", ct.c_uint32),
+    ]
+
+
+class _ExtendedLimits(ct.Structure):
+    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION. The class requires the exact native length.
+    _fields_ = [
+        ("basic", _BasicLimits), ("io", ct.c_uint64 * 6),
+        ("process_memory", ct.c_size_t), ("job_memory", ct.c_size_t),
+        ("peak_process", ct.c_size_t), ("peak_job", ct.c_size_t),
+    ]
+
+
+def _guard_job(kernel, job, handle):
+    flags, kind = 0x2000, 9  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JobObjectExtendedLimitInformation
+    limits = _ExtendedLimits()
+    limits.basic.flags = flags
+    n = ct.sizeof(limits)
+    if not job or not kernel.SetInformationJobObject(job, kind, ct.byref(limits), n):
+        raise Interrupted(OWN)
+    confirmed, size = _ExtendedLimits(), ct.c_uint32()
+    if not kernel.QueryInformationJobObject(job, kind, ct.byref(confirmed), n, ct.byref(size)):
+        raise Interrupted(OWN)
+    if size.value != n or not confirmed.basic.flags & flags:
+        raise Interrupted(OWN)
+    if not kernel.AssignProcessToJobObject(job, handle):
+        raise Interrupted(OWN)
+    member = ct.c_int()
+    if not kernel.IsProcessInJob(handle, job, ct.byref(member)) or not member.value:
+        raise Interrupted(OWN)
+
+
 @contextmanager
 def lifetime(child):
     """Attach before stdin is written. On abnormal parent exit Windows closes the last job handle."""
@@ -96,18 +133,7 @@ def lifetime(child):
             kernel = ct.WinDLL("kernel32", use_last_error=True)
             kernel.CreateJobObjectW.restype = ct.c_void_p
             job = ct.c_void_p(kernel.CreateJobObjectW(None, None))
-            # JOBOBJECT_EXTENDED_LIMIT_INFORMATION starts with two LARGE_INTEGERs and LimitFlags.
-            # Query its exact native layout size instead of assuming the Python process is 64-bit.
-            limits, size = ct.create_string_buffer(256), ct.c_uint32()
-            if not job or not kernel.QueryInformationJobObject(job, 9, limits, len(limits), ct.byref(size)):
-                raise Interrupted(OWN)
-            if not 20 <= size.value <= len(limits):
-                raise Interrupted(OWN)
-            ct.c_uint32.from_buffer(limits, 16).value |= 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if not kernel.SetInformationJobObject(job, 9, limits, size):
-                raise Interrupted(OWN)
-            if not kernel.AssignProcessToJobObject(job, ct.c_void_p(int(child._handle))):
-                raise Interrupted(OWN)
+            _guard_job(kernel, job, ct.c_void_p(int(child._handle)))
         yield
     finally:
         try:
