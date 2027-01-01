@@ -6,7 +6,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TRIAL = "2ec5b1172a11698006852168fa14ac48763d5e38d8e94847983dcdcfc386a527"
-TRIALS = (TRIAL, "7d802c5c1a0ab844184aa6e37448c27c3fe1276f22b0383656e0c296fbd94896")
+TRIALS = (TRIAL, "216be72a3bdf5a9998c7e8e088bfd71aedb8c29a3435c528c721cde831af0000")
 PINS = {
     "ordinary.json": "f493b8fcfab538a0c4bbb755b04102c6655e3ea8d9c026e412b4fb14013aab5e",
     "static-custom.json": "1e30b695f91093ac0648ab5ee3dc97bba8a83d73ef4fa7313c0f2e0670fadf9d",

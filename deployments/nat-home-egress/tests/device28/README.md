@@ -2,7 +2,7 @@
 
 **当前没有真实网卡接管或恢复记录。日用机请保留普通版。** 本包只读，给隔离实验负责人和独立审核人员使用。不会启动 v2rayN、代理核心或 PPM，不发请求、不改系统。无需把个人资料或配置交给任何人。
 
-解压到新目录，使用带 Tk 的 Python 3.10+。Windows 双击 `open.cmd` 可查看待验顺序、合成反例和恢复步骤。命令行复核方法见 [证据说明](EVIDENCE.md)。本轮先看 [#36 进入与恢复顺序](https://github.com/PT-David/personal-vps/blob/c32263249cfe5e767182b7a33a2d497d31f175b6/deployments/nat-home-egress/client/TUN.md)。历史版本参见 [8.6 试用说明](https://github.com/PT-David/personal-vps/blob/b3810b5b486cdd9e46c3a232e350ffbd8c788be7/deployments/nat-home-egress/reports/r8.6/README.md)，本验收工具不要求更新应用。
+解压到新目录，使用带 Tk 的 Python 3.10+。Windows 双击 `open.cmd` 可查看待验顺序、合成反例和恢复步骤。命令行复核方法见 [证据说明](EVIDENCE.md)。本轮先看 [#36 进入与恢复顺序](https://github.com/PT-David/personal-vps/blob/e6ce80060f7ee0b0448525827b6662c765e710d3/deployments/nat-home-egress/client/TUN.md)。历史版本参见 [8.6 试用说明](https://github.com/PT-David/personal-vps/blob/b3810b5b486cdd9e46c3a232e350ffbd8c788be7/deployments/nat-home-egress/reports/r8.6/README.md)，本验收工具不要求更新应用。
 
 ## 一页待验顺序
 

@@ -125,7 +125,7 @@ class Gates(unittest.TestCase):
             return self.inspect(self.data)
 
         base = self.data[0]["trial"]
-        candidate = "7d802c5c1a0ab844184aa6e37448c27c3fe1276f22b0383656e0c296fbd94896"
+        candidate = "216be72a3bdf5a9998c7e8e088bfd71aedb8c29a3435c528c721cde831af0000"
         for trial in (base, candidate):
             self.assertEqual(len(chain([trial] * 3)["consistent"]), 3)
         for pins in ([candidate, base, base], [base, candidate, candidate],
