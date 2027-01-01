@@ -75,10 +75,9 @@ class Fixed:
                 pass
         self.cores, self.profiles, self.receipts = {}, {}, []
         self.worker = stack.enter_context(ThreadPoolExecutor(2))
-        for tag in EXITS:
-            with socket.socket(type=socket.SOCK_DGRAM) as sock:
-                sock.bind((LOCAL, 0))
-                port = sock.getsockname()[1]
+        reservations = {key: listen(stack, socket.SOCK_DGRAM) for key in EXITS}
+        for tag, sock in reservations.items():
+            port = sock.getsockname()[1]
             profile = dict(test_modes.profile(3), Port=port, Sni="hy.example.org", CertSha=pin)
             self.profiles[tag] = profile
             sink = self.sinks[tag].getsockname()[1]
@@ -89,6 +88,7 @@ class Fixed:
             )
             path = tmp / (tag + ".json")
             path.write_text(json.dumps(config), encoding="utf8")
+            sock.close()
             child = subprocess.Popen(
                 [str(hy), "server", "--disable-update-check", "-c", path.name], cwd=tmp,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -96,12 +96,34 @@ class Fixed:
             )
             stack.callback(halt, child)
             self.cores[tag] = child
+        assert len({r["Port"] for r in self.profiles.values()}) == 3
         time.sleep(0.55)
         self.quiet()
 
     def quiet(self, timeout=0.08):
         assert not select.select(list(self.sinks.values()), [], [], timeout)[0], "unexpected delivery"
         assert all(p.poll() is None for p in self.cores.values()), "isolated HY2 endpoint stopped"
+
+    def check_client(self, phase):
+        """Account for only the stock app's configured loopback health check, never a test request."""
+        assert all(p.poll() is None for p in self.cores.values())
+        # The WPF app can ping its test URL on reload, before any measured application runs.
+        deadline = time.monotonic() + 5
+        while select.select(list(self.sinks.values()), [], [], 0.4)[0]:
+            assert time.monotonic() < deadline
+            _, conn = self.hit("TW")
+            with conn:
+                version, count = read(conn, 2)
+                assert version == 5 and 0 in read(conn, count)
+                conn.sendall(b"\x05\x00")
+                assert read(conn, 3) == b"\x05\x01\x00"
+                _, host, port = sniff23.decode(lambda n: read(conn, n))
+                assert (host, port) == (LOCAL, 443), (
+                    "unidentified traffic before the test", host == LOCAL, port == 443, host in HOSTS
+                )
+                conn.sendall(b"\x05\x05\x00" + address(LOCAL, 443))
+            self.receipts.append(dict(case=phase, client="WPF", observed="TW-health-check-refused"))
+            print("fixed36 separate stock URL probe rejected on loopback", phase, flush=True)
 
     def project(self, loc):
         import nodes
@@ -159,7 +181,7 @@ class Fixed:
         assert peer[0] in (LOCAL, "::1")
         return actual[0], conn
 
-    def sink(self, expected, endpoint=None):
+    def sink(self, expected, endpoint=None, *, refuse=False):
         tag, conn = self.hit(expected)
         try:
             if endpoint:
@@ -169,7 +191,8 @@ class Fixed:
                 assert read(conn, 3) == b"\x05\x01\x00"
                 _, host, port = sniff23.decode(lambda n: read(conn, n))
                 assert (host, port) == endpoint, "unexpected SOCKS destination or routeOnly rewrite"
-                conn.sendall(b"\x05\x00\x00" + address(*self.sinks[expected].getsockname()))
+                status = b"\x05\x05\x00" if refuse else b"\x05\x00\x00"
+                conn.sendall(status + address(*self.sinks[expected].getsockname()))
             return tag, conn
         except BaseException:
             conn.close()
@@ -351,6 +374,35 @@ class Fixed:
                 check()
             check(True)
 
+    def refused(self):
+        """Count retries to the same failed upstream separately. No client retry or alternate path."""
+        seq = secrets.token_hex(8)
+        port = self.target(LOCAL)
+        attempts = 0
+        with socket.socket() as client:
+            client.settimeout(6)
+            self.origin(client, 0, LOCAL)
+            client.sendall(f"GET /{seq} HTTP/1.1\r\nHost: {HOSTS[0]}\r\nConnection: close\r\n\r\n".encode())
+            deadline = time.monotonic() + 8
+            while True:
+                ready = select.select([client, *self.sinks.values()], [], [], max(0, deadline - time.monotonic()))[0]
+                assert ready, "no failure confirmation"
+                if client in ready:
+                    try:
+                        assert not client.recv(1)
+                    except ConnectionResetError:
+                        pass
+                    break
+                _, rejected = self.sink("JP", (LOCAL, port), refuse=True)
+                rejected.close()
+                attempts += 1
+                assert time.monotonic() < deadline
+        assert attempts > 0
+        self.quiet(1.2)
+        self.receipts.append(dict(case="refused-no-fallback", id=seq, client="A", observed="JP-refused",
+                                  requests=1, upstreamAttempts=attempts, otherReceivers=0, windowMs=1200))
+        print("fixed36 refused JP attempts", attempts, "without fallback", flush=True)
+
     def web_matrix(self):
         for host, label in zip(HOSTS, EXITS, strict=True):
             self.request("domain-" + label, label, host)
@@ -363,6 +415,7 @@ class Fixed:
             self.request(f"{family}-bypass", "outside" + family[-1], host, site=HOSTS[0], tls=True, index=None)
             self.udp(host, False)
             self.udp(host, True)
+        self.refused()
         for index, label in enumerate(("TW", "US")):
             self.request(f"restricted-{index}", label, LOCAL, site="entry.example.org", tls=True, index=index)
 

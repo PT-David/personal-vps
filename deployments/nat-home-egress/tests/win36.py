@@ -7,6 +7,7 @@ from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
@@ -28,14 +29,16 @@ def operation(pid, action):
     assert action in ("Reload", "TrayExit")
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     # Use exactly the WPF command, not OS changes or calls to the app's internal services.
-    rc = subprocess.run(
+    result = subprocess.run(
         [str(shell), "-NoProfile", "-STA", "-NonInteractive", "-File", str(HERE / "clipboard.ps1"),
          "-AppId", str(pid), "-Activate", switch32.LABELS[1], "-Operation", action],
         capture_output=True, timeout=42,
-    ).returncode
+    )
+    rc = result.returncode
     if action == "TrayExit" and rc == 3:
         return False
-    assert rc == 0, (action, "WPF operation unavailable", rc)
+    lines = re.findall(r"clipboard\.ps1:(\d+)", result.stderr.decode(errors="ignore"))
+    assert rc == 0, (action, "WPF operation unavailable", rc, lines)
     return True
 
 
@@ -104,13 +107,13 @@ def compare_saved(lab, folder, mid, child, pid, out, result):
     import sources
     import verify_windows as verify
 
-    directory, project, _ = publish.current(folder)
+    _, project, _ = publish.current(folder)
     loc = project["location"]
     config = sources.live_path(Path(loc["data"]))
     snapshot = {k: publish.bound_file(folder, k).read_bytes() for k in project["modes"]}
     bindings = {k: v["id"] for k, v in publish.managed(folder).items()}
     gaps = []
-    for n, (dest, label) in enumerate((("US", "US"), ("JP", "JP"))):
+    for n, dest in enumerate(("US", "JP")):
         current = show_loaded(lab, folder, mid)
         with ExitStack() as held, switch32.handle(current) as gap:
             check = held.enter_context(lab.old_stream()) if n == 0 else None
@@ -145,10 +148,11 @@ def compare_saved(lab, folder, mid, child, pid, out, result):
             operation(pid, "Reload")
             now = independent.observe(folder, mid)
             gaps.append(gap(now))
+            show_loaded(lab, folder, mid)
+            lab.check_client("reload-" + str(n + 1))
             if check:
                 check(True)
-            show_loaded(lab, folder, mid)
-            lab.request("new-after-reload-" + str(n + 1), label, hy36.HOSTS[0])
+            lab.request("new-after-reload-" + str(n + 1), dest, hy36.HOSTS[0])
         assert {k: v["id"] for k, v in publish.managed(folder).items()} == bindings
     assert all(publish.bound_file(folder, k).read_bytes() == raw for k, raw in snapshot.items())
     assert all(row["status"] == "bound" for row in publish.scan(folder).values())
@@ -168,6 +172,7 @@ def show_loaded(lab, folder, mid):
     root = Path(loc["data"])
     path = sources.live_path(root)
     cfg = file_json(path)
+    print("stock36 checking actual file, GUI and single process", flush=True)
     lab.assert_ordinary(cfg)
     assert not native_tun.kind(cfg)
     app = sources.app_settings(root)
@@ -246,8 +251,14 @@ def wpf(root, port, lab, out, result):
     assert pre and not any(pre[k] for k in ("devices", "clients", "cores", "other"))
     assert pre["protection"]
     result.update(before="no TUN or client", protectionServices=True, guiTun=False, deviceTest=False)
-    lab.request("before", "outside4", hy36.LOCAL, site=hy36.HOSTS[0], tls=True, index=None)
-    lab.windows_proxy("before")
+    def quiet_phase(phase):
+        # An absent explicit proxy is not a failed HY2 route and is never retried directly by A.
+        assert not any(p in (port, port + 1) for _, p, _ in verify.rows())
+        lab.receipts.append(dict(case=phase, observed="no-mixed-not-sent", client="A"))
+        lab.request(phase, "outside4", hy36.LOCAL, site=hy36.HOSTS[0], tls=True, index=None)
+        lab.windows_proxy(phase)
+
+    quiet_phase("before")
 
     def ready(live, pid):
         assert len(live["inbounds"]) == 2 and not native_tun.kind(live)
@@ -266,6 +277,7 @@ def wpf(root, port, lab, out, result):
         show_loaded(lab, folder, mid)
         print("stock36 fixed WPF HY2 active with two same-instance mixed entries", flush=True)
         # Take real protocol receipts on the exact unmodified client file before making any pair.
+        lab.check_client("initial")
         lab.web_matrix()
         lab.windows_proxy("ordinary")
         verify_switch(folder, mid, out)
@@ -292,12 +304,14 @@ def wpf(root, port, lab, out, result):
     mid = lab.ids[1]
     assert single_core.stopped(loc)
     result["afterFirstExit"] = system_delta(pre)
+    quiet_phase("after-tray-exit" if result["trayExit"] else "after-cleanup")
     result["samples"] = idle_checks(loc, folder, mid)
     print("stock36 two Windows sample lifetimes complete after client exit", flush=True)
 
     def restored(live, pid):
         assert not native_tun.kind(live)
         show_loaded(lab, folder, mid)
+        lab.check_client("reopen")
         lab.request("after-reopen", "JP", hy36.HOSTS[0])
         with screen(folder, mid, out) as ui:
             ui.click("check")
@@ -308,8 +322,7 @@ def wpf(root, port, lab, out, result):
 
     official.run(root, port, restored)
     result["afterForcedExit"] = system_delta(pre)
-    lab.request("after-interruption", "outside4", hy36.LOCAL, site=hy36.HOSTS[0], tls=True, index=None)
-    lab.windows_proxy("after-interruption")
+    quiet_phase("after-interruption")
     single_core.sampling_guard(loc)
     assert not any(p in (port, port + 1) for _, p, _ in verify.rows())
     assert not sources.app_settings(root)["TunModeItem"]["EnableTun"]
@@ -391,6 +404,7 @@ def main():
                                   Mtu=1400, EnableIPv6Address=False)
         app["Inbound"][0].update(LocalPort=port, SecondLocalPortEnabled=True, AllowLANConn=False,
                                  SniffingEnabled=True, RouteOnly=True, DestOverride=["http", "tls"])
+        assert app["SpeedTestItem"]["SpeedPingTestUrl"] == "https://127.0.0.1/"
         official.write(root / "guiConfigs/guiNConfig.json", app)
         result = dict(osBuild=sys.getwindowsversion().build, synthetic=True, receipts=lab.receipts)
         try:
