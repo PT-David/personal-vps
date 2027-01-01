@@ -12,6 +12,8 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public class WindowTest {
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int action);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -110,11 +112,41 @@ if ($Operation -eq 'TrayExit') {
     if (!$icons.Count) {
         $more = Find-ByProperty $notify $element::NameProperty 'Show hidden icons'
         if (!$more) {$more = Find-ByProperty $notify $element::AutomationIdProperty '1502'}
-        if ($more -and $more.Current.IsEnabled -and $more.Current.Name -match '^Show hidden icons') {
-            $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            Start-Sleep -Milliseconds 550
+        # Explorer may expose this transient tool window by HWND only. Require a
+        # visible overflow on this shell, never an unrelated Explorer window.
+        function Find-Overflow {
+            $win = [WindowTest]::FindWindow('NotifyIconOverflowWindow',$null)
+            if ($win -ne [IntPtr]::Zero -and [WindowTest]::IsWindowVisible($win)) {
+                $peer = $element::FromHandle($win)
+                if ($peer.Current.ProcessId -eq $tray.Current.ProcessId) {return $peer}
+            }
         }
-        $overflow = Find-ByProperty $root $element::ClassNameProperty 'NotifyIconOverflowWindow' $child
+        $overflow = Find-Overflow
+        $step = 0
+        if (!$overflow -and $more -and $more.Current.IsEnabled -and
+            ($more.Current.Name -match '^Show hidden icons' -or
+             ($more.Current.AutomationId -eq '1502' -and $more.Current.ClassName -eq 'Button'))) {
+            $step = 1
+            $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 600
+            $overflow = Find-Overflow
+            if (!$overflow -and !$more.Current.IsOffscreen) {
+                $box = $more.Current.BoundingRectangle
+                $px = [int]($box.X + $box.Width / 2)
+                $py = [int]($box.Y + $box.Height / 2)
+                $hover = $element::FromPoint([System.Windows.Point]::new($px,$py))
+                if ($hover -and $more.Equals($hover) -and [WindowTest]::SetCursorPos($px,$py)) {
+                    $step = 2
+                    [WindowTest]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                    [WindowTest]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                    Start-Sleep -Milliseconds 600
+                    $overflow = Find-Overflow
+                }
+            }
+        }
+        if (!$overflow) {
+            $overflow = Find-ByProperty $root $element::ClassNameProperty 'NotifyIconOverflowWindow' $child
+        }
         $icons = @(Find-OurIcon $overflow)
     }
     if ($icons.Count -ne 1) {
@@ -123,13 +155,13 @@ if ($Operation -eq 'TrayExit') {
             $_.FindAll($tree, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object {
                 $_.Current.Name -match 'v2rayN|Custom|HY2' -or $_.Current.HelpText -match 'v2rayN|Custom|HY2' }
         }
-        Write-Host "tray-state $([int][bool]$more) $([int][bool]$overflow) $($icons.Count) $(@($phrase).Count)"
+        Write-Host "tray-state $([int]$step) $([int][bool]$overflow) $($icons.Count) $(@($phrase).Count)"
         exit 4
     }
     $rect = $icons[0].Current.BoundingRectangle
     $x = [int]($rect.X + $rect.Width / 2)
     $y = [int]($rect.Y + $rect.Height / 2)
-    [void][WindowTest]::SetCursorPos($x,$y)
+    if (![WindowTest]::SetCursorPos($x,$y)) {exit 5}
     $at = $element::FromPoint([System.Windows.Point]::new($x,$y))
     if (!(Test-OurIcon $at) -or $at.Current.ProcessId -ne $icons[0].Current.ProcessId) {exit 5}
     [WindowTest]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
