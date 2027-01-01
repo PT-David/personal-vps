@@ -124,6 +124,54 @@ class Handover(unittest.TestCase):
                 self.assertIn("不一致", data["summary"])
                 self.assertIn("写入版本", data["action"])
 
+    def test_switch_card_only_tells_users_to_turn_off_an_active_native_switch(self):
+        import test_network36
+        import variant_ui
+        from test_result_ui import labels
+
+        x, child = self.fixture()
+        root, app, idle = test_workbench.Workbench.open_gui(x)
+        table = test_network36.table(devices=1, up=1, prefixes=["0.0.0.0/0"])
+        with patch("network_state.read", return_value=table):
+            for enabled in (False, True):
+                with self.subTest(enabled=enabled):
+                    self.current(x, child, enabled, True)
+                    data, _ = single_core.inspect(x.d, child)
+                    self.assertEqual(data["stage"], "native" if enabled else "reverse")
+                    variant_ui._pair(app, child, data)
+                    idle()
+                    dialog = root.grab_current()
+                    self.assertEqual(dialog.winfo_name(), "pair_check")
+                    shown = "\n".join(labels(dialog))
+                    dialog.accept.invoke()
+                    idle()
+                    if enabled:
+                        self.assertEqual(shown.count(inbound_check.RETURN), 1)
+                    else:
+                        self.assertIn(inbound_check.REVERSE, shown)
+                        self.assertNotIn("再关闭 TUN", shown)
+                        self.assertNotIn("再关闭 TUN", data["back"])
+
+    def test_failed_ordinary_verification_does_not_send_users_to_a_missing_variant(self):
+        x, _ = self.fixture("three")
+        self.current(x, x.hy, False)
+        with patch.object(verify, "identical", side_effect=Refused("changed source")):
+            card = single_core.audit(x.d, x.hy)
+        self.assertEqual(card["state"], "blocked")
+        self.assertFalse(card["canEnter"])
+        self.assertIn("普通版", card["next"])
+        self.assertNotIn("TUN 版", card["next"])
+
+        x.copies[x.hy].write_bytes(b"{}")
+        card = single_core.audit(x.d, x.hy)
+        self.assertFalse(card["canEnter"])
+        self.assertIn("绑定", card["next"])
+        self.assertNotIn("两个", card["next"])
+        self.current(x, x.hop, False)
+        card = single_core.audit(x.d, x.hy)
+        self.assertNotIn("选中对应的普通版", card["next"])
+        self.assertIn("绑定", card["next"])
+
     def test_reverse_device_permission_front_and_coverage_are_separate(self):
         x, child = self.fixture()
         for active, enabled, device, front, tip in (

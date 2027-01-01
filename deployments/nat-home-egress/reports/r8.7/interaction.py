@@ -1,4 +1,4 @@
-"""Compare the reviewed 8.6 baseline with the delivered 8.7 ZIP, on one isolated desktop."""
+"""Compare 8.6 and the final 8.7 trial, including the return guidance fix, on one isolated desktop."""
 
 import hashlib
 import json

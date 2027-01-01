@@ -49,7 +49,7 @@ def details(app, mid):
         result.extend(
             [
                 ("共用线路", modes[parent]["name"] + "　·　从普通版编辑"),
-                ("回到普通版", "先选普通版并重启服务，再关 TUN，复查网卡、DNS 和路由。"),
+                ("回到普通版", "重载普通版后，若 TUN 仍开着就关闭。复查网卡、路由和 DNS。"),
                 ("卸下此版", "回到普通版后解除此项绑定，再从项目移除。外部 Custom 需另行核对和移除。"),
             ]
         )
@@ -58,7 +58,7 @@ def details(app, mid):
     elif kind == "TUN 版":
         result.append(("已有配置", "保留原有原生入口。回普通版请选用原先的普通节点。"))
     else:
-        result.append(("增加条件", "请先在 v2rayN 选中已绑定的普通版，关闭 TUN 并重启服务。"))
+        result.append(("增加条件", "请先在 v2rayN 选中并重载已绑定的普通版，确认 TUN 已关。"))
     return result
 
 
@@ -171,7 +171,7 @@ def _pair(app, mid, data):
     _field(body, "与普通版比", machine["delta"], warn="有变化" in machine["delta"])
     if machine["problem"] and machine["problem"] not in data["next"]:
         text(body, machine["problem"], "Warning", wraplength=650)
-    if not data.get("enter") and data["stage"] != "ordinary":
+    if data["stage"] == "native":
         text(body, data["back"], "Body", wraplength=665)
     again = button(win.actions, "再次检查", lambda: _audit(win, app, mid), None, "repeat_audit")
     hint(again, "重新读取活动项、所有代理监听及系统状态。前缀范围不代表实际选路。")

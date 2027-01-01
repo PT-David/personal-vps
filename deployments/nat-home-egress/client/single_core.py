@@ -167,7 +167,9 @@ def audit(draft, mid, *, start=()):
         canEnter=False,
         need6=system.global6 is not False or app.get("TunModeItem", {}).get("EnableIPv6Address") is True,
         headline=STOP,
-        back=RETURN,
+        back={"native": RETURN, "reverse": evidence.REVERSE, "middle": evidence.LEAVE}.get(
+            stage, "核对普通版、网卡、路由和 DNS。"
+        ),
         pair=[(modes[k]["name"], label(scan[k])) for k in pair],
         active=selected,
         gui=mode,
@@ -191,6 +193,10 @@ def audit(draft, mid, *, start=()):
     if mode not in ("未启用", "原生"):
         return blocked("前置方式或开关无法核实，请先恢复普通版。")
     if not active:
+        if scan[parent]["status"] != "bound":
+            return blocked("请先核对目标副本的绑定和写入版本，暂勿激活。")
+        if legacy:
+            return blocked("这是独立原生版。请先核对原有普通节点，暂勿切换。")
         return blocked("请在 v2rayN 选中对应的普通版，重启服务后再核对。")
     if system.competing:
         return blocked("可能有其他隧道或重复网卡在用。请停下检查归属，勿删除网卡。")
@@ -207,6 +213,8 @@ def audit(draft, mid, *, start=()):
                 "有副本待写入。在「保存并更新」勾选目标副本，重载后重新核对。"
             )
         if status != "bound":
+            if not child:
+                return blocked("请核对当前 Custom 的绑定和文件，额外 Socks 端口应留空。")
             return blocked(
                 "请分别核对两个独立 Custom 的绑定和文件，额外 Socks 端口应留空。"
             )
@@ -227,7 +235,9 @@ def audit(draft, mid, *, start=()):
                 verify.identical(project, info, key, directory=directory)
             publish.bound_file(folder, key)
     except evidence.ERRORS:
-        return blocked(REVIEW)
+        if legacy:
+            return blocked("独立原生版未核实。请检查来源和防护，回原有普通节点。")
+        return blocked(REVIEW if child else "普通版未核实。请检查来源、入口和绑定副本。")
     try:
         seen = verify.observe(loc)
         require(seen["index"] == index and seen["file"] == digest(live), CHANGED)
