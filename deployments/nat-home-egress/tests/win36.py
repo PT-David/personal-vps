@@ -220,7 +220,43 @@ def idle_checks(loc, folder, mid):
         assert len(active) == 1 and not any(port in active for _, port, _ in verify.rows())
         single_core.sampling_guard(loc)
         samples.append(dict(action=action, coreReaped=True, portReleased=True, publicRequests=0))
+    # Terminate the sampling *parent* after the Windows listener is confirmed. No cleanup
+    # handlers run. Only the kill-on-close job can reap the already configured child.
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", "-X", "utf8", str(HERE / "win36.py"), "interrupt-sample", mid],
+        env=dict(os.environ, P3_TEST_PROJECT=str(folder)),
+        capture_output=True, timeout=40,
+    )
+    assert proc.returncode == 36 and proc.stdout.strip().isdigit(), ("sample interruption", proc.returncode)
+    port = int(proc.stdout.strip())
+    end = time.monotonic() + 6
+    while time.monotonic() < end and not single_core.stopped(loc):
+        time.sleep(0.05)
+    single_core.sampling_guard(loc)
+    assert not any(p == port for _, p, _ in verify.rows())
+    samples.append(dict(action="parent-abrupt-exit", coreReaped=True, portReleased=True, publicRequests=0))
     return samples
+
+
+def interrupt_sample(base, mid):
+    import publish
+    import verify_windows as verify
+    from common import file_json
+
+    folder = Path(os.environ["P3_TEST_PROJECT"]).resolve(strict=True)
+    assert folder.is_relative_to(base) and folder.name == "单核心"
+    loc = publish.current(folder)[1]["location"]
+    assert Path(loc["core"]).resolve(strict=True).is_relative_to(base)
+    cfg = file_json(publish.bound_file(folder, mid))
+
+    def terminate_parent(host, port, *args):
+        assert verify.owner(port, loc["core"])[0] == host == "127.0.0.1"
+        print(port, flush=True)
+        os._exit(36)
+
+    with patch.object(verify, "query", side_effect=terminate_parent):
+        verify.reference(loc, cfg, "LC")
+    raise AssertionError("interruption not reached")
 
 
 def system_delta(pre):
@@ -306,7 +342,7 @@ def wpf(root, port, lab, out, result):
     result["afterFirstExit"] = system_delta(pre)
     quiet_phase("after-tray-exit" if result["trayExit"] else "after-cleanup")
     result["samples"] = idle_checks(loc, folder, mid)
-    print("stock36 two Windows sample lifetimes complete after client exit", flush=True)
+    print("stock36 three Windows sample lifetimes complete after client exit", flush=True)
 
     def restored(live, pid):
         assert not native_tun.kind(live)
@@ -387,6 +423,8 @@ def main():
     import native_tun
     import sources
 
+    if sys.argv[1:2] == ["interrupt-sample"]:
+        return interrupt_sample(base, sys.argv[2])
     out = base / "fixed36"
     out.mkdir(exist_ok=False)
     baseline = native_tun.families()
