@@ -35,8 +35,11 @@ def operation(pid, action):
         capture_output=True, timeout=42,
     )
     rc = result.returncode
-    if action == "TrayExit" and rc == 3:
-        return False
+    if action == "TrayExit":
+        cause = {0: "menu-exit", 3: "no-shell-tray", 4: "no-unique-visible-icon",
+                 5: "icon-not-at-point", 6: "menu-not-found"}.get(rc)
+        if cause:
+            return cause
     lines = re.findall(r"clipboard\.ps1:(\d+)", result.stderr.decode(errors="ignore"))
     assert rc == 0, (action, "WPF operation unavailable", rc, lines)
     return True
@@ -100,6 +103,67 @@ def verify_switch(folder, mid, out):
             raise AssertionError("unexpected baseline")
 
 
+@contextmanager
+def unavailable_copy(path):
+    """Make just this disposable Custom temporarily unreadable, with no ACL or data change."""
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    path = path.resolve(strict=True)
+    base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    assert path.is_relative_to(base) and path.parent.name == "guiConfigs"
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wt.HANDLE
+    kernel.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID,
+                                   wt.DWORD, wt.DWORD, wt.HANDLE]
+    kernel.CloseHandle.argtypes = [wt.HANDLE]
+    # GENERIC_READ, share nothing, OPEN_EXISTING. CloseHandle restores access.
+    handle = kernel.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)
+    assert handle not in (None, wt.HANDLE(-1).value)
+    try:
+        try:
+            path.read_bytes()
+        except PermissionError as e:
+            # The Python CRT open can expose EACCES without the underlying Win32 code.
+            assert e.errno == 13 and getattr(e, "winerror", None) in (None, 32)
+        else:
+            raise AssertionError("expected a sharing violation")
+        yield
+    finally:
+        assert kernel.CloseHandle(handle)
+
+
+def failed_reload(lab, folder, mid, pid, out, current, loc, check, result):
+    import publish
+    import sources
+    import verify_windows as verify
+
+    # Stock WPF removes its old runtime file before copying the newly saved version.
+    # A failed copy should leave the old process alive but no trustworthy runtime.
+    runtime = sources.live_path(Path(loc["data"]))
+    src = publish.bound_file(folder, mid)
+    before = src.read_bytes()
+    assert runtime.is_file() and runtime.read_bytes() != before
+    with unavailable_copy(src):
+        operation(pid, "Reload")
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline and runtime.exists():
+            time.sleep(0.1)
+        assert not runtime.exists(), "the WPF overwrite was not observed"
+        lab.check_client("reload-copy-denied")
+    assert src.read_bytes() == before and not runtime.exists()
+    for port in lab.ports:
+        assert verify.owner(port, loc["core"])[1:] == (current["pid"], current["stamp"])
+    check()
+    state = verify.inspect_mode(folder, mid)
+    assert not state["runtime"] and state["code"] != "ready"
+    card = switch32.card(folder, mid, out, "09-reload-denied", "blocked")
+    assert not card["canEnter"] and not card["machine"]["record"] and "运行文件" in card["next"]
+    result["failedReload"] = dict(sourceShareDenied=True, oldBothPorts=True, oldStreamStillAlive=True,
+                                   liveFileAbsent=True, blocked=True, newApplicationRequests=0)
+    print("stock36 denied WPF copy: old stream still alive, new checks blocked", flush=True)
+
+
 def compare_saved(lab, folder, mid, child, pid, out, result):
     """Change exactly one site. Check a held stream, old file, reload and new stream separately."""
     import editor
@@ -143,6 +207,7 @@ def compare_saved(lab, folder, mid, child, pid, out, result):
                     assert not ui.scope().result["canEnter"]
                     ui.snap("07-stale")
                     ui.click("ok")
+                failed_reload(lab, folder, mid, pid, out, current, loc, check, result)
             # No active GUI writes by the workbench. Reload only the isolated ordinary copy.
             assert not sources.app_settings(Path(loc["data"]))["TunModeItem"]["EnableTun"]
             operation(pid, "Reload")
@@ -335,7 +400,9 @@ def wpf(root, port, lab, out, result):
         compare_saved(lab, folder, mid, child, pid, out, result)
         assert desktop.snapshot(root)[:2] == baseline[:2]
         show_loaded(lab, folder, mid)
-        result["trayExit"] = operation(pid, "TrayExit")
+        result["trayStatus"] = operation(pid, "TrayExit")
+        result["trayExit"] = result["trayStatus"] == "menu-exit"
+        print("stock36 stock tray status", result["trayStatus"], flush=True)
         print("stock36 tray Exit confirmed", result["trayExit"], flush=True)
 
     official.run(root, port, ready)
@@ -366,6 +433,22 @@ def wpf(root, port, lab, out, result):
     assert not sources.app_settings(root)["TunModeItem"]["EnableTun"]
     assert sources.app_settings(root)["SystemProxyItem"]["SysProxyType"] == 2
     print("stock36 forced interruption: client gone, ports released, ordinary only", flush=True)
+
+    def after_interruption(live, pid):
+        assert not native_tun.kind(live)
+        show_loaded(lab, folder, mid)
+        lab.check_client("recovery")
+        lab.request("recovered-after-interruption", "JP", hy36.HOSTS[0])
+        assert all(row["status"] == "bound" for row in publish.scan(folder).values())
+        result["recoveredOrdinary"] = True
+        result["recoveryExit"] = operation(pid, "TrayExit")
+        print("stock36 restarted after interruption", result["recoveryExit"], flush=True)
+
+    official.run(root, port, after_interruption)
+    result["afterRecoveryExit"] = system_delta(pre)
+    assert not result["afterRecoveryExit"]
+    quiet_phase("after-recovery-exit" if result["recoveryExit"] == "menu-exit" else "after-recovery-cleanup")
+    single_core.sampling_guard(loc)
 
 
 def cards(out):
@@ -422,6 +505,7 @@ def main():
     trial = (base / "中文 双出口 P3D").resolve(strict=True)
     assert trial.is_relative_to(base) and Path(os.environ["P3_HYSTERIA"]).resolve().is_relative_to(base)
     sys.path.insert(0, str(trial))
+    import ctypes as ct
     import native_tun
     import sources
 
@@ -449,7 +533,8 @@ def main():
                                  SniffingEnabled=True, RouteOnly=True, DestOverride=["http", "tls"])
         assert app["SpeedTestItem"]["SpeedPingTestUrl"] == "https://127.0.0.1/"
         official.write(root / "guiConfigs/guiNConfig.json", app)
-        result = dict(osBuild=sys.getwindowsversion().build, synthetic=True, receipts=lab.receipts)
+        result = dict(osBuild=sys.getwindowsversion().build, synthetic=True, receipts=lab.receipts,
+                      administrator=bool(ct.WinDLL("shell32").IsUserAnAdmin()))
         try:
             wpf(root, port, lab, out, result)
             assert native_tun.families() == baseline

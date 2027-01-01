@@ -105,17 +105,17 @@ if ($Operation -eq 'TrayExit') {
             }
         }
     }
-    if ($matches.Count -ne 1) {exit 3}
+    if ($matches.Count -ne 1) {exit 4}
     $rect = $matches[0].Current.BoundingRectangle
     $x = [int]($rect.X + $rect.Width / 2)
     $y = [int]($rect.Y + $rect.Height / 2)
     [void][WindowTest]::SetCursorPos($x,$y)
     $at = $element::FromPoint([System.Windows.Point]::new($x,$y))
-    if (!$at.Current.Name.Contains($Activate)) {exit 3}
+    if (!$at.Current.Name.Contains($Activate)) {exit 5}
     [WindowTest]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
     [WindowTest]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
     $exit = Find-MenuEntry 'Exit' 'menuExit'
-    if (!$exit -or $exit.Current.AutomationId -ne 'menuExit' -or !$exit.Current.IsEnabled) {exit 3}
+    if (!$exit -or $exit.Current.AutomationId -ne 'menuExit' -or !$exit.Current.IsEnabled) {exit 6}
     $exit.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     if (!$client.WaitForExit(15000)) {throw 'Exit not confirmed'}
     return
