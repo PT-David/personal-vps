@@ -1,0 +1,406 @@
+{
+  "calls": 50,
+  "rows": [
+    {
+      "action": "HOME",
+      "host": "example.org",
+      "mode": "d",
+      "plan": 1,
+      "reference": "04",
+      "row": 1
+    },
+    {
+      "action": "LC",
+      "host": "example.net",
+      "mode": "d",
+      "plan": 1,
+      "reference": "01",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "sub.example.org",
+      "mode": "d",
+      "plan": 1,
+      "reference": "01",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "e",
+      "plan": 1,
+      "reference": "01",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "e",
+      "plan": 1,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "e",
+      "plan": 1,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "d",
+      "plan": 2,
+      "reference": "01",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "d",
+      "plan": 2,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "d",
+      "plan": 2,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "d",
+      "plan": 3,
+      "reference": "01",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "d",
+      "plan": 3,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "d",
+      "plan": 3,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "e",
+      "plan": 3,
+      "reference": "01",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "e",
+      "plan": 3,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "e",
+      "plan": 3,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "d",
+      "plan": 4,
+      "reference": "07",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "d",
+      "plan": 4,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "d",
+      "plan": 4,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "9",
+      "plan": 5,
+      "reference": "05",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "9",
+      "plan": 5,
+      "reference": "06",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "9",
+      "plan": 5,
+      "reference": "06",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "d",
+      "plan": 5,
+      "reference": "07",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "d",
+      "plan": 5,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "d",
+      "plan": 5,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "example.org",
+      "mode": "9",
+      "plan": 6,
+      "reference": "06",
+      "row": 1
+    },
+    {
+      "action": "LC",
+      "host": "example.net",
+      "mode": "9",
+      "plan": 6,
+      "reference": "05",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "sub.example.org",
+      "mode": "9",
+      "plan": 6,
+      "reference": "05",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "example.org",
+      "mode": "d",
+      "plan": 6,
+      "reference": "04",
+      "row": 1
+    },
+    {
+      "action": "LC",
+      "host": "example.net",
+      "mode": "d",
+      "plan": 6,
+      "reference": "07",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "sub.example.org",
+      "mode": "d",
+      "plan": 6,
+      "reference": "07",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "9",
+      "plan": 7,
+      "reference": "05",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "9",
+      "plan": 7,
+      "reference": "06",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "9",
+      "plan": 7,
+      "reference": "06",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "d",
+      "plan": 7,
+      "reference": "07",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "d",
+      "plan": 7,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "d",
+      "plan": 7,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "x_00000000000000000000000000000320",
+      "host": "place0.example",
+      "mode": "f",
+      "plan": 8,
+      "reference": "0a",
+      "row": 3
+    },
+    {
+      "action": "x_00000000000000000000000000000321",
+      "host": "place1.example",
+      "mode": "f",
+      "plan": 8,
+      "reference": "0b",
+      "row": 4
+    },
+    {
+      "action": "x_00000000000000000000000000000322",
+      "host": "place2.example",
+      "mode": "f",
+      "plan": 8,
+      "reference": "0c",
+      "row": 5
+    },
+    {
+      "action": "x_00000000000000000000000000000323",
+      "host": "place3.example",
+      "mode": "f",
+      "plan": 8,
+      "reference": "0d",
+      "row": 6
+    },
+    {
+      "action": "block",
+      "host": "private.example",
+      "mode": "f",
+      "plan": 8,
+      "reference": "block",
+      "row": 2
+    },
+    {
+      "action": "block",
+      "host": "child.private.example",
+      "mode": "f",
+      "plan": 8,
+      "reference": "block",
+      "row": 2
+    },
+    {
+      "action": "x_00000000000000000000000000000323",
+      "host": "notprivate.example",
+      "mode": "f",
+      "plan": 8,
+      "reference": "0d",
+      "row": null
+    },
+    {
+      "action": "x_00000000000000000000000000000323",
+      "host": "other.example",
+      "mode": "f",
+      "plan": 8,
+      "reference": "0d",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "7",
+      "plan": 9,
+      "reference": "08",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "7",
+      "plan": 9,
+      "reference": "09",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "7",
+      "plan": 9,
+      "reference": "09",
+      "row": null
+    },
+    {
+      "action": "LC",
+      "host": "example.org",
+      "mode": "e",
+      "plan": 9,
+      "reference": "01",
+      "row": 1
+    },
+    {
+      "action": "HOME",
+      "host": "example.net",
+      "mode": "e",
+      "plan": 9,
+      "reference": "04",
+      "row": null
+    },
+    {
+      "action": "HOME",
+      "host": "sub.example.org",
+      "mode": "e",
+      "plan": 9,
+      "reference": "04",
+      "row": null
+    }
+  ],
+  "workbenchOnly": true
+}

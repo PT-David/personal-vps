@@ -345,7 +345,14 @@ class Protection(Scenarios, unittest.TestCase):
             self.assertEqual(info["code"], "ready", info["detail"])
             self.assertEqual(info["rule_positions"], {})
             self.assertEqual(len(info["protected"]), total)
-            ref = verify.establish(self.folder, mid)
+            with self.assertRaisesRegex(verify.Gate, "单核心"):
+                verify.establish(self.folder, mid)
+            # A previously obtained reference still cannot override a native guard.
+            import time
+            root, _, manifest = verify.publish.current(self.folder)
+            targets = probes.targets(verify.books.for_mode(self.d.saved, mid))
+            ref = verify.Baseline(time.monotonic(), {k: self.addresses[k] for k in targets},
+                                  mid, root.name, manifest["project"], manifest["files"][mid], targets)
             self.assertEqual(len(ref.values), total)
             with self.assertRaisesRegex(Refused, "此模式无法确认去向，未发送本行比较请求"):
                 verify.compare(self.folder, mid, ref)
@@ -354,7 +361,7 @@ class Protection(Scenarios, unittest.TestCase):
             for tag in ref.values:
                 self.assertEqual(info["guardRows"][tag], (2, 4))
                 self.assertEqual(verify.unavailable(tag, info, ref), verify.UNPROVEN)
-        self.assertEqual(len(self.sampled), 6)
+        self.assertFalse(self.sampled)
 
     def test_protected_preflight_and_export_are_not_failure_or_pass(self):
         self.entry_options = dict(tun=True, route=False)
@@ -367,8 +374,9 @@ class Protection(Scenarios, unittest.TestCase):
         self.assertIn("此模式无法确认去向，未发送本行比较请求", win.detail.get())
         win.start_btn.invoke()
         idle()
-        self.assertEqual(len(self.sampled), 4)
-        self.assertIn("独立对照", win.summary.get())
+        self.assertFalse(self.sampled)
+        self.assertIn("单核心", win.detail.get())
+        self.assertIsNone(app.reference)
         self.assertTrue(win.accept.instate(["disabled"]))
         self.assertTrue(all(x.get() == verify.UNPROVEN for x in win.values["comparison"].values()))
         self.assertNotEqual(ui.verdict(app, self.ah), "符合预期")
@@ -376,7 +384,7 @@ class Protection(Scenarios, unittest.TestCase):
         export = ui.redacted(app)["network"]
         self.assertEqual(set(export["comparison"].values()), {verify.UNPROVEN})
         self.assertEqual(export["tunTraffic"], "未核实")
-        self.assertEqual(export["result"], "未比较")
+        self.assertEqual(export["result"], "未完成")
 
     def test_home_summary_entry_selection_focus_and_runtime_only_scope(self):
         self.entry_options = {}

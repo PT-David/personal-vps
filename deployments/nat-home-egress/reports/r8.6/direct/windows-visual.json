@@ -1,0 +1,246 @@
+{
+  "100-home": {
+    "controls": 51,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "100-focus": {
+    "controls": 51,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "100-hover": {
+    "controls": 52,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "100-pressed": {
+    "controls": 51,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "100-nodes": {
+    "controls": 34,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "100-rules": {
+    "controls": 69,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "100-settings": {
+    "controls": 52,
+    "allChanged": 1260,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 1194,
+    "inputBounds": [
+      432,
+      146,
+      563,
+      159
+    ]
+  },
+  "100-add": {
+    "controls": 25,
+    "allChanged": 0,
+    "versionPixels": 0,
+    "versionBounds": [],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "100-long": {
+    "controls": 51,
+    "allChanged": 61660,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 61594,
+    "inputBounds": [
+      37,
+      231,
+      990,
+      583
+    ]
+  },
+  "150-home": {
+    "controls": 51,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "150-focus": {
+    "controls": 51,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "150-hover": {
+    "controls": 52,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "150-pressed": {
+    "controls": 51,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "150-nodes": {
+    "controls": 34,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "150-rules": {
+    "controls": 69,
+    "allChanged": 66,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "150-settings": {
+    "controls": 52,
+    "allChanged": 1260,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 1194,
+    "inputBounds": [
+      432,
+      146,
+      563,
+      159
+    ]
+  },
+  "150-add": {
+    "controls": 25,
+    "allChanged": 0,
+    "versionPixels": 0,
+    "versionBounds": [],
+    "alreadyDifferentIn82": 0,
+    "inputBounds": []
+  },
+  "150-long": {
+    "controls": 51,
+    "allChanged": 61660,
+    "versionPixels": 66,
+    "versionBounds": [
+      225,
+      22,
+      234,
+      31
+    ],
+    "alreadyDifferentIn82": 61594,
+    "inputBounds": [
+      37,
+      231,
+      990,
+      583
+    ]
+  }
+}

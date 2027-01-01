@@ -8,9 +8,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "client"
-TRIAL = "8.5"
+TRIAL = "8.7"
 FILES = """start.cmd README.md guide.html faq.html test_home.py test_layout.py test_publication.py API.md common.py nodes.py hy2_core.py test_core22.py
+PPM.md ppm_plan.py exchange.py exchange_store.py exchange_ui.py
+test_plan33.py test_exchange33.py test_exchange_ui33.py test_ledger33.py
 TUN.md native_tun.py artifacts.py variants.py variant_ui.py test_variants27.py test_save30.py single_core.py test_single32.py
+network_state.py sampling.py test_sampling36.py test_handover36.py test_network36.py
 inbounds.py inbound_check.py inbound_ui.py test_inbound23.py compose.py policy.py
 publish.py sources.py gui.py widgets.py toolbar.py node_jobs.py test_performance26.py images/tools.png setup_ui.py rules_ui.py editor.py
 history.py archive_ui.py removal.py test_removal.py test_archive_scope.py verification_ui.py test_history.py test_validation.py

@@ -22,6 +22,7 @@ class Activity(unittest.TestCase):
     activate = test_workbench.Workbench.activate
 
     def test_selection_runtime_and_home_are_distinct(self):
+        test_modes.ordinary_process(self)
         self.activate(self.av)
         root, app, idle = self.open_gui()
         row = lambda k: app.modes.item(k, "values")[6]
@@ -61,6 +62,7 @@ class Activity(unittest.TestCase):
             self.assertFalse(query.called)
 
     def test_diagnostics_show_verdict_first_and_keep_every_combination_in_details(self):
+        test_modes.ordinary_process(self)
         from tkinter.scrolledtext import ScrolledText
 
         self.activate(self.av)

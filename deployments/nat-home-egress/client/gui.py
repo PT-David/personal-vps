@@ -132,7 +132,7 @@ class App:
         self.last_step = None
         self.draft = editor.Draft(self.folder)
         self.finding = auto and not self.p.get("location")
-        root.title("智能节点工作台　修订 8.5 试用")
+        root.title("智能节点工作台　修订 8.7 试用")
         root.geometry(
             f"{min(1120, root.winfo_screenwidth() - 36)}x{min(752, root.winfo_screenheight() - 80)}"
         )
@@ -144,7 +144,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = line(shell, style="Bg", space=(0, 8))
         text(header, "智能节点工作台", "Title", "left")
-        text(header, "修订 8.5 试用", "Hint", "left")
+        text(header, "修订 8.7 试用", "Hint", "left")
         self.status = tk.StringVar()
         tool(header, "常见问题", self.open_faq, "Quiet", "faq", True, glyph="help")
         self.meta = [tk.StringVar(header) for _ in range(4)]
@@ -736,7 +736,9 @@ class App:
         for mid, m in editor.display_modes(p):
             state = self.scanned.get(mid, {}).get("status")
             status = STATES.get(state, "识别中" if mid in self.draft.saved["modes"] else "未导入")
-            loaded = verification_ui.REASONS.get(self.codes.get(mid), "未核对")
+            code = self.codes.get(mid)
+            caution = self.switch_status.get("label") if code in ("ready", "transition", "config") else ""
+            loaded = caution or verification_ui.REASONS.get(code, "未核对")
             prior = self.draft.saved["modes"].get(mid) if self.draft.base else None
             rev = "v" + str(self.draft.saved["rule_sets"][prior["rule_set"]]["revision"]) if prior else "—"
             if prior and prior["rule_set"] != m["rule_set"]:
@@ -759,7 +761,7 @@ class App:
                         loaded,
                         verification_ui.verdict(self, mid),
                     ),
-                    "warn" if state in ("deferred", "drift") else "good" if self.codes.get(mid) == "ready" else "",
+                    "warn" if caution or state in ("deferred", "drift") else "good" if code == "ready" else "",
                 )
             )
         selected = choose or old or (rows[0][0] if rows else None)
@@ -799,6 +801,11 @@ class App:
         else:
             self.mode_field.pack_forget()
         self.checked_at.set(self.last_check)
+        caution_style = "Caution.Panel.Treeview" if self.switch_status.get("label") and self.codes.get(mid) in (
+            "ready", "transition", "config", "process"
+        ) else "Panel.Treeview"
+        if self.modes.cget("style") != caution_style:
+            self.modes.configure(style=caution_style)
         self.entry_summary()
         self.message.set(self.activity_summary())
         if not mid:
@@ -862,6 +869,9 @@ class App:
         if mode.get("tun_of") and status == "bound":
             message = ("仅在可恢复的隔离 Windows 试用。只关 TUN 开关可能仍有原生入口，返回时先选普通版重启服务。"
                        + ("" if code in ("other", "ordinary", None) else message))
+        caution = self.switch_status.get("label")
+        if caution and not missing:
+            message = caution + "。" + self.switch_status["detail"]
         self.instructions.set(message)
         if status == "bound" and code == "ready":
             brief = "正在使用，配置一致"
@@ -881,11 +891,13 @@ class App:
             brief = "正在使用，其他节点有变化"
         if mode.get("tun_of") and status == "bound" and code in ("other","ordinary",None,"ready"):
             brief = ("已匹配文件，接管未验证" if code == "ready" else "实验版已绑定，仅限隔离试用")
+        if caution:
+            brief = caution + " · 组合详情 → 切换检查"
         if missing:
             brief = "编辑组合，补齐" + "、".join(exits[t] for t in missing) + "线路"
         self.instruction.configure(
             style="Warning.TLabel"
-            if missing or status in ("unverified", "outdated", "drift", "deferred")
+            if missing or caution or status in ("unverified", "outdated", "drift", "deferred")
             else "Pick.TLabel"
         )
         self.instruction.show(("草稿未发布　" if d.mode_dirty(mid) else "") + brief)
@@ -910,12 +922,16 @@ class App:
             ("v2rayN 选中", self.current_node.get()),
             ("对应组合", self.current_mode.get() or "—"),
             ("最后核对", self.checked_at.get()),
-            ("所选组合", verification_ui.REASONS.get(self.codes.get(mid), "未核对")),
+            ("所选组合", self.switch_status.get("label") or verification_ui.REASONS.get(self.codes.get(mid), "未核对")),
             ("操作建议", self.instructions.get()),
             ("", "本机核对不验证公网出口。"),
         ]
         win = show_fields(self.root, "组合详情", "mode_details", lines)
         variant_ui.attach(win, self, mid)
+        if mid in d.saved["modes"] and not m.get("tun_of"):
+            import exchange_ui
+
+            exchange_ui.attach(win, self, mid)
 
     def primary_action(self):
         self.generate(self.mode_id())
@@ -1221,6 +1237,7 @@ class App:
         self.active_mode = ""
         self.last_check = "尚未检查"
         self.loaded, self.codes = {}, {}
+        self.switch_status = {}
         self.tracked = None
         self.diagnostic_details = None
         if hasattr(self, "entry_link"):
@@ -1890,6 +1907,7 @@ class App:
 
     def local_status(self, local, stamp, codes):
         self.codes = dict(codes)
+        self.switch_status = local.get("switch", {})
         self.last_check = datetime.fromisoformat(stamp).astimezone().strftime("%m-%d %H:%M:%S")
         kind = local.get("kind", "未知")
         self.active_label = kind + "「" + local["active"] + "」" if kind != "未知" else "无法确认"
@@ -1897,7 +1915,7 @@ class App:
         if self.active_mode == local.get("active"):
             self.active_mode = ""
         for mid, code in codes.items():
-            if code in ("ready", "reload", "process", "source") and mid in self.draft.saved["modes"]:
+            if code in ("ready", "reload", "process", "source", "transition") and mid in self.draft.saved["modes"]:
                 name = self.draft.saved["modes"][mid]["name"]
                 if name != local.get("active"):
                     self.active_mode = name
@@ -1983,6 +2001,13 @@ class App:
                 )
             else:
                 summary = "暂时无法确认目标加载。请查看检查详情，核对安装位置与当前服务。"
+            caution = self.switch_status.get("label")
+            if caution:
+                summary = caution + "\n" + self.switch_status["detail"]
+                if outcome == "other":
+                    summary += "\nv2rayN 选中的是另一组合，请先核实活动项。"
+            elif source["modes"].get(target, {}).get("tun_of"):
+                summary = "原生 TUN 仅限隔离试验。先在组合详情核对两版状态。"
             changes = local.get("changes", [])
             if changes:
                 self.source_check.pack(side="left", padx=4)
@@ -2003,7 +2028,13 @@ class App:
             self.paint_home()
             # A successful automatic check must not erase the deletion receipt
             # just because a different edit still has an unpublished draft.
-            if deletion_receipt and outcome == "ready":
+            if caution:
+                self.notice(
+                    (deletion_receipt + " " if deletion_receipt else "")
+                    + ("源节点有变化，请核实。 " if outcome == "source" else "")
+                    + caution + "。请到组合详情查看切换检查。"
+                )
+            elif deletion_receipt and outcome == "ready":
                 self.notice(deletion_receipt)
             elif outcome == "ready":
                 self.notice(

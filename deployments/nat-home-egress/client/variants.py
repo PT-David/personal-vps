@@ -26,7 +26,7 @@ def check_source(folder, parent):
     loc = project["location"]
     companion = native_tun.verify_build(loc)
     app = sources.app_settings(Path(loc["data"]))
-    require(app["TunModeItem"]["EnableTun"] is False, "请先在 v2rayN 返回普通版、关闭 TUN 并重载")
+    require(app["TunModeItem"]["EnableTun"] is False, "请先在 v2rayN 返回普通版并重载，再关闭 TUN")
     system = native_tun.families()
     native_tun.compatible(native_tun.for_kind(app, True), system)
     require(not system.competing, "发现其他隧道或重复网卡，请先核对来源")

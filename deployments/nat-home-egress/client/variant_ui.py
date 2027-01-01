@@ -1,11 +1,13 @@
 """Opt-in #27 path. No network, file imports, privilege changes or service controls."""
 
 from copy import deepcopy
+import tkinter as tk
+from tkinter import ttk
 
 import single_core
 import variants
 from common import require
-from widgets import Dialog, button, hint, line, text
+from widgets import Dialog, PAPER, button, enable, hint, line, text
 
 
 def stamp(record):
@@ -47,7 +49,7 @@ def details(app, mid):
         result.extend(
             [
                 ("共用线路", modes[parent]["name"] + "　·　从普通版编辑"),
-                ("回到普通版", "先选普通版并重启服务，再关 TUN，复查网卡、DNS 和路由。"),
+                ("回到普通版", "重载普通版后，若 TUN 仍开着就关闭。复查网卡、路由和 DNS。"),
                 ("卸下此版", "回到普通版后解除此项绑定，再从项目移除。外部 Custom 需另行核对和移除。"),
             ]
         )
@@ -56,16 +58,16 @@ def details(app, mid):
     elif kind == "TUN 版":
         result.append(("已有配置", "保留原有原生入口。回普通版请选用原先的普通节点。"))
     else:
-        result.append(("增加条件", "请先在 v2rayN 选中已绑定的普通版，关闭 TUN 并重启服务。"))
+        result.append(("增加条件", "请先在 v2rayN 选中并重载已绑定的普通版，确认 TUN 已关。"))
     return result
 
 
 def attach(win, app, mid):
     m = app.draft.project["modes"][mid]
     local = app.scanned.get(mid, {}).get("local_stamp")
-    if mid in app.draft.saved["modes"] and (m.get("tun_of") or variants.related(app.draft.saved, mid)):
+    if mid in app.draft.saved["modes"]:
         action = button(win.actions, "切换检查", lambda: _audit(win, app, mid), None, "audit_pair")
-        hint(action, "对照两份绑定、当前运行文件和主次监听，查看进入与退出方法。不会启动核心或切换节点。")
+        hint(action, "只读核对活动项、绑定、主次监听和网卡，区分进入与退出。不会启动核心。")
         win.fit()
     if m.get("tun_of") and mid in app.draft.saved["modes"]:
         def check():
@@ -95,24 +97,67 @@ def attach(win, app, mid):
     win.fit()
 
 
-def _audit(win, app, mid):
+def _audit(win, app, mid, remember=False):
     win.destroy()
     current = deepcopy(app.draft)
-    app.later("核对两版副本和当前监听", lambda: single_core.audit(current, mid),
-              lambda data: _pair(app, mid, data))
+    ref = getattr(app, "switch_reference", None)
+
+    def show(value):
+        data, app.switch_reference = value
+        app.notice("切换检查完成。本次未切换节点或发送请求。")
+        _pair(app, mid, data)
+
+    app.later("只读核对绑定、监听和系统路由",
+              lambda: single_core.inspect(current, mid, ref, remember), show)
+
+
+def _scroll(win):
+    """Preserve the fixed action row on compact screens and high DPI."""
+    area = ttk.Frame(win.body)
+    area.pack(fill="both", expand=True)
+    canvas = win.canvas = tk.Canvas(area, bg=PAPER, bd=0, highlightthickness=0, width=1, height=1)
+    bar = ttk.Scrollbar(area, command=canvas.yview)
+    canvas.configure(yscrollcommand=bar.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    inner = ttk.Frame(canvas)
+    frame = canvas.create_window(0, 0, window=inner, anchor="nw")
+
+    def resize(*_):
+        canvas.itemconfigure(frame, width=canvas.winfo_width())
+        canvas.configure(scrollregion=canvas.bbox("all"))
+        if inner.winfo_reqheight() > canvas.winfo_height():
+            if not bar.winfo_manager():
+                bar.pack(side="right", fill="y")
+        else:
+            bar.pack_forget()
+            canvas.yview_moveto(0)
+
+    canvas.bind("<Configure>", resize)
+    inner.bind("<Configure>", resize)
+    win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+    for key, n in (("Prior", -1), ("Next", 1), ("Button-4", -1), ("Button-5", 1)):
+        win.bind("<" + key + ">", lambda e, n=n: canvas.yview_scroll(n, "pages"))
+    return inner
 
 
 def _pair(app, mid, data):
-    win = Dialog(app.root, "普通版与 TUN 版 · 切换检查", "pair_check", 720)
+    win = Dialog(app.root, "普通版与 TUN 版 · 切换检查", "pair_check", 748)
     win.result = data
     win.actions.children["cancel"].pack_forget()
-    body = win.body
-    text(body, data["headline"], "Warning" if data["state"] == "blocked" else "Pick")
-    text(body, data["next"], "Body", wraplength=659)
-    _band(body, "同一套线路和规则")
-    for label, (name, status) in zip(("普通版", "TUN 版"), data["pair"], strict=True):
+    machine = data["machine"]
+    alert = data["state"] != "ordinary" or machine["problem"] or "有变化" in machine["delta"]
+    body = _scroll(win)
+    text(body, data["headline"], "Warning" if alert else "Pick")
+    if data.get("enter"):
+        _field(body, "准备进入", data["enter"])
+        _field(body, "准备退出", data["leave"])
+    else:
+        text(body, data["next"], "Body", wraplength=660)
+    _band(body, "同一套线路和规则" if len(data["pair"]) == 2 else "当前副本 · 未配对")
+    labels = ("普通版", "TUN 版") if len(data["pair"]) == 2 else ("本地版本",)
+    for label, (name, status) in zip(labels, data["pair"], strict=True):
         _field(body, label, f"{status}　·　{name}")
-    _band(body, "本次读取")
+    _band(body, "客户端")
     _field(body, "v2rayN 选中", data["active"] + "　·　TUN 开关 " + data["gui"])
     _field(body, "运行文件", data["runtime"])
     front = "同一 v2rayN 仅见主核心" if data["front"] == "未见同源前置进程" else data["front"]
@@ -120,11 +165,21 @@ def _pair(app, mid, data):
     if data["ports"] == front == "未核实":
         ownership = "暂未核实，先处理上方提示"
     _field(body, "代理监听", ownership)
-    _field(body, "xray_tun", data["adapter"] + "　·　名称和状态不能证明接管")
-    _band(body, "回到普通版")
-    text(body, data["back"], "Body", wraplength=660)
+    _band(body, "Windows · 只读快照")
+    _field(body, "系统路由", "xray_tun " + data["adapter"] + "　·　" + machine["route"])
+    _field(body, "系统代理", machine["proxy"])
+    _field(body, "与普通版比", machine["delta"], warn="有变化" in machine["delta"])
+    if machine["problem"] and machine["problem"] not in data["next"]:
+        text(body, machine["problem"], "Warning", wraplength=650)
+    if data["stage"] == "native":
+        text(body, data["back"], "Body", wraplength=665)
     again = button(win.actions, "再次检查", lambda: _audit(win, app, mid), None, "repeat_audit")
-    hint(again, "重新读取两份副本、当前选择、监听归属和网卡状态。不会写文件。")
+    hint(again, "重新读取活动项、所有代理监听及系统状态。前缀范围不代表实际选路。")
+    save = button(win.actions, "记录普通基线", lambda: _audit(win, app, mid, True), None, "remember_plain")
+    enable(save, machine["record"])
+    hint(save, "仅在已核实的普通版记录。对比接口、路由、DNS、代理和防护设置。本次会话有效。")
+    win.update_idletasks()
+    win.height = win.winfo_reqheight() + body.winfo_reqheight() + 3
     win.present("关闭", win.destroy)
     again.focus_set()
 
@@ -133,10 +188,10 @@ def _band(parent, label):
     text(line(parent, style="Bar", space=(9, 4), pad=(10, 3)), label, "Bar")
 
 
-def _field(parent, label, value):
+def _field(parent, label, value, *, warn=False):
     row = line(parent, space=3)
     text(row, label, "Muted", "left", width=12)
-    text(row, value, "Text", "left", fill="x", wraplength=514)
+    text(row, value, "Warning" if warn else "Text", "left", fill="x", wraplength=510)
 
 
 def rebuild_preview(app, draft, plan):

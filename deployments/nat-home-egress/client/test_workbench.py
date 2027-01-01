@@ -657,6 +657,7 @@ class Workbench(unittest.TestCase):
         self.assertEqual(app.draft.token, d.token)
 
     def test_recheck_marker_separate_from_ready_b_and_redacted_result_after_publishing_a(self):
+        test_modes.ordinary_process(self)
         self.pair()
         self.activate(self.bv)
         root, app, idle = self.open_gui()
@@ -743,6 +744,7 @@ class Workbench(unittest.TestCase):
         self.assertEqual(files, snapshot(self.root))
 
     def test_same_output_in_new_project_version_requires_new_reference(self):
+        test_modes.idle_sampling(self)
         d = self.pair()
         with patch.object(verify, "reference", side_effect=[IPv4Address("192.0.2.12"), IPv4Address("198.51.100.1")]):
             ref = verify.establish(self.folder, self.bv)

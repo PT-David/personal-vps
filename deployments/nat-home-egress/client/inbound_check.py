@@ -190,10 +190,68 @@ def families(cfg, custom):
     return dict(
         system=system.summary(),
         competing=system.competing,
+        global6=system.global6,
         device={None:native_tun.UNKNOWN, False:"未见在用", True:"见在用"}[system.device],
         runtime=list(attempt(lambda: routes(cfg), unknown)),
         custom=list(attempt(lambda: routes(custom), unknown)),
     )
+
+
+PROXY_ONLY = "普通版只处理交给本机代理的请求，其他应用可能直连。"
+PAUSE = "开关已开，普通文件未接管。暂停敏感请求。"
+LEAVE = "确认普通版已重载后关闭 TUN，再核对网卡、路由和 DNS。"
+RETURN = "先选已核对的普通版并重启服务，再关闭 TUN。复查网卡、路由和 DNS。"
+REVERSE = "开关已关，文件仍有原生入口。暂停请求，回普通版重载并核对网卡、路由和 DNS。"
+GUIDE = "先到活动组合的「组合详情 → 切换检查」核对配对和权限。"
+
+
+def transition(mode, runtime, custom=None):
+    """The same middle state occurs on entry and exit. No timers or inferred intent."""
+    if mode == "原生" and ABSENT in (runtime, custom):
+        return "middle" if runtime == ABSENT else "pending"
+    if mode == "未启用" and "有" in (runtime, custom):
+        return "reverse"
+    if mode == "前置核心":
+        return "front"
+    if mode == UNKNOWN or runtime not in ("有", ABSENT):
+        return "unknown"
+    return "native" if runtime == "有" else "ordinary"
+
+
+def directions(enter, leave=LEAVE):
+    return f"{PAUSE}\n准备进入　{enter}\n准备退出　{leave}"
+
+
+def switch_status(data):
+    """Keep load identity and system-wide forwarding claims separate on every screen."""
+    native_files = data["native"]
+    kind = transition(data["guiTun"], native_files["runtime"], native_files["custom"])
+    family = data["families"]
+    ports = [tag for tag in NAMES if tag != "tun" and data["runtime"][tag] != ABSENT]
+    if data["changed"]:
+        kind = "changed"
+    elif data["front"] in (FRONT, EXTRA) or family["competing"]:
+        kind = "conflict"
+    elif kind in ("native", "ordinary"):
+        if native_files["runtime"] == "有" and (
+            family["runtime"][0] != native_tun.FULL or
+            (family["global6"] and family["runtime"][1] != native_tun.FULL) or
+            native_tun.PARTIAL in family["runtime"]
+        ):
+            kind = "range"
+        elif family["device"] == ("未见在用" if kind == "native" else "见在用"):
+            kind = "adapter"
+        elif data["front"] != CLEAN or any(data["owners"][tag] != "匹配" for tag in ports):
+            kind = "process"
+        elif family["device"] == native_tun.UNKNOWN:
+            kind = "unknown"
+    label = {
+        "middle": "普通版未接管", "reverse": "仍有 TUN 入口", "pending": "切换待重载",
+        "native": "接管未验证", "changed": "状态已变化", "range": "范围待核对",
+        "conflict": "有其他核心或隧道", "adapter": "网卡状态异常", "front": "前置方式待核对",
+        "process": "进程待核对", "unknown": "接管状态未核实", "ordinary": "",
+    }[kind]
+    return dict(kind=kind, label=label)
 
 
 def conclusion(data, verified):
@@ -205,16 +263,17 @@ def conclusion(data, verified):
         return ("可能有其他隧道在用", "暂停切换，核对网卡和归属。不要删除其他网卡。")
     if mode == "前置核心" or data["front"] == FRONT:
         return ("前置核心需另行核实", "工作台暂不支持继承前置 TUN。请保留原配置，在 v2rayN 查看核心和日志。")
-    if mode == "原生" and ABSENT in (native_files["custom"], native_files["runtime"]):
-        return (
-            "TUN 开关与文件不一致",
-            "GUI 已开原生 TUN。普通 Custom 不会自动增加入口。请回普通版并关闭 TUN，或在隔离机选 TUN 版后重载。",
-        )
-    if mode == "未启用" and "有" in (native_files["custom"], native_files["runtime"]):
-        return (
-            "TUN 开关与文件不一致",
-            "GUI 已关 TUN，文件仍有原生入口。请先选普通版并重启服务，再核对网卡、路由和 DNS。",
-        )
+    status = transition(mode, native_files["runtime"], native_files["custom"])
+    if status == "middle":
+        return "TUN 开关与文件不一致", directions(GUIDE)
+    if status == "pending":
+        return "TUN 开关与文件不一致", "选中的普通副本与运行文件不同。暂停请求，核实目标并重载后再查。"
+    if status == "reverse":
+        return "TUN 开关与文件不一致", REVERSE
+    if native_files["runtime"] == "有" and data["families"]["global6"] and (
+        data["families"]["runtime"][1] != native_tun.FULL
+    ):
+        return "原生路由范围不全", "检测到全局 IPv6，未核实 IPv6 完整覆盖。请回普通版重新核对，保留防护。"
     if native_files["runtime"] == "有" and native_tun.PARTIAL in data["families"]["runtime"]:
         note = "副本和运行文件不一致。" if data["runtimeMatch"] == MISMATCH else ""
         return ("TUN 路由只覆盖部分地址", note + "请先回普通版重载，核对完整前缀及在用地址族。不要关闭防护。")
@@ -261,6 +320,10 @@ def conclusion(data, verified):
     summary = label + "已配置 " + " / ".join(names) if names else "按入口核对域名识别能力"
     if any(data["owners"][tag] == UNKNOWN for tag in NAMES if tag != "tun" and live[tag] != ABSENT):
         return (summary, "部分监听进程未核实。请等待 v2rayN 完成加载，再检查当前节点。")
+    if data["switch"]["kind"] == "ordinary":
+        return summary, PROXY_ONLY + " PAC 可按网址直连，应用自带 SOCKS 依其设置。"
+    if data["switch"]["kind"] == "native":
+        return summary, "代理监听和配置不能证明接管。请在切换检查核对系统路由，另验无代理应用的受控收包。"
     return (summary, "本机检查只核对配置和进程。请在下表选择入口查看继承关系。")
 
 
@@ -323,6 +386,7 @@ def inspect(folder, loc, app, profile, snapshot, records, seen, owner, verified)
         front=front,
         traffic=UNKNOWN,
     )
+    data["switch"] = switch_status(data)
     if changed:
         data.update(
             summary="检查期间配置或主监听可能变化",
@@ -330,4 +394,6 @@ def inspect(folder, loc, app, profile, snapshot, records, seen, owner, verified)
         )
     else:
         data["summary"], data["action"] = conclusion(data, verified)
+    if data["switch"]["kind"] == "process" and data["front"] == UNKNOWN:
+        data["action"] += " 无法确认同一实例，请核对权限和核心。"
     return data

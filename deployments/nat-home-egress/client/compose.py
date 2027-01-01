@@ -12,7 +12,7 @@ import native_tun
 import nodes
 import policy
 import sources
-from common import Refused, file_json, one, require
+from common import Refused, digest, file_json, one, require
 
 
 def mixed(app, live):
@@ -326,6 +326,25 @@ def _projection(p, mid, app, current, anchors, system, companion, *, rebuild=Fal
 
 def generate(p, *, mid=None, snapshot=False, anchors=None, deferred=None, rebuild=None):
     """Validate the live source, each saved direction and the final generated file."""
+    root = Path(p["location"]["data"])
+    return _render(p, sources.app_settings(root), file_json(sources.live_path(root)), native_tun.families(),
+                   mid=mid, snapshot=snapshot, anchors=anchors, deferred=deferred, rebuild=rebuild)
+
+
+def check_transition(p, pair, app, live, saved, system):
+    """Read-only cross-check of two existing files. Never supply an output to publication or traffic."""
+    error = "切换中的文件或来源不一致"
+    require(inbound_policy.tun_mode(app) == "原生" and not native_tun.kind(live), error)
+    require(digest(live) == digest(saved[pair[0]]), error)
+    # Only the switch differs during the middle step. Recheck the ordinary bytes against
+    # the ordinary expectations. _projection independently restores all native requirements.
+    plain = native_tun.for_kind(app, False)
+    for mid in pair:
+        generated = _render(p, plain, live, system, anchors=saved, mid=mid)
+        require(digest(generated[mid]) == digest(saved[mid]), error)
+
+
+def _render(p, app, live, system, *, mid=None, snapshot=False, anchors=None, deferred=None, rebuild=None):
     if p["schema"] == 4:
         books.check(p)
     if mid is not None:
@@ -333,9 +352,7 @@ def generate(p, *, mid=None, snapshot=False, anchors=None, deferred=None, rebuil
     modes = p["modes"] if mid is None else {mid: p["modes"][mid]}
     require(modes, "请先添加至少一个组合")
     root = Path(p["location"]["data"])
-    app = sources.app_settings(root)
-    system = native_tun.families()
-    current = validate_baseline(root, app, file_json(sources.live_path(root)), system)
+    current = validate_baseline(root, app, live, system)
     raw = sources.extras(root)
     anchors = anchors or {}
     # Only a publication plan may carry an existing derivative unchanged. Diagnostics,

@@ -110,7 +110,7 @@ class Panel(Dialog):
         self.bind("<Next>", lambda _: canvas.yview_scroll(1, "pages"))
         self.bind("<Button-4>", lambda _: canvas.yview_scroll(-1, "units"))
         self.bind("<Button-5>", lambda _: canvas.yview_scroll(1, "units"))
-        alert = any(term in data["summary"] for term in ("前置", "不一致", "核对", "未核实", "变化"))
+        alert = bool(data.get("switch", {}).get("label")) or any(term in data["summary"] for term in ("前置", "不一致", "核对", "未核实", "变化"))
         banner = line(inner, style="Bar" if not alert else "Bg", space=(5, 0), pad=(12, 8))
         color, bg = (WARN, BG) if alert else (ACCENT, "#e6f4f1")
         ttk.Label(banner, text=data["summary"], foreground=color, background=bg, style="Strong.TLabel").pack(

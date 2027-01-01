@@ -64,6 +64,7 @@ class Home(unittest.TestCase):
         self.assertEqual(fixtures.snapshot(self.root), original)
 
     def test_selected_home_set_controls_scope_and_diagnostics(self):
+        test_modes.ordinary_process(self)
         d = self.pair()
         self.activate(self.bv)
         self.edit(d, self.a, "one.example.org", "LC")
